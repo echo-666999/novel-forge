@@ -17,7 +17,7 @@ final class OutlineSchema
     /** 首批带全书走向，后续批次只返回章节和延续摘要，不能悄悄重写走向。
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false): array
+    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false): array
     {
         $point = $schema->object(self::strings($schema, ['subject', 'before', 'action', 'after', 'verification']) + [
             'change_type' => $schema->string()->enum(self::CHANGE_TYPES)->required(),
@@ -27,6 +27,8 @@ final class OutlineSchema
             'progression_points' => $schema->array()->items($point)->min(1)->max(3)->required(),
             // 冻结了爽点节奏的计划每章另有兑现点、情绪最高点与钩子类型。
             ...($rhythm === null ? [] : ['rhythm' => OutlineRhythm::schema($schema, $rhythm)]),
+            // 冻结了多线编排的计划每章另有主推线索、视角人物与短切镜头。
+            ...($threads ? ['threads' => OutlineThreads::chapterSchema($schema)] : []),
         ])->withoutAdditionalProperties();
         $fields = [
             'chapters' => $schema->array()->items($chapter)->min($end - $start + 1)->max($end - $start + 1)->required(),
@@ -42,6 +44,7 @@ final class OutlineSchema
                 ])->withoutAdditionalProperties())->min(1)->required(),
                 // 冻结了自动登记伏笔的计划，首批另列长程伏笔。
                 ...($foreshadows ? ['foreshadows' => OutlineForeshadows::schema($schema, $total)] : []),
+                ...($threads ? ['threads' => OutlineThreads::roadmapSchema($schema)] : []),
             ])->withoutAdditionalProperties()->required();
         }
 
@@ -51,7 +54,8 @@ final class OutlineSchema
     /** 严格解析整批；任何章节不合格时整批不接纳，不做截断或自动补章。
      * @return array<string, mixed>
      */
-    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false): array
+    /** @param  array{threads: list<array<string, string>>|null, protagonist: string}|null  $threads  多线编排：后续批次给出首批定义的线索，首批为 null 时从本批 roadmap 取 */
+    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null): array
     {
         try {
             $data = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
@@ -63,10 +67,26 @@ final class OutlineSchema
         if (count($data['chapters']) !== $end - $start + 1) {
             throw new InvalidArgumentException('本批章节数与冻结范围不一致');
         }
+        // 多线编排只是提醒性的结构：线索与章节线索字段宽松整理，不合格的部分退回默认，不让整批失败。
+        $threadList = null;
+        if ($threads !== null) {
+            $threadList = $threads['threads'] ?? OutlineThreads::parseThreads(is_array($data['roadmap'] ?? null) ? ($data['roadmap']['threads'] ?? null) : null);
+            if ($start === 1 && is_array($data['roadmap'] ?? null)) {
+                unset($data['roadmap']['threads']);
+            }
+        }
         foreach ($data['chapters'] as $i => &$chapter) {
+            $chapterThreads = null;
+            if ($threadList !== null && is_array($chapter)) {
+                $chapterThreads = OutlineThreads::parseChapter($chapter['threads'] ?? null, array_column($threadList, 'key'), $threads['protagonist']);
+                unset($chapter['threads']);
+            }
             self::stringObject($chapter, ['title', 'summary', 'objective', 'conflict', 'hook'], $rhythm === null ? ['chapter_number', 'progression_points'] : ['chapter_number', 'progression_points', 'rhythm']);
             if ($rhythm !== null) {
                 $chapter['rhythm'] = OutlineRhythm::parse($chapter['rhythm'], $rhythm, $start + $i);
+            }
+            if ($chapterThreads !== null) {
+                $chapter['threads'] = $chapterThreads;
             }
             if (! is_int($chapter['chapter_number']) || $chapter['chapter_number'] !== $start + $i || mb_strlen($chapter['title']) > 255 || preg_match('/^第\s*[0-9一二三四五六七八九十百千万零〇]+\s*章[\s：:]*$/u', trim($chapter['title'])) === 1) {
                 throw new InvalidArgumentException('章序不连续或章名只是占位符');
@@ -106,6 +126,9 @@ final class OutlineSchema
                     throw new InvalidArgumentException('全书转折章序越界');
                 }
             }
+        }
+        if ($threadList !== null && $start === 1) {
+            $data['roadmap']['threads'] = $threadList;
         }
         if ($foreshadowDropped !== null) {
             $data['roadmap']['foreshadows'] = $parsedForeshadows['items'];

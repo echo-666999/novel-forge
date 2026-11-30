@@ -68,6 +68,8 @@ final class OutlineGenerationService
                     'payoff_rhythm' => OutlineRhythm::config($novel->planningInput()),
                     // 新计划冻结自动登记伏笔：首批列出长程伏笔，接纳时登记进伏笔账本。
                     'outline_foreshadows' => OutlineForeshadows::VERSION,
+                    // 新计划冻结多线编排：首批定义线索，每章标线索、视角与短切镜头。
+                    'outline_threads' => OutlineThreads::VERSION,
                     // 带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                     ...(isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : [])],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -182,9 +184,11 @@ final class OutlineGenerationService
             }
         }
         $rhythm = OutlineRhythm::frozen($plan->config) !== null;
-        $previousChapters = $plan->chapters()->where('chapter_number', '>=', max(1, $start - 10))->orderBy('chapter_number')->get()->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', ...($rhythm ? ['rhythm'] : [])]))->all();
+        $threaded = OutlineThreads::frozen($plan->config);
+        $previousChapters = $plan->chapters()->where('chapter_number', '>=', max(1, $start - 10))->orderBy('chapter_number')->get()->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', ...($rhythm ? ['rhythm'] : []), ...($threaded ? ['threads'] : [])]))->all();
         // 前批节奏提醒交给本批，让模型在本批补上；旧计划不带此字段。
         $feedback = $rhythm ? (data_get($previous?->output, 'data.rhythm_issues') ?? []) : [];
+        $threadFeedback = $threaded ? (data_get($previous?->output, 'data.thread_issues') ?? []) : [];
         // 旧计划配置不覆盖；显式恢复的等待时间单独冻结在新尝试与操作记录中。
         $attemptConfig = $plan->config;
         $latestControl = collect($plan->control_history)->last();
@@ -198,6 +202,7 @@ final class OutlineGenerationService
                 'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $attemptConfig,
                 'range' => ['start' => $start, 'end' => $end, 'total' => $plan->target_chapters],
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
+                ...($threadFeedback === [] ? [] : ['thread_feedback' => ['issues' => $threadFeedback, 'instruction' => '前一批大纲的多线问题，本批要补上：断档的线索尽早用一章主推或一个短切镜头带回来，主线独占太久就插一条别的线。']]),
                 ...($feedback === [] ? [] : ['rhythm_feedback' => ['issues' => $feedback, 'instruction' => '前一批大纲的节奏问题，本批要补上：缺中兑现就尽早安排一次完整的先压后扬，钩子类型换一种。']]),
                 'previous_stage_id' => $previous?->id ?? $plan->confirmation->source_stage_id,
                 'execution' => ['execution_count' => $novel->execution_count + 1, 'max_execution_count' => $novel->max_execution_count]],

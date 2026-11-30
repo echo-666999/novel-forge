@@ -190,6 +190,7 @@ final class ContentExecutionContract
                 .(isset($context['opening_mode']) ? ContentStyleRules::fineInstructions($context['opening_mode']) : '')
                 .(isset($context['chapter_rhythm']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']).'细纲要给兑现点单独留一个场景，不要挤在场景末尾一笔带过。' : '')
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
+                .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine') : '')
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine') : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('fine', $context);
@@ -261,6 +262,7 @@ final class ContentExecutionContract
                 .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
                 .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
                 .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
+                .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft') : '')
                 .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
                 .self::foreshadowInstructions('draft', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('draft', $context);

@@ -424,6 +424,22 @@ class B04ExecutionTest extends TestCase
         $this->assertSame([], OpeningBrief::chapterItems($setting, 4));
     }
 
+    /** 章纲带多线编排时，细纲与首稿写明主推线索、视角人物和短切镜头；检查不附加。 */
+    public function test_chapter_threads_reach_fine_and_draft(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20, threads: true);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->assertSame('工头', $run->snapshot['source_chapter']['threads']['pov']);
+        $this->drain();
+        foreach (['fine', 'draft'] as $step) {
+            $system = CostLog::where('request_parameters->step', $step)->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+            $this->assertStringContainsString('本章线索：主推「追查旧航线」，兼顾「篡改者的布局」。本章视角人物是工头', $system);
+            $this->assertStringContainsString('短切镜头（「篡改者的布局」）：工头连夜改了出港记录。', $system);
+        }
+        $this->assertStringNotContainsString('本章线索', CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
+    }
+
     /** 章纲带爽点节奏时，细纲与首稿指令写明本章兑现点、情绪最高点与钩子类型。 */
     public function test_chapter_rhythm_reaches_fine_and_draft(): void
     {

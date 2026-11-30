@@ -27,6 +27,7 @@ use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineSchema;
+use App\Services\Pipeline\OutlineThreads;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\RunControlService;
 use App\Services\Pipeline\SettingExecutor;
@@ -604,6 +605,39 @@ class B03OutlineTest extends TestCase
         $this->assertSame('withdrawn', $ledger[1]->fresh()->status);
         $this->assertSame(['褪色的签名'], array_column(app(ForeshadowLedger::class)->context($novel, 5)['items'], 'title'));
         $this->assertSame(['褪色的签名'], array_column(app(ForeshadowLedger::class)->readiness($novel), 'title'));
+    }
+
+    /** 新计划冻结多线编排：首批定义线索，每章存线索、视角与短切镜头；多线提醒只记录并交给下一批，页面显示。 */
+    public function test_outline_threads_are_frozen_checked_and_fed_forward(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create();
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 20]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $this->assertSame(OutlineThreads::VERSION, $plan->config['outline_threads']);
+        $first = self::batch(1, 10, 20);
+        $first['roadmap']['threads'] = [['key' => 'A', 'name' => '追查旧航线', 'type' => 'main', 'owner' => '林澈', 'goal' => '找到师父'],
+            ['key' => 'B', 'name' => '篡改者的布局', 'type' => 'antagonist', 'owner' => '工头', 'goal' => '被揭穿']];
+        foreach ($first['chapters'] as $index => &$chapter) {
+            // 第1章推反派线并带短切镜头，之后全推主线：主线独占过久、反派线断档都应记提醒。
+            $chapter['threads'] = $index === 0 ? ['focus' => ['B', 'A'], 'pov' => '工头', 'cutaways' => [['thread' => 'B', 'content' => '工头连夜改了出港记录']]] : ['focus' => ['A'], 'pov' => '林澈', 'cutaways' => []];
+        }
+        unset($chapter);
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode($first)))->push(B02SettingTest::response(json_encode(self::batch(11, 20, 20))));
+        $this->drain();
+        $this->assertSame('completed', $plan->fresh()->status);
+        $this->assertSame(['A', 'B'], array_column($plan->fresh()->roadmap['threads'], 'key'));
+        $this->assertSame(['focus' => ['B', 'A'], 'pov' => '工头', 'cutaways' => [['thread' => 'B', 'content' => '工头连夜改了出港记录']]], $plan->chapters()->where('chapter_number', 1)->sole()->threads);
+        // 第二批没给线索字段：按主线、主角视角补齐，不让批次失败。
+        $this->assertSame(['A'], $plan->chapters()->where('chapter_number', 11)->sole()->threads['focus']);
+        $stages = $novel->stages()->where('stage', 'outline')->orderBy('id')->get();
+        $issues = $stages[0]->output['data']['thread_issues'];
+        $this->assertContains('第2至6章连续5章只推主线，没有别的线插进来', $issues);
+        $this->assertContains('「篡改者的布局」已经9章没有出现（到第10章）', $issues);
+        $this->assertSame($issues, $stages[1]->input['thread_feedback']['issues']);
+        $this->assertArrayHasKey('threads', $stages[1]->input['previous_chapters'][0]);
+        Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['roadmap']['properties']['threads']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '多线编排'));
+        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('多线提醒')->assertSee('篡改者的布局')->assertSee('B + A · 工头')->assertSee('短切：B 工头连夜改了出港记录');
     }
 
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */

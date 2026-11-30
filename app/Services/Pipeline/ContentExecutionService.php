@@ -265,6 +265,11 @@ final class ContentExecutionService
         if (isset($run->snapshot['source_chapter']['rhythm']) && in_array($step, ['fine', 'draft'], true)) {
             $context['chapter_rhythm'] = $run->snapshot['source_chapter']['rhythm'];
         }
+        // 章纲带多线编排时，细纲与首稿写明本章主推线索、视角人物和短切镜头；修复与修订不重复。
+        if (isset($run->snapshot['source_chapter']['threads']) && in_array($step, ['fine', 'draft'], true)) {
+            $context['chapter_threads'] = ['plan' => $run->snapshot['source_chapter']['threads'], 'threads' => $run->snapshot['roadmap']['threads'] ?? [],
+                'protagonist' => OutlineThreads::protagonist($run->snapshot['confirmed_setting'])];
+        }
         // 扩展人物卡的书：首稿与修订带本章出场人物的声纹。
         $voices = in_array($step, ['draft', 'revise'], true) ? SettingSchema::voiceCards($run->snapshot['confirmed_setting'], PlanningJson::encode($run->plan_data ?? $run->snapshot['source_chapter'])) : [];
         if ($voices !== []) {

@@ -118,11 +118,19 @@ class B04ContentTest extends TestCase
     }
 
     /** 冻结历史夹具或纯契约回归，不通过旧业务路径生成运行。 */
-    public static function readyNovel(bool $fine = true, int $limit = 20, bool $rhythm = false): Novel
+    public static function readyNovel(bool $fine = true, int $limit = 20, bool $rhythm = false, bool $threads = false): Novel
     {
         $config = (new NovelOutlinePlanFactory)->definition()['config'];
         $config['enable_fine_outline'] = $fine;
         $batch = B03OutlineTest::batch(rhythm: $rhythm);
+        // 多线编排夹具：两条线索，第1章换反派视角并带一个短切镜头。
+        if ($threads) {
+            $batch['roadmap']['threads'] = [['key' => 'A', 'name' => '追查旧航线', 'type' => 'main', 'owner' => '林澈', 'goal' => '找到师父'], ['key' => 'B', 'name' => '篡改者的布局', 'type' => 'antagonist', 'owner' => '工头', 'goal' => '被揭穿']];
+            foreach ($batch['chapters'] as &$threaded) {
+                $threaded['threads'] = ['focus' => ['A', 'B'], 'pov' => $threaded['chapter_number'] === 1 ? '工头' : '林澈', 'cutaways' => [['thread' => 'B', 'content' => '工头连夜改了出港记录']]];
+            }
+            unset($threaded);
+        }
         $plan = NovelOutlinePlan::factory()->create(['status' => 'completed', 'next_chapter' => 11, 'config' => $config, 'roadmap' => $batch['roadmap']]);
         foreach ($batch['chapters'] as &$chapter) {
             $chapter['progression_points'][0]['id'] = 'chapter-'.$chapter['chapter_number'].'-point-1';

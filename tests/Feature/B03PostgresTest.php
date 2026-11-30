@@ -173,6 +173,9 @@ class B03PostgresTest extends TestCase
         $backfillMigration = require database_path('migrations/2026_11_26_222031_create_open_item_backfills_table.php');
         // 爽点节奏列依附大纲章节表，最先撤销、最后重建。
         $rhythmMigration = require database_path('migrations/2026_11_27_213237_add_rhythm_to_novel_outline_chapters_table.php');
+        // 多线编排列同样依附大纲章节表。
+        $threadsMigration = require database_path('migrations/2026_11_30_182408_add_threads_to_novel_outline_chapters_table.php');
+        $threadsMigration->down();
         $rhythmMigration->down();
         $backfillMigration->down();
         $openItemMigration->down();
@@ -211,6 +214,7 @@ class B03PostgresTest extends TestCase
         $openItemMigration->up();
         $backfillMigration->up();
         $rhythmMigration->up();
+        $threadsMigration->up();
         // 回滚重建旧迁移会把后加的小说列排到末尾；列序不是业务数据，按列名比较。
         $this->assertSame(collect($beforeNovel)->sortKeys()->all(), collect(Novel::findOrFail($stage->novel_id)->getRawOriginal())->sortKeys()->all());
         $this->assertSame($beforeStage, $stage->fresh()->getRawOriginal());

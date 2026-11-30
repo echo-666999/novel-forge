@@ -45,11 +45,18 @@ final class OutlineExecutor implements StageExecutorInterface
             // 冻结了自动登记伏笔的计划：首批另列长程伏笔。
             $foreshadows = OutlineForeshadows::frozen($config) && $range['start'] === 1;
             $options = $options->withOutlineForeshadows($foreshadows);
-            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback'])->all());
+            // 冻结了多线编排的计划：首批定义线索，后续批次沿用首批线索。
+            $threads = OutlineThreads::frozen($config) ? ['threads' => $range['start'] === 1 ? null : ($stage->input['roadmap']['threads'] ?? null), 'protagonist' => OutlineThreads::protagonist($stage->input['confirmed_setting'] ?? [])] : null;
+            $options = $options->withOutlineThreads($threads !== null);
+            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
-            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows);
+            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads);
             // 节奏只记录提醒，不让本批失败。
             $issues = $rhythm === null ? [] : ['rhythm_issues' => OutlineRhythm::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $range['start'])];
+            // 多线编排同样只记提醒。
+            if ($threads !== null) {
+                $issues['thread_issues'] = OutlineThreads::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $threads['threads'] ?? $batch['roadmap']['threads'], $range['start'], $threads['protagonist']);
+            }
 
             return StageResult::completed([
                 'schema_version' => OutlineSchema::VERSION, 'candidate_status' => 'candidate',

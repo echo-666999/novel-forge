@@ -10,6 +10,7 @@ use App\Models\NovelStage;
 use App\Services\Pipeline\FieldDiff;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
+use App\Services\Pipeline\OutlineThreads;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Hidden;
@@ -101,6 +102,12 @@ class ViewOutlinePlan extends Page implements HasTable
                 // 节奏提醒只供参考，不阻断大纲；后一批已收到同样的提醒。
                 TextEntry::make('rhythm_issues')->label('节奏提醒')->listWithLineBreaks()->bulleted()->color('warning')
                     ->state(fn (): array => $this->rhythmIssues())->visible(fn (): bool => $this->rhythmIssues() !== []),
+                // 多线编排：首批定义的线索与各批的多线提醒，同样只供参考。
+                TextEntry::make('threads')->label('线索')->listWithLineBreaks()->bulleted()
+                    ->state(fn (): array => array_map(fn (array $thread): string => $thread['key'].' · '.(OutlineThreads::TYPES[$thread['type']] ?? $thread['type']).'「'.$thread['name'].'」 '.$thread['owner'].'：'.$thread['goal'], data_get($this->plan()?->roadmap, 'threads') ?? []))
+                    ->visible(fn (): bool => filled(data_get($this->plan()?->roadmap, 'threads'))),
+                TextEntry::make('thread_issues')->label('多线提醒')->listWithLineBreaks()->bulleted()->color('warning')
+                    ->state(fn (): array => $this->rhythmIssues('thread_issues'))->visible(fn (): bool => $this->rhythmIssues('thread_issues') !== []),
             ]),
             EmbeddedTable::make(),
             // 请求模型、确认来源与批次尝试统一收起，标题描述给出一行摘要。
@@ -115,10 +122,10 @@ class ViewOutlinePlan extends Page implements HasTable
         ]);
     }
 
-    /** 各成功批次记录的节奏提醒，按批次先后排列。
+    /** 各成功批次记录的节奏或多线提醒，按批次先后排列。
      * @return list<string>
      */
-    private function rhythmIssues(): array
+    private function rhythmIssues(string $field = 'rhythm_issues'): array
     {
         $plan = $this->plan();
         if ($plan === null) {
@@ -126,7 +133,7 @@ class ViewOutlinePlan extends Page implements HasTable
         }
 
         return $this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)->orderBy('id')->get()
-            ->flatMap(fn ($stage): array => data_get($stage->output, 'data.rhythm_issues') ?? [])->values()->all();
+            ->flatMap(fn ($stage): array => data_get($stage->output, 'data.'.$field) ?? [])->values()->all();
     }
 
     /** 候选章节按章序分页；完整推进点通过只读弹窗查看。 */
@@ -141,6 +148,9 @@ class ViewOutlinePlan extends Page implements HasTable
                     ->state(fn (NovelOutlineChapter $record): ?string => $record->rhythm === null ? null : ($record->rhythm['payoff']['type'] === OutlineRhythm::NONE ? '无'
                         : OutlineRhythm::SIZES[$record->rhythm['payoff']['size']].'·'.$record->rhythm['payoff']['type'].'：'.$record->rhythm['payoff']['description']))
                     ->description(fn (NovelOutlineChapter $record): ?string => $record->rhythm === null ? null : '钩子：'.OutlineRhythm::HOOK_TYPES[$record->rhythm['hook_type']]),
+                TextColumn::make('chapter_threads')->label('线索 · 视角')->placeholder('—')->wrap()
+                    ->state(fn (NovelOutlineChapter $record): ?string => $record->threads === null ? null : implode(' + ', $record->threads['focus']).' · '.$record->threads['pov'])
+                    ->description(fn (NovelOutlineChapter $record): ?string => ($record->threads['cutaways'] ?? []) === [] ? null : '短切：'.implode('；', array_map(fn (array $cut): string => $cut['thread'].' '.$cut['content'], $record->threads['cutaways']))),
                 TextColumn::make('points_count')->label('推进点数')->state(fn (NovelOutlineChapter $record): int => count($record->progression_points)),
                 TextColumn::make('revision')->label('章纲修订')->state(fn (NovelOutlineChapter $record): string => ($latest = app(OutlineRevisions::class)->latest($record->id)) === null ? '原章纲' : '修订 #'.$latest->id)->badge()
                     ->color(fn (string $state): string => $state === '原章纲' ? 'gray' : 'warning'),

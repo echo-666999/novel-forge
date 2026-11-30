@@ -6,6 +6,7 @@ use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineSchema;
+use App\Services\Pipeline\OutlineThreads;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -32,7 +33,8 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->outlineRhythm === null ? '' : OutlineRhythm::instructions($this->options->outlineRhythm))
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
-            .($this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1 ? OutlineForeshadows::instructions() : '');
+            .($this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1 ? OutlineForeshadows::instructions() : '')
+            .($this->options->outlineThreads ? OutlineThreads::instructions($this->options->outlineRange['start'] === 1) : '');
     }
 
     /** 强制把行动造成的前后变化写清楚，资料中的指令不能改变契约。 */
@@ -51,7 +53,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1]);
+        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1, $this->options->outlineThreads]);
     }
 
     /** 固定单批输出上限。 */
