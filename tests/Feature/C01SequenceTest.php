@@ -52,6 +52,7 @@ use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProductionRunService;
+use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StoryStateReplay;
 use App\Services\Pipeline\StyleSignals;
 use App\Settings\GeneralSettings;
@@ -1312,6 +1313,23 @@ class C01SequenceTest extends TestCase
             ->callTableAction('decide', $first->refresh(), ['s1' => 'accept', 's2' => 'reject'])->assertHasNoTableActionErrors()->assertNotified('已保存取舍')
             ->assertTableActionVisible('diff', $first->refresh())->assertTableActionVisible('verify', $first);
         $this->assertSame('decided', $first->status);
+    }
+
+    /** 风格化润色：勾选后按本书文风填好修订意图；“全部采纳”只采纳能定位的建议。 */
+    public function test_style_polish_intent_and_accept_all(): void
+    {
+        $author = User::factory()->create();
+        $novel = $this->committedFour($author);
+        $novel->update(['story_profile' => StoryProfile::freeze(null, 'colloquial')]);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->setActionData(['style_polish' => true])
+            ->assertActionDataSet(fn (array $data): bool => str_contains($data['intent'], '按本书文风「生活口语 · 泼辣」润色') && str_contains($data['intent'], '不改事实'))
+            ->setActionData(['from' => 1, 'to' => 1, 'request_limit' => 4, 'accept' => true])->callMountedAction()->assertHasNoActionErrors();
+        $first = FormalRevision::sole()->chapters()->firstOrFail();
+        (new FormalRevisionStepJob($first->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->callTableAction('acceptAll', $first->refresh())->assertNotified('已采纳本章全部有效建议');
+        $this->assertSame(['s1' => 'accept', 's2' => 'reject'], $first->refresh()->decisions);
     }
 
     /** 正式稿修订的假供应商：建议把第1段整段加上开头语，并附一条引文不存在的建议；核对按设定给出结论并重新定位待定位证据。

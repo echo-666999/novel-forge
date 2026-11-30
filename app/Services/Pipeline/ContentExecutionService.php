@@ -1019,8 +1019,9 @@ final class ContentExecutionService
                 $response = $request['base'];
             } else {
                 $options = TextRequestOptions::executionChapter($step, $run->config['temperature'], $request['context'], $tokens);
-                $log = $ai->generate('本次步骤 '.$step.'；冻结输入：'.PlanningJson::encode($request['payload']), 'real', $run->config['model'], $novel->id, $stage->id, 'b04-'.$step.'-prompt-v17', $options);
-                if (preg_match('/^'.preg_quote($run->config['model'], '/').'(-\d{4}-\d{2}-\d{2})?$/D', $log->model ?? '') !== 1) {
+                $model = self::stepModel($run, $step);
+                $log = $ai->generate('本次步骤 '.$step.'；冻结输入：'.PlanningJson::encode($request['payload']), 'real', $model, $novel->id, $stage->id, 'b04-'.$step.'-prompt-v17', $options);
+                if (preg_match('/^'.preg_quote($model, '/').'(-\d{4}-\d{2}-\d{2})?$/D', $log->model ?? '') !== 1) {
                     throw new InvalidArgumentException('响应模型与冻结模型不一致');
                 }
                 $response = ContentSchema::decode($log->response_text);
@@ -1193,6 +1194,12 @@ final class ContentExecutionService
             // “保存并重新提交”的人工候选：检查通过后接着一键提交。
             app(ContentGenerationService::class)->continueAutoSubmit($id);
         }
+    }
+
+    /** 本步骤使用的模型：冻结了正文模型的运行，首稿（含场景修复）与修订用正文模型，细纲与检查用主模型。 */
+    public static function stepModel(ChapterGenerationRun $run, string $step): string
+    {
+        return in_array($step, ['draft', 'revise'], true) && filled($run->config['draft_model'] ?? null) ? $run->config['draft_model'] : $run->config['model'];
     }
 
     /** 本运行是否已经为开篇交代送过修订。 */

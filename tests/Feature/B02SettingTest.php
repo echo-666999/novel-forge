@@ -96,6 +96,16 @@ class B02SettingTest extends TestCase
         return ['id' => 'resp_b02', 'object' => 'response', 'status' => $status, 'model' => 'gpt-4.1-mini-2025-04-14', 'usage' => ['input_tokens' => 180, 'output_tokens' => 400], 'output' => [['type' => 'message', 'id' => 'msg_b02', 'role' => 'assistant', 'status' => $status, 'content' => [['type' => 'output_text', 'text' => $text, 'annotations' => []]]]]];
     }
 
+    /** 建书可另选正文模型，冻结进本书配置；不选时不出现该项。小说页可改。 */
+    public function test_creation_freezes_optional_draft_model(): void
+    {
+        $novel = app(CreateNovelService::class)->createAndStart([...self::input(), 'draft_model' => 'gpt-4.1'], false)->novel;
+        $this->assertSame('gpt-4.1', $novel->generation_config['draft_model']);
+        $this->assertArrayNotHasKey('draft_model', app(CreateNovelService::class)->createAndStart([...self::input(), 'title' => '不选正文模型'], false)->novel->generation_config);
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('adjustDraftModel', ['draft_model' => null])->assertNotified('正文改用本书模型');
+        $this->assertArrayNotHasKey('draft_model', $novel->fresh()->generation_config);
+    }
+
     /** 冻结设置后经表单入队，真实执行只成功一次并停在大纲边界。 */
     public function test_creation_job_and_view_use_frozen_real_setting_without_simulated_followups(): void
     {

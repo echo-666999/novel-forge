@@ -189,6 +189,22 @@ class ViewNovel extends ViewRecord
                     $this->getRecord()->update(['review_strictness' => ReviewStrictness::from($data['review_strictness'])]);
                     Notification::make()->success()->title('评审严格度已改为「'.$this->getRecord()->review_strictness->label().'」')->send();
                 }),
+            // 按步骤选模型：正文首稿与修订单独用一个模型；只影响之后新开始的章节。
+            Action::make('adjustDraftModel')->label('正文模型')->modalHeading('设置正文模型')
+                ->visible(fn (): bool => $this->getRecord()->generation_config !== null)
+                ->modalDescription(fn (): string => '只用于正文首稿和修订；细纲、检查、提取和评审仍用本书模型（'.($this->getRecord()->generation_config['model'] ?? '默认').'）。只影响之后新开始的章节。')
+                ->fillForm(fn (): array => ['draft_model' => $this->getRecord()->generation_config['draft_model'] ?? null])
+                ->schema([Select::make('draft_model')->label('正文模型')->options(fn (): array => ModelProfiles::options($this->getRecord()->generation_config['draft_model'] ?? null))->native(false)->placeholder('与本书模型相同')])
+                ->action(function (array $data): void {
+                    $config = $this->getRecord()->generation_config;
+                    if (filled($data['draft_model'] ?? null)) {
+                        $config['draft_model'] = $data['draft_model'];
+                    } else {
+                        unset($config['draft_model']);
+                    }
+                    $this->getRecord()->update(['generation_config' => $config]);
+                    Notification::make()->success()->title(filled($data['draft_model'] ?? null) ? '正文模型已改为 '.$data['draft_model'] : '正文改用本书模型')->send();
+                }),
             // 作者接管：当前登录账号不是本书作者时出现；接管后原账号不能再核对、提交本书章节。
             Action::make('takeOverBook')->label('接管本书')->color('warning')->modalHeading('接管本书作者身份')
                 ->visible(fn (): bool => ($author = app(BookAuthorship::class)->currentAuthorId($this->getRecord())) !== null && $author !== Filament::auth()->id())

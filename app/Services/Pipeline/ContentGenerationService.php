@@ -80,6 +80,19 @@ final class ContentGenerationService
                 // 单场景修复同样需要推理余量：扩写要输出整场正文，8192在推理后常被截断；上限只封顶，费用按实际用量。
                 $config['repair_max_output_tokens'] = $config['extended_output_tokens'];
             }
+            // 按步骤选模型：本书设了正文模型时，首稿、修订与场景修复用它，其余步骤仍用主模型；正文模型的输出容量随之冻结。
+            $draftModel = trim((string) ($novel->generation_config['draft_model'] ?? ''));
+            if ($draftModel !== '' && $draftModel !== $config['model']) {
+                $config['draft_model'] = $draftModel;
+                $draftTokens = ModelProfiles::extendedOutputTokens($draftModel);
+                if ($draftTokens !== null) {
+                    $config['draft_max_output_tokens'] = $draftTokens;
+                    $config['repair_max_output_tokens'] = $draftTokens;
+                    $config['revision_max_output_tokens'] = $draftTokens;
+                } else {
+                    unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens']);
+                }
+            }
             if ($chapterNumber > 1) {
                 $snapshot['prior_context'] = app(CanonicalChapterContext::class)->build($novel, $chapterNumber);
             }

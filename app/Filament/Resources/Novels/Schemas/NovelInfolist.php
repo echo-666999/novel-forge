@@ -137,6 +137,11 @@ class NovelInfolist
                                 'exhausted' => 'danger', 'warning' => 'warning', default => null
                             }),
                         TextEntry::make('cost_summary')->label('全部调用')->state(fn (Novel $record): string => app(NovelCostSummary::class)->describe(app(NovelCostSummary::class)->forNovel($record->id))),
+                        // 按步骤选模型时分开看：正文首稿与修订一项，其余步骤一项。
+                        TextEntry::make('cost_by_step')->label('正文步骤 / 其他步骤')
+                            ->state(fn (Novel $record): string => '正文（首稿与修订，模型 '.($record->generation_config['draft_model'] ?? $record->generation_config['model'] ?? '默认').'）：'
+                                .app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->byStep($record->id)['draft'])
+                                .'；其他步骤：'.app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->byStep($record->id)['other'])),
                         TextEntry::make('execution_count')->label('执行次数 / 上限')
                             ->formatStateUsing(fn (Novel $record): string => $record->execution_count.' / '.$record->max_execution_count),
                         RepeatableEntry::make('setting_attempts')->label('设定请求')->visible(fn (Novel $record): bool => $record->generation_mode === GenerationMode::SettingReal)

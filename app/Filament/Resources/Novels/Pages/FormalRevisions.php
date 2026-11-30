@@ -9,6 +9,7 @@ use App\Models\FormalRevision;
 use App\Models\FormalRevisionChapter;
 use App\Services\Pipeline\BodyVersionDiff;
 use App\Services\Pipeline\FormalRevisionService;
+use App\Services\Pipeline\StoryProfile;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Select;
@@ -21,6 +22,7 @@ use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Flex;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View as ViewComponent;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
@@ -116,6 +118,12 @@ class FormalRevisions extends Page implements HasTable
             Action::make('suggest')->label('生成建议')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['pending', 'suggested', 'unchanged'], true))
                 ->requiresConfirmation()->modalDescription('发送1次请求，重新生成会清空本章已有取舍。')
                 ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'suggest'), '已排队生成建议')),
+            // 一键采纳本章所有有效建议，之后照常做事实核对。
+            Action::make('acceptAll')->label('全部采纳')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && in_array($record->status, ['suggested', 'decided', 'failed', 'unchanged'], true)
+                && collect($record->suggestions)->contains(fn (array $suggestion): bool => $suggestion['valid']))
+                ->requiresConfirmation()->modalDescription('采纳本章所有可定位的建议，无法定位的建议不采纳；采纳后仍要做事实核对。')
+                ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(),
+                    collect($record->suggestions)->mapWithKeys(fn (array $suggestion): array => [$suggestion['id'] => $suggestion['valid'] ? 'accept' : 'reject'])->all()), '已采纳本章全部有效建议')),
             Action::make('decide')->label('取舍')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && ! in_array($record->status, ['committed'], true))
                 ->modalWidth('5xl')->schema(fn (FormalRevisionChapter $record): array => $this->decisionFields($record))
                 ->action(fn (FormalRevisionChapter $record, array $data) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(), $data), '已保存取舍')),
@@ -153,6 +161,10 @@ class FormalRevisions extends Page implements HasTable
                 ->schema([
                     TextInput::make('from')->label('起始章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(1)->required(),
                     TextInput::make('to')->label('结束章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(fn (): int => min(10, $this->getRecord()->chapters_done))->required(),
+                    // 风格化润色：按本书冻结的文风预设填好修订意图，只改表达；事实由修订后的事实核对把关。
+                    Checkbox::make('style_polish')->label('按本书文风润色')->live()
+                        ->afterStateUpdated(fn (bool $state, Set $set) => $state ? $set('intent', $this->polishIntent()) : null)
+                        ->helperText('自动填写修订意图：按本书文风改表达、去套话，不改事实；每章约2次请求。'),
                     Textarea::make('intent')->label('修订意图')->placeholder('例如：去掉反复出现的“按双人流程请小林到场”和清场倒计时式结尾')->required(),
                     TextInput::make('request_limit')->label('本次最多请求次数')->integer()->minValue(1)->helperText('每章约2次（建议1次、核对1次）；不同意某章时可重新核对，会多用请求。')->required()->default(20),
                     Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
@@ -179,6 +191,15 @@ class FormalRevisions extends Page implements HasTable
     /** 每条建议一个取舍选择；不合格的建议只能拒绝。
      * @return list<Section>
      */
+    /** 风格化润色的修订意图：取本书冻结的文风写法要求；没选文风时只要求去套话、对白分出人物腔调。 */
+    private function polishIntent(): string
+    {
+        $style = $this->getRecord()->story_profile['style'] ?? null;
+        $how = $style === null ? '' : '按本书文风「'.$style['name'].'」润色：'.StoryProfile::fragment($style['content']);
+
+        return trim($how.'只改表达：去掉套话、空泛比喻和程式化小动作，句子长短交错，对白带出各人的腔调；不改事实、情节、人物关系、时间、数字和物件归属，不增删情节。');
+    }
+
     private function decisionFields(FormalRevisionChapter $record): array
     {
         return array_map(fn (array $item): Section => Section::make($item['id'].' · 第'.$item['paragraph'].'段 · '.$item['problem'])->compact()->schema([

@@ -18,6 +18,7 @@ use App\Models\NovelStage;
 use App\Models\User;
 use App\Providers\AppServiceProvider;
 use App\Services\Ai\AiTextGenerationService;
+use App\Services\Ai\NovelCostSummary;
 use App\Services\Ai\TextRequestOptions;
 use App\Services\Pipeline\BookAuthorship;
 use App\Services\Pipeline\ChapterHandoff;
@@ -443,6 +444,24 @@ class B04ExecutionTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('开篇交代：前世的结局')->assertSee('已交代')->assertSee('一笔带过');
         $this->assertSame([], OpeningBrief::chapterItems($setting, 4));
+    }
+
+    /** 按步骤选模型：本书设了正文模型时，首稿与修订用它，细纲与检查仍用主模型；费用按正文步骤与其他步骤分开汇总。 */
+    public function test_draft_model_is_used_for_draft_and_revise_only(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['generation_config' => [...($novel->generation_config ?? []), 'draft_model' => 'gpt-4.1']]);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->assertSame('gpt-4.1', $run->config['draft_model']);
+        $this->assertSame('gpt-4.1', ContentExecutionService::stepModel($run, 'draft'));
+        $this->assertSame($run->config['model'], ContentExecutionService::stepModel($run, 'check'));
+        $this->drain();
+        foreach (CostLog::whereNotNull('request_parameters->step')->get() as $log) {
+            $this->assertSame(in_array($log->request_parameters['step'], ['draft', 'revise'], true) ? 'gpt-4.1' : $run->config['model'], $log->requested_model, $log->request_parameters['step']);
+        }
+        $split = app(NovelCostSummary::class)->byStep($novel->id);
+        $this->assertSame(CostLog::where('prompt_version', 'like', 'b04-draft-%')->orWhere('prompt_version', 'like', 'b04-revise-%')->count(), $split['draft']['real_requests']);
+        $this->assertSame(CostLog::count(), $split['draft']['real_requests'] + $split['other']['real_requests']);
     }
 
     /** 章纲带多线编排时，细纲与首稿写明主推线索、视角人物和短切镜头；检查不附加。 */

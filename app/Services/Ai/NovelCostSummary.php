@@ -19,6 +19,17 @@ final class NovelCostSummary
         return $this->summarize(CostLog::where('novel_id', $novelId)->select(self::COLUMNS)->orderBy('id')->cursor());
     }
 
+    /** 正文步骤（首稿、场景修复、修订）与其他步骤分开汇总，按步骤选模型时作者据此判断值不值。
+     * @return array{draft: array<string, mixed>, other: array<string, mixed>}
+     */
+    public function byStep(int $novelId): array
+    {
+        $draft = fn ($query) => $query->where(fn ($inner) => $inner->where('prompt_version', 'like', 'b04-draft-%')->orWhere('prompt_version', 'like', 'b04-revise-%'));
+
+        return ['draft' => $this->summarize($draft(CostLog::where('novel_id', $novelId))->select(self::COLUMNS)->orderBy('id')->cursor()),
+            'other' => $this->summarize(CostLog::where('novel_id', $novelId)->where(fn ($query) => $query->whereNull('prompt_version')->orWhere(fn ($inner) => $inner->where('prompt_version', 'not like', 'b04-draft-%')->where('prompt_version', 'not like', 'b04-revise-%')))->select(self::COLUMNS)->orderBy('id')->cursor())];
+    }
+
     /** 按章节号汇总本书各章的全部模型开支：生成与恢复、提交评审与提取、正式稿修订都归入对应章节；只记录，不参与任何执行判断。
      * @return array<int, array{real_requests: int, simulated_requests: int, unknown_amounts: int, pending_requests: int, currencies: list<array<string, mixed>>}>
      */

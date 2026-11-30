@@ -56,6 +56,7 @@ class CreateNovel extends CreateRecord
             'genre_pack' => $source->story_profile['genre']['key'] ?? null,
             'style_preset' => $source->story_profile['style']['key'] ?? null,
             'story_elements' => array_column($source->story_profile['elements'] ?? [], 'key'),
+            'draft_model' => $source->generation_config['draft_model'] ?? null,
         ]);
     }
 
