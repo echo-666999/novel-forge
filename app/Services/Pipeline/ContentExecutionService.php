@@ -200,6 +200,10 @@ final class ContentExecutionService
                 $issues[] = ['type' => 'review', 'reason' => $review['reason']];
             }
         }
+        // 开篇交代补写：只在为此送修订的运行里列出，检查只记录时不影响其他修订。
+        if (self::openingRevisionRequested($run, $version)) {
+            $issues = [...$issues, ...OpeningBrief::revisionFindings($result['opening_review'] ?? [], OpeningBrief::chapterItems($run->snapshot['confirmed_setting'], $run->chapter->number))];
+        }
         // 本地检测的段落级问题针对的是产生它的那版正文；正文已换版时旧问题的段号对不上，丢弃后由当前正文重新检测。
         $findings = array_filter($run->config['recovery_findings'] ?? [], fn (array $finding): bool => ! in_array($finding['type'] ?? null, self::LOCAL_FINDING_TYPES, true)
             || ! isset($finding['source_body_hash']) || $finding['source_body_hash'] === $version?->body_hash);
@@ -1100,6 +1104,12 @@ final class ContentExecutionService
                     $stop = match ($data['verdict']) {
                         'pass' => 'awaiting_review', 'blocked' => 'blocked', default => $this->canRevise($run) ? null : 'retry_limit',
                     };
+                    // 检查通过但开篇交代不足：每个运行在修订额度内补写一次，补写后的复查只记录。
+                    if ($stop === 'awaiting_review' && ($run->config['opening_revision'] ?? null) === OpeningBrief::REVISION_VERSION
+                        && OpeningBrief::revisionFindings($data['opening_review'] ?? [], []) !== [] && ! self::openingRevised($run) && $this->canRevise($run)) {
+                        $run->control_history = [...$run->control_history, ['action' => 'opening_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
+                        $stop = null;
+                    }
                     if ($stop === 'awaiting_review') {
                         $novel->progress = $run->config['enable_fine_outline'] ? '66.67' : '60.00';
                         $run->next_step = 'check';
@@ -1134,6 +1144,18 @@ final class ContentExecutionService
             // “保存并重新提交”的人工候选：检查通过后接着一键提交。
             app(ContentGenerationService::class)->continueAutoSubmit($id);
         }
+    }
+
+    /** 本运行是否已经为开篇交代送过修订。 */
+    private static function openingRevised(ChapterGenerationRun $run): bool
+    {
+        return collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === 'opening_revision');
+    }
+
+    /** 当前正文正是为开篇交代送修订的那一版：修订请求据此列出补写项。 */
+    private static function openingRevisionRequested(ChapterGenerationRun $run, ?ChapterVersion $version): bool
+    {
+        return $version !== null && collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === 'opening_revision' && ($control['body_hash'] ?? null) === $version->body_hash);
     }
 
     /** 所有修订共享同一运行计数，并为独立复查预留一次请求。 */

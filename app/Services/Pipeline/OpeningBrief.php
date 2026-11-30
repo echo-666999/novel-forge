@@ -20,6 +20,9 @@ final class OpeningBrief
 
     public const MAX_ITEMS = 8;
 
+    /** 检查发现交代不足时自动补写一次：新运行冻结 config.opening_revision。 */
+    public const REVISION_VERSION = 'c-opening-revision-v1';
+
     /** 覆盖情况：已交代、一笔带过、未交代、未检查。 */
     public const COVERAGE = ['covered', 'brief', 'missing'];
 
@@ -176,6 +179,29 @@ final class OpeningBrief
     public static function unchecked(array $items, string $reason): array
     {
         return array_map(fn (array $item): array => ['topic' => $item['topic'], 'coverage' => 'unchecked', 'reason' => $reason, 'evidence' => []], $items);
+    }
+
+    /** 检查结论里交代不足（一笔带过或未交代）的项，附上清单里的内容和写法，作为修订问题。
+     * @param  list<array<string, mixed>>  $review
+     * @param  list<array{topic: string, content: string, technique: string}>  $items
+     * @return list<array{type: string, reason: string, evidence_ids?: list<string>}>
+     */
+    public static function revisionFindings(array $review, array $items): array
+    {
+        $plan = array_column($items, null, 'topic');
+        $findings = [];
+        foreach ($review as $entry) {
+            if (! in_array($entry['coverage'] ?? null, ['brief', 'missing'], true)) {
+                continue;
+            }
+            $item = $plan[$entry['topic']] ?? null;
+            $findings[] = ['type' => 'opening_brief', 'reason' => '开篇交代「'.$entry['topic'].'」'.($entry['coverage'] === 'brief' ? '只一笔带过' : '没有写到').'，要补写清楚'
+                .($item === null ? '' : '：'.preg_replace('/。+$/u', '', $item['content']).'（写法：'.preg_replace('/。+$/u', '', $item['technique']).'）')
+                .'。嵌在当下场景里写一到两段回忆、内心独白或对话，不改动已有情节和事实。',
+                ...($entry['evidence'] === [] ? [] : ['evidence_ids' => $entry['evidence']])];
+        }
+
+        return $findings;
     }
 
     /** 非空白文本。 */

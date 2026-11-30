@@ -408,10 +408,15 @@ class B04ExecutionTest extends TestCase
             $this->assertStringContainsString('本章必须交代的开篇背景：「前世的结局」前世灯塔失火，林澈被当成纵火者关了十年（写法：闻到煤油味触发回忆）；「重生的时间点」', $system);
             $this->assertStringNotContainsString('这一世的打算', $system);
         }
-        $this->assertStringContainsString('开篇交代检查', CostLog::where('request_parameters->step', 'check')->sole()->request_parameters['prompt_audit']['system_prompt']);
-        $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->sole();
-        $this->assertSame([['前世的结局', 'covered'], ['重生的时间点', 'brief']], array_map(fn (array $item): array => [$item['topic'], $item['coverage']], $check->result['opening_review']));
-        $this->assertSame('pass', $check->verdict);
+        $this->assertStringContainsString('开篇交代检查', CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
+        // 检查通过但有一项一笔带过：补写一次，补写项带清单内容和写法；复查仍一笔带过时只记录，不再送修订。
+        $checks = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->orderBy('id')->get();
+        $this->assertCount(2, $checks);
+        $this->assertSame([['前世的结局', 'covered'], ['重生的时间点', 'brief']], array_map(fn (array $item): array => [$item['topic'], $item['coverage']], $checks[0]->result['opening_review']));
+        $this->assertSame(['pass', 'pass'], $checks->pluck('verdict')->all());
+        $revise = CostLog::where('request_parameters->step', 'revise')->sole()->request_parameters['prompt_audit']['user_prompt'];
+        $this->assertStringContainsString('开篇交代「重生的时间点」只一笔带过，要补写清楚：回到失火前一年的冬至（写法：看日历时的内心独白）', $revise);
+        $this->assertSame(1, collect($run->fresh()->control_history)->where('action', 'opening_revision')->count());
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));
