@@ -323,10 +323,10 @@ final class ContentSchema
         return $data;
     }
 
-    /** 模型给的章名带"第N章"前缀时去掉前缀，与章纲标题一致；只有前缀时原样返回，由 body() 拒绝。 */
+    /** 模型给的章名带"第N章 / 第N回"等前缀时去掉前缀，与章纲标题一致；只有前缀时原样返回，由 body() 拒绝。 */
     public static function chapterTitle(mixed $title): mixed
     {
-        if (! is_string($title) || preg_match('/^\s*第\s*[0-9一二三四五六七八九十百千零〇]+\s*章[\s：:·、.\-—]*(\S.*)$/u', $title, $matches) !== 1) {
+        if (! is_string($title) || preg_match('/^\s*第\s*[0-9一二三四五六七八九十百千零〇]+\s*[章回节话][\s：:·、.\-—]*(\S.*)$/u', $title, $matches) !== 1) {
             return $title;
         }
 

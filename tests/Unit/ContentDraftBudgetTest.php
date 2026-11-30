@@ -44,6 +44,7 @@ class ContentDraftBudgetTest extends TestCase
         $budget = ['slots' => ['s1'], 'count' => 1, 'min' => 100, 'max' => 200];
         $this->assertSame('那个嘛，试一回', ContentExecutionContract::body(['title' => '第3章 那个嘛，试一回', 'paragraphs' => ['s1' => $scene]], $budget)['title']);
         $this->assertSame('夜雨', ContentExecutionContract::body(['title' => '第十二章：夜雨', 'paragraphs' => ['s1' => $scene]], $budget)['title']);
+        $this->assertSame('老板娘的新算盘', ContentExecutionContract::body(['title' => '第七回 老板娘的新算盘', 'paragraphs' => ['s1' => $scene]], $budget)['title']);
         $this->assertSame('灶膛里的卤方', ContentExecutionContract::body(['title' => '灶膛里的卤方', 'paragraphs' => ['s1' => $scene]], $budget)['title']);
         $this->expectException(InvalidArgumentException::class);
         ContentExecutionContract::body(['title' => '第3章', 'paragraphs' => ['s1' => $scene]], $budget);
