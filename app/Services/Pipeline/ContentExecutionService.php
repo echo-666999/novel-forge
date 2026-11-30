@@ -32,6 +32,9 @@ final class ContentExecutionService
     public const IN_RUN_REPAIR = 'draft_repair_in_run';
 
     /** 由程序对当前正文重新检测的问题类型；与产生它的正文版本绑定。 */
+    /** 首稿章名取章纲章名：新运行冻结 config.chapter_title。 */
+    public const OUTLINE_TITLE = 'c-outline-title-v1';
+
     private const LOCAL_FINDING_TYPES = ['plan_copy', 'echoed_dialogue', 'meta_text', 'length', 'readability_dialogue', 'readability_process', 'repeated_text', 'possible_time_order', 'time_opening'];
 
     /** 每次领用和回写均核对规划、版本、预算、细纲及受检正文。 */
@@ -286,9 +289,13 @@ final class ContentExecutionService
         // 冻结了章末交接的运行：细纲与首稿先接住上一章的约定、章末不另起约定；检查记下本章的交接。
         if (ChapterHandoff::frozen($run->config) && in_array($step, ['fine', 'draft'], true)) {
             $context['chapter_handoff'] = $run->snapshot['previous_handoff'] ?? [];
+            // 第二版另带近几章用过的小动作，本章避开；单场景修复不重复。
+            if (($run->snapshot['recent_gestures'] ?? []) !== []) {
+                $context['recent_gestures'] = $run->snapshot['recent_gestures'];
+            }
         }
         if (ChapterHandoff::frozen($run->config) && $step === 'check') {
-            $context['handoff_review'] = true;
+            $context['handoff_review'] = ChapterHandoff::gestures($run->config) ? 'gestures' : true;
         }
         // 独立检查顺带判断兑现点是否写出：只记录，不影响检查结论。
         if ($step === 'check' && OutlineRhythm::reviewable($run->snapshot['source_chapter']['rhythm'] ?? null)) {
@@ -795,7 +802,7 @@ final class ContentExecutionService
         $handoff = null;
         if (isset($context['handoff_review'])) {
             try {
-                $handoff = ChapterHandoff::parse($response['handoff'] ?? null);
+                $handoff = ChapterHandoff::parse($response['handoff'] ?? null, $context['handoff_review'] === 'gestures');
             } catch (InvalidArgumentException $exception) {
                 $handoff = ['unchecked' => true, 'reason' => $exception->getMessage()];
             }
@@ -1086,6 +1093,10 @@ final class ContentExecutionService
                     $run->fine_stage_id = $stage->id;
                     $run->next_step = 'draft';
                 } elseif ($stop === null && in_array($step, ['draft', 'revise'], true)) {
+                    // 冻结了章纲章名的运行：首稿用章纲（含作者修订）的章名，不用模型自拟的，避免近章章名雷同。
+                    if ($step === 'draft' && ($run->config['chapter_title'] ?? null) === self::OUTLINE_TITLE && filled($run->snapshot['source_chapter']['title'] ?? null)) {
+                        $data['title'] = $run->snapshot['source_chapter']['title'];
+                    }
                     $version = ChapterVersion::create(['chapter_id' => $run->chapter_id, 'run_id' => $run->id, 'source_stage_id' => $stage->id, 'parent_version_id' => $source?->id,
                         'version' => (int) ChapterVersion::where('chapter_id', $run->chapter_id)->max('version') + 1, 'title' => $data['title'], 'body' => $data['body'],
                         'body_hash' => hash('sha256', $data['body']), 'character_count' => ContentSchema::count($data['body']), 'count_version' => ContentSchema::COUNT_VERSION, 'created_at' => now()]);

@@ -18,6 +18,14 @@ final class ChapterHandoff
 {
     public const VERSION = 'c-chapter-handoff-v1';
 
+    /** 第二版另记本章人物用过的小动作和口头禅，下一章避开（新运行冻结）。 */
+    public const GESTURE_VERSION = 'c-chapter-handoff-v2';
+
+    /** 每章最多记录的小动作数；下一章回看的章数。 */
+    public const MAX_GESTURES = 8;
+
+    public const GESTURE_WINDOW = 3;
+
     /** 每章最多记录的约定数。 */
     public const MAX_PROMISES = 5;
 
@@ -26,11 +34,19 @@ final class ChapterHandoff
      */
     public static function frozen(array $config): bool
     {
-        return ($config['chapter_handoff'] ?? null) === self::VERSION;
+        return in_array($config['chapter_handoff'] ?? null, [self::VERSION, self::GESTURE_VERSION], true);
+    }
+
+    /** 运行是否冻结了小动作记录。
+     * @param  array<string, mixed>  $config
+     */
+    public static function gestures(array $config): bool
+    {
+        return ($config['chapter_handoff'] ?? null) === self::GESTURE_VERSION;
     }
 
     /** 检查结构中的 handoff。 */
-    public static function schema(JsonSchema $schema): Type
+    public static function schema(JsonSchema $schema, bool $gestures = false): Type
     {
         $promise = $schema->object([
             'who' => $schema->string()->required(),
@@ -43,13 +59,17 @@ final class ChapterHandoff
             'story_time' => $schema->string()->required(),
             'location' => $schema->string()->required(),
             'open_promises' => $schema->array()->items($promise)->max(self::MAX_PROMISES)->required(),
+            ...($gestures ? ['gestures' => $schema->array()->items($schema->object([
+                'who' => $schema->string()->required(),
+                'gesture' => $schema->string()->required(),
+            ])->withoutAdditionalProperties())->max(self::MAX_GESTURES)->required()] : []),
         ])->withoutAdditionalProperties()->required();
     }
 
     /** 校验检查返回的交接；不合格由调用方记为未检查。
      * @return array{story_time: string, location: string, open_promises: list<array{who: string, when: string, what: string, planned: bool}>}
      */
-    public static function parse(mixed $handoff): array
+    public static function parse(mixed $handoff, bool $gestures = false): array
     {
         if (! is_array($handoff) || ! self::filled($handoff['story_time'] ?? null) || ! self::filled($handoff['location'] ?? null) || ! is_array($handoff['open_promises'] ?? null) || ! array_is_list($handoff['open_promises'])) {
             throw new InvalidArgumentException('章末交接结构不正确');
@@ -62,7 +82,46 @@ final class ChapterHandoff
             $promises[] = ['who' => trim($promise['who']), 'when' => trim($promise['when']), 'what' => trim($promise['what']), 'planned' => $promise['planned']];
         }
 
-        return ['story_time' => trim($handoff['story_time']), 'location' => trim($handoff['location']), 'open_promises' => $promises];
+        $result = ['story_time' => trim($handoff['story_time']), 'location' => trim($handoff['location']), 'open_promises' => $promises];
+        // 小动作只是避重提示：不合格的条目丢掉，不让交接记为未检查。
+        if ($gestures) {
+            $result['gestures'] = array_values(array_slice(array_map(fn (array $item): array => ['who' => trim($item['who']), 'gesture' => trim($item['gesture'])],
+                array_filter(is_array($handoff['gestures'] ?? null) ? $handoff['gestures'] : [], fn (mixed $item): bool => is_array($item) && self::filled($item['who'] ?? null) && self::filled($item['gesture'] ?? null))), 0, self::MAX_GESTURES));
+        }
+
+        return $result;
+    }
+
+    /** 前几章正式版本检查时记下的人物小动作，按人物和动作合并，标出出现的章号；没有记录时为空。
+     * @return list<array{who: string, gesture: string, chapters: list<int>}>
+     */
+    public static function recentGestures(Novel $novel, int $chapterNumber): array
+    {
+        $merged = [];
+        foreach (Chapter::where('novel_id', $novel->id)->whereBetween('number', [max(1, $chapterNumber - self::GESTURE_WINDOW), $chapterNumber - 1])->whereNotNull('formal_version_id')->orderBy('number')->get() as $chapter) {
+            $gestures = ChapterProgressionCheck::where('chapter_id', $chapter->id)->where('version_id', $chapter->formal_version_id)->latest('id')->first()?->result['handoff']['gestures'] ?? [];
+            foreach (is_array($gestures) ? $gestures : [] as $gesture) {
+                $key = $gesture['who'].'|'.$gesture['gesture'];
+                $merged[$key] ??= ['who' => $gesture['who'], 'gesture' => $gesture['gesture'], 'chapters' => []];
+                $merged[$key]['chapters'][] = (int) $chapter->number;
+            }
+        }
+
+        return array_values($merged);
+    }
+
+    /** 细纲与首稿：近几章用过的小动作和口头禅，本章换别的。
+     * @param  list<array{who: string, gesture: string, chapters: list<int>}>  $gestures
+     */
+    public static function gestureInstructions(array $gestures): string
+    {
+        if ($gestures === []) {
+            return '';
+        }
+
+        return '
+近几章已经写过的人物小动作和口头禅：'.implode('；', array_map(fn (array $item): string => $item['who'].'·'.preg_replace('/。+$/u', '', $item['gesture']).'（第'.implode('、', $item['chapters']).'章）', $gestures))
+            .'。本章不要再写这些动作，换成这一场景里独有的反应（手里正拿着的东西、眼前的人和事引起的动作）；口头禅本章最多出现一次。人物卡里的小习惯同样不要每章都用。';
     }
 
     /** 上一章正式版本检查时记下的交接；第1章、上一章未正式提交或检查没有交接时为 null。
@@ -98,9 +157,10 @@ final class ChapterHandoff
     }
 
     /** 检查附加：记下章末交接，只记录。 */
-    public static function reviewInstructions(): string
+    public static function reviewInstructions(bool $gestures = false): string
     {
-        return "\n章末交接（只记录，不影响检查结论）：handoff.story_time写本章结束时的故事时间（第几天、什么时段，能推断就写具体，例如“重生后第三天傍晚”）；location写主角此时所在；open_promises列出本章新留下、还没兑现的约定或约见（谁、什么时候、去做什么），planned表示它是不是章纲hook本身要求的悬念。没有就给空列表。";
+        return ($gestures ? "\n人物小动作（只记录）：handoff.gestures列出本章人物反复出现或有标志性的小动作、口头禅（who谁，gesture用几个字概括，例如“捻茶盖刮浮沫”“说按理说”），最多".self::MAX_GESTURES.'条，没有就给空列表。' : '')
+            ."\n章末交接（只记录，不影响检查结论）：handoff.story_time写本章结束时的故事时间（第几天、什么时段，能推断就写具体，例如“重生后第三天傍晚”）；location写主角此时所在；open_promises列出本章新留下、还没兑现的约定或约见（谁、什么时候、去做什么），planned表示它是不是章纲hook本身要求的悬念。没有就给空列表。";
     }
 
     /** 非空白文本。 */

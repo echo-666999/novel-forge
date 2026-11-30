@@ -174,7 +174,8 @@ class B04ExecutionTest extends TestCase
                 }
                 // 冻结了章末交接的检查记下故事时间与留下的约定：一条章纲钩子、一条章纲外的约定。
                 if (isset($request['text']['format']['schema']['properties']['handoff'])) {
-                    $data['handoff'] = ['story_time' => '第一天傍晚', 'location' => '灯塔', 'open_promises' => [['who' => '守塔人', 'when' => '明早', 'what' => '去档案室', 'planned' => true], ['who' => '工头', 'when' => '明天中午', 'what' => '来港口见面', 'planned' => false]]];
+                    $data['handoff'] = ['story_time' => '第一天傍晚', 'location' => '灯塔', 'open_promises' => [['who' => '守塔人', 'when' => '明早', 'what' => '去档案室', 'planned' => true], ['who' => '工头', 'when' => '明天中午', 'what' => '来港口见面', 'planned' => false]],
+                        ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['gestures']) ? ['gestures' => [['who' => '工头', 'gesture' => '捻茶盖刮浮沫'], ['who' => '', 'gesture' => '丢掉']]] : [])];
                 }
                 // 前三章带开篇交代清单时逐项给出交代情况：第一项写清，其余一笔带过。
                 if (isset($request['text']['format']['schema']['properties']['opening_review'])) {
@@ -371,7 +372,7 @@ class B04ExecutionTest extends TestCase
     public function test_chapter_handoff_is_recorded(): void
     {
         $run = $this->start();
-        $this->assertSame(ChapterHandoff::VERSION, $run->config['chapter_handoff']);
+        $this->assertSame(ChapterHandoff::GESTURE_VERSION, $run->config['chapter_handoff']);
         $this->assertArrayNotHasKey('previous_handoff', $run->snapshot);
         $this->drain();
         foreach (['fine', 'draft'] as $step) {
@@ -382,6 +383,12 @@ class B04ExecutionTest extends TestCase
         $this->assertStringContainsString('章末交接（只记录', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->latest('id')->firstOrFail();
         $this->assertSame(['第一天傍晚', '灯塔', [true, false]], [$check->result['handoff']['story_time'], $check->result['handoff']['location'], array_column($check->result['handoff']['open_promises'], 'planned')]);
+        // 第二版另记小动作：不合格的条目丢掉，不影响交接。
+        $this->assertSame([['who' => '工头', 'gesture' => '捻茶盖刮浮沫']], $check->result['handoff']['gestures']);
+        $this->assertStringContainsString('人物小动作（只记录）', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
+        // 首稿用章纲章名，不用模型自拟的“隔离首章”。
+        $this->assertSame(ContentExecutionService::OUTLINE_TITLE, $run->config['chapter_title']);
+        $this->assertSame($run->snapshot['source_chapter']['title'], $run->chapter->fresh()->title);
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));

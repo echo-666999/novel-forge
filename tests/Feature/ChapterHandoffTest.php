@@ -54,6 +54,28 @@ class ChapterHandoffTest extends TestCase
         $this->assertStringContainsString('细纲第一个场景的time', ChapterHandoff::planInstructions(null, 'fine'));
     }
 
+    /** 前几章正式版本记下的小动作按人物和动作合并，标出章号；下一章指令要求避开。 */
+    public function test_recent_gestures_are_merged_and_fed_forward(): void
+    {
+        $versions = [];
+        foreach ([1, 2, 3] as $number) {
+            $run = ChapterGenerationRun::factory()->create();
+            $run->chapter->update(['number' => $number, 'novel_id' => $versions === [] ? $run->chapter->novel_id : $versions[1]->chapter->novel_id]);
+            $versions[$number] = ChapterVersion::factory()->create(['run_id' => $run->id]);
+            $run->chapter->update(['formal_version_id' => $versions[$number]->id]);
+            $gestures = $number === 2 ? [['who' => '沈砚之', 'gesture' => '挠耳朵']] : [['who' => '方员外', 'gesture' => '捻茶盖刮浮沫']];
+            ChapterProgressionCheck::factory()->create(['version_id' => $versions[$number]->id, 'result' => ['points' => [], 'handoff' => ['story_time' => '午后', 'location' => '县衙', 'open_promises' => [], 'gestures' => $gestures]]]);
+        }
+        $novel = $versions[1]->chapter->novel;
+        $recent = ChapterHandoff::recentGestures($novel, 4);
+        $this->assertSame([['who' => '方员外', 'gesture' => '捻茶盖刮浮沫', 'chapters' => [1, 3]], ['who' => '沈砚之', 'gesture' => '挠耳朵', 'chapters' => [2]]], $recent);
+        $this->assertSame([], ChapterHandoff::recentGestures($novel, 1));
+        $text = ChapterHandoff::gestureInstructions($recent);
+        $this->assertStringContainsString('方员外·捻茶盖刮浮沫（第1、3章）；沈砚之·挠耳朵（第2章）', $text);
+        $this->assertStringContainsString('本章不要再写这些动作', $text);
+        $this->assertSame('', ChapterHandoff::gestureInstructions([]));
+    }
+
     /** 交接结构不合格时抛出，由检查记为未检查；约定最多保留五条。 */
     public function test_parse(): void
     {

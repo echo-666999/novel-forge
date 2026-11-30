@@ -62,7 +62,12 @@ final class OutlineSchema
         } catch (JsonException) {
             throw new InvalidArgumentException('大纲不是完整有效的 JSON');
         }
-        self::keys($data, $start === 1 ? ['chapters', 'handoff', 'roadmap'] : ['chapters', 'handoff']);
+        // 模型偶尔在顶层多给说明字段（如 chapters_note）：不进入任何结果，直接丢掉，必需字段仍严格校验。
+        $allowed = $start === 1 ? ['chapters', 'handoff', 'roadmap'] : ['chapters', 'handoff'];
+        if (is_array($data) && ! array_is_list($data)) {
+            $data = array_intersect_key($data, array_flip($allowed));
+        }
+        self::keys($data, $allowed);
         self::list($data['chapters']);
         if (count($data['chapters']) !== $end - $start + 1) {
             throw new InvalidArgumentException('本批章节数与冻结范围不一致');

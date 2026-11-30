@@ -192,6 +192,7 @@ final class ContentExecutionContract
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
                 .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine') : '')
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine') : '')
+                .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('fine', $context);
         }
@@ -199,7 +200,7 @@ final class ContentExecutionContract
             return $instructions.self::openItemInstructions($step, $context)
                 .($step === 'check' && isset($context['payoff_review']) ? OutlineRhythm::reviewInstructions($context['payoff_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
-                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions() : '');
+                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions($context['handoff_review'] === 'gestures') : '');
         }
         $budget = $context['budget'];
         $target = intdiv($budget['min'] + $budget['max'], 2);
@@ -264,6 +265,7 @@ final class ContentExecutionContract
                 .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
                 .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft') : '')
                 .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
+                .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .self::foreshadowInstructions('draft', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('draft', $context);
         }
@@ -696,7 +698,7 @@ final class ContentExecutionContract
                 $result['opening_review'] = OpeningBrief::reviewSchema($schema, count($context['opening_review']), array_keys($context['anchors']));
             }
             if ($step === 'check' && isset($context['handoff_review'])) {
-                $result['handoff'] = ChapterHandoff::schema($schema);
+                $result['handoff'] = ChapterHandoff::schema($schema, $context['handoff_review'] === 'gestures');
             }
 
             return $result;

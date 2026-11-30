@@ -128,8 +128,8 @@ final class OutlineThreads
     public static function instructions(bool $firstBatch): string
     {
         return "\n多线编排：".($firstBatch ? 'roadmap.threads定义三至六条贯穿全书的线索，key从A起依次编号，A是主线（type=main），其余为sub支线、antagonist反派线、relationship感情或家庭线；name写清线索内容，owner写这条线的主要人物，goal写这条线最终要走到哪里。' : '沿用roadmap.threads里已定义的线索，不新增编号。')
-            .'每章填写threads：focus列一至二条本章推进的线索，第一条为主；pov写本章视角人物，大多数章节是主角，约一到三成章节可以换成反派或配角视角，写他们那边的进展；cutaways是零至二个短切镜头，用两三句话写清远处另一条线此刻发生了什么（例如反派在密谋、某人在路上），每个将来写成两三百到六百字的短场景。'
-            .'主线连续独占不超过'.self::MAIN_STREAK.'章就要让别的线插进来；每条支线断档不超过'.self::GAP_LIMIT.'章，断太久就用一章主推或一个短切镜头带一下。';
+            .'每章填写threads：focus列一至二条本章推进的线索，第一条为主；pov写本章视角人物，大多数章节是主角，约一到三成章节可以换成反派或配角视角，写他们那边的进展；cutaways是零至二个短切镜头，用两三句话写清远处另一条线此刻发生了什么（例如反派在密谋、某人在路上），每个将来写成两三百到六百字的短场景；短切镜头写发生了什么事，不写人物的小动作和口头禅。'
+            .'章名各不相同，不要套用同一句式（例如接连几章都叫“主簿X账”）。主线连续独占不超过'.self::MAIN_STREAK.'章就要让别的线插进来；每条支线断档不超过'.self::GAP_LIMIT.'章，断太久就用一章主推或一个短切镜头带一下。';
     }
 
     /** 本地检查：只报告从 $from 章起的问题；章节按章序排列，可含前批章节。

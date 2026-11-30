@@ -658,6 +658,16 @@ class B03OutlineTest extends TestCase
         $this->assertSame(11, OutlineGenerationService::batchCount(100));
     }
 
+    /** 顶层多给的说明字段直接丢掉；后续批次夹带的全书走向同样丢掉，不能覆盖冻结走向。 */
+    public function test_unknown_top_level_fields_are_dropped(): void
+    {
+        $parsed = OutlineSchema::parse(json_encode([...self::batch(1, 10, 10, false), 'chapters_note' => '说明']), 1, 10, 10);
+        $this->assertSame(['chapters', 'handoff', 'roadmap'], array_keys($parsed));
+        $later = self::batch(11, 20, 20, false);
+        $later['roadmap'] = self::batch(1, 10, 20, false)['roadmap'];
+        $this->assertArrayNotHasKey('roadmap', OutlineSchema::parse(json_encode($later), 11, 20, 20));
+    }
+
     /** 冻结前的旧计划不带节奏：请求结构不变，带节奏字段的响应按多余字段拒绝。 */
     public function test_plans_without_frozen_rhythm_keep_old_schema(): void
     {
