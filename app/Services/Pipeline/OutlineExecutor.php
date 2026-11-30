@@ -48,14 +48,21 @@ final class OutlineExecutor implements StageExecutorInterface
             // 冻结了多线编排的计划：首批定义线索，后续批次沿用首批线索。
             $threads = OutlineThreads::frozen($config) ? ['threads' => $range['start'] === 1 ? null : ($stage->input['roadmap']['threads'] ?? null), 'protagonist' => OutlineThreads::protagonist($stage->input['confirmed_setting'] ?? [])] : null;
             $options = $options->withOutlineThreads($threads !== null);
-            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback'])->all());
+            // 冻结了推进点口径第二版的计划：变化类型多两种，核对方式按读者感受写。
+            $readerPoints = ($config['reader_points'] ?? null) === OutlineSchema::READER_POINTS;
+            $options = $options->withReaderPoints($readerPoints);
+            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
-            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads);
+            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints);
             // 节奏只记录提醒，不让本批失败。
             $issues = $rhythm === null ? [] : ['rhythm_issues' => OutlineRhythm::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $range['start'])];
+            // 首批另查全书走向的转折间隔，同样只记提醒。
+            if ($rhythm !== null && $range['start'] === 1 && isset($batch['roadmap'])) {
+                $issues['rhythm_issues'] = [...OutlineRhythm::turningPointIssues($batch['roadmap'], $range['total']), ...$issues['rhythm_issues']];
+            }
             // 多线编排同样只记提醒。
             if ($threads !== null) {
-                $issues['thread_issues'] = OutlineThreads::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $threads['threads'] ?? $batch['roadmap']['threads'], $range['start'], $threads['protagonist']);
+                $issues['thread_issues'] = OutlineThreads::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $threads['threads'] ?? $batch['roadmap']['threads'], $range['start'], $threads['protagonist'], $stage->input['author_arcs'] ?? []);
             }
 
             return StageResult::completed([

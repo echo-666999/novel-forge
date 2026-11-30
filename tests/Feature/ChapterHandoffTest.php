@@ -6,6 +6,7 @@ use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterVersion;
 use App\Services\Pipeline\ChapterHandoff;
+use App\Services\Pipeline\EmotionPalette;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -74,6 +75,19 @@ class ChapterHandoffTest extends TestCase
         $this->assertStringContainsString('方员外·捻茶盖刮浮沫（第1、3章）；沈砚之·挠耳朵（第2章）', $text);
         $this->assertStringContainsString('本章不要再写这些动作', $text);
         $this->assertSame('', ChapterHandoff::gestureInstructions([]));
+    }
+
+    /** 情绪提醒取上一章正式版本检查记下的情绪：只有一种情绪时提醒换色；没有记录不提醒。 */
+    public function test_emotion_reminders_read_formal_checks(): void
+    {
+        $run = ChapterGenerationRun::factory()->create();
+        $run->chapter->update(['number' => 1]);
+        $version = ChapterVersion::factory()->create(['run_id' => $run->id]);
+        $run->chapter->update(['formal_version_id' => $version->id]);
+        $novel = $run->chapter->novel;
+        $this->assertSame([], EmotionPalette::reminders($novel, 2));
+        ChapterProgressionCheck::factory()->create(['version_id' => $version->id, 'result' => ['points' => [], 'emotions' => [['who' => '沈砚之', 'emotion' => 'fear', 'outward' => false]]]]);
+        $this->assertSame(['上一章情绪单一（只有惧），本章换一种情绪色彩，至少写出两种情绪的起伏'], EmotionPalette::reminders($novel, 2));
     }
 
     /** 交接结构不合格时抛出，由检查记为未检查；约定最多保留五条。 */

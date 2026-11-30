@@ -157,6 +157,11 @@ class B04PostgresTest extends TestCase
         // 待核台账表依附准备运行，最先撤销、最后重建。
         $openItemMigration = require database_path('migrations/2026_11_26_161013_create_chapter_open_item_extractions_table.php');
         $backfillMigration = require database_path('migrations/2026_11_26_222031_create_open_item_backfills_table.php');
+        // 作者阅读评分引用正文版本，最先撤销、最后重建。
+        $readingScoreMigration = require database_path('migrations/2026_11_30_234417_create_chapter_reading_scores_table.php');
+        $readingScoreMigration->down();
+        $dispositionMigration = require database_path('migrations/2026_11_30_234859_create_issue_dispositions_table.php');
+        $dispositionMigration->down();
         $backfillMigration->down();
         $openItemMigration->down();
         $formalRevisionMigration = require database_path('migrations/2026_11_12_140653_create_formal_revisions_table.php');
@@ -187,6 +192,8 @@ class B04PostgresTest extends TestCase
         $formalRevisionMigration->up();
         $openItemMigration->up();
         $backfillMigration->up();
+        $readingScoreMigration->up();
+        $dispositionMigration->up();
         // 回滚重建旧迁移会把后加的小说列排到末尾；列序不是业务数据，按列名比较。
         $this->assertSame(collect($before)->sortKeys()->all(), collect(Novel::findOrFail($stage->novel_id)->getRawOriginal())->sortKeys()->all());
         $this->assertSame($stageBefore, $stage->fresh()->getRawOriginal());

@@ -147,7 +147,7 @@ final class OutlineRevisions
                     $revised[$key] = trim($value);
                 }
                 $compact = fn (string $text): string => preg_replace('/[\s\p{Z}\p{Cf}\p{P}]/u', '', $text);
-                if (! in_array($revised['change_type'], OutlineSchema::CHANGE_TYPES, true) || $compact($revised['before']) === $compact($revised['after'])) {
+                if (! in_array($revised['change_type'], OutlineSchema::READER_CHANGE_TYPES, true) || $compact($revised['before']) === $compact($revised['after'])) {
                     $errors['progression_points'] = $source['id'].' 缺少可辨认的前后变化或变化类型无效。';
 
                     break;

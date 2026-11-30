@@ -3,8 +3,10 @@
 namespace Tests\Unit;
 
 use App\Services\Pipeline\OutlineRhythm;
+use App\Services\Pipeline\OutlineSchema;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
+use Tests\Feature\B03OutlineTest;
 
 /** 爽点节奏：类型来源、结构校验、节奏提醒与正文要求。 */
 class OutlineRhythmTest extends TestCase
@@ -71,5 +73,25 @@ class OutlineRhythmTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
+    }
+
+    /** 主要转折间隔超过二十五章（含开篇和结尾两端）记提醒。 */
+    public function test_turning_point_gaps(): void
+    {
+        $roadmap = ['major_turning_points' => [['chapter_number' => 10, 'change' => 'a'], ['chapter_number' => 60, 'change' => 'b'], ['chapter_number' => 80, 'change' => 'c']]];
+        $this->assertSame(['全书走向第11至60章之间50章没有主要转折，宏观目标容易拖太久，建议在中间安排一次目标达成或改变', '全书走向第81至120章之间40章没有主要转折，宏观目标容易拖太久，建议在中间安排一次目标达成或改变'],
+            OutlineRhythm::turningPointIssues($roadmap, 120));
+        $this->assertCount(1, OutlineRhythm::turningPointIssues($roadmap, 100));
+        $this->assertSame([], OutlineRhythm::turningPointIssues(['major_turning_points' => [['chapter_number' => 20], ['chapter_number' => 40]]], 60));
+    }
+
+    /** 推进点口径第二版：冻结的计划接受兑现与情绪立场两种变化类型，旧计划仍拒绝。 */
+    public function test_reader_change_types(): void
+    {
+        $batch = B03OutlineTest::batch(1, 10, 10, false);
+        $batch['chapters'][0]['progression_points'][0]['change_type'] = 'payoff';
+        $this->assertSame('payoff', OutlineSchema::parse(json_encode($batch), 1, 10, 10, readerPoints: true)['chapters'][0]['progression_points'][0]['change_type']);
+        $this->expectException(InvalidArgumentException::class);
+        OutlineSchema::parse(json_encode($batch), 1, 10, 10);
     }
 }

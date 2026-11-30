@@ -34,11 +34,14 @@ final class StoryStructure
                 $rules[$prefix.'.end'] = 'required|integer|min:1|max:'.$novel->target_chapters;
             }
             $rules['volumes.*.arcs'] = 'required|array|min:1|max:100';
+            // 多线编排：弧上可选标出本弧在走的线索编号。
+            $rules['volumes.*.arcs.*.threads_in_play'] = 'nullable|array|max:'.count(OutlineThreads::KEYS);
+            $rules['volumes.*.arcs.*.threads_in_play.*'] = 'string|in:'.implode(',', OutlineThreads::KEYS);
             Validator::make(['volumes' => $volumes, 'reason' => $reason], $rules)->validate();
             // 按作者顺序保存列表，并剔除未声明字段；JSONB对象排序不能改变卷弧顺序。
             $volumes = array_values(array_map(function (array $volume): array {
                 $node = $this->node($volume);
-                $node['arcs'] = array_values(array_map(fn (array $arc): array => $this->node($arc), $volume['arcs']));
+                $node['arcs'] = array_values(array_map(fn (array $arc): array => $this->node($arc, true), $volume['arcs']));
 
                 return $node;
             }, $volumes));
@@ -82,11 +85,35 @@ final class StoryStructure
         throw ValidationException::withMessages(['structure' => '冻结卷弧未覆盖当前章节。']);
     }
 
-    /** 冻结结构只接受白名单字段，章号统一转成整数。 */
-    private function node(array $value): array
+    /** 冻结结构只接受白名单字段，章号统一转成整数；弧上标了在走的线索时按编号排序保存，没标就不出现该字段。 */
+    private function node(array $value, bool $arc = false): array
     {
-        return ['title' => $value['title'], 'start' => (int) $value['start'], 'end' => (int) $value['end'],
+        $node = ['title' => $value['title'], 'start' => (int) $value['start'], 'end' => (int) $value['end'],
             'goal' => $value['goal'], 'turning_point' => $value['turning_point'], 'climax' => $value['climax'], 'ending_state' => $value['ending_state']];
+        $threads = $arc ? array_values(array_intersect(OutlineThreads::KEYS, (array) ($value['threads_in_play'] ?? []))) : [];
+        if ($threads !== []) {
+            $node['threads_in_play'] = $threads;
+        }
+
+        return $node;
+    }
+
+    /** 冻结卷弧里与给定章节范围重叠的弧（只取标了在走线索的），供大纲批次参考；没有冻结规划时为空。
+     * @return list<array{title: string, start: int, end: int, threads_in_play: list<string>}>
+     */
+    public function arcThreads(Novel $novel, int $from, int $to): array
+    {
+        $version = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->first();
+        $arcs = [];
+        foreach ($version?->structure ?? [] as $volume) {
+            foreach ($volume['arcs'] as $arc) {
+                if (isset($arc['threads_in_play']) && $arc['start'] <= $to && $arc['end'] >= $from) {
+                    $arcs[] = ['title' => $arc['title'], 'start' => (int) $arc['start'], 'end' => (int) $arc['end'], 'threads_in_play' => $arc['threads_in_play']];
+                }
+            }
+        }
+
+        return $arcs;
     }
 
     /** 无重叠且顺序递增；冻结时禁止缺章。 */

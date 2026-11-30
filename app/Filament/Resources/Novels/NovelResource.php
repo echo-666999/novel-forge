@@ -127,7 +127,7 @@ class NovelResource extends Resource
                 Pages\BlueprintVersions::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
                 Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class,
                 Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class,
-                Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class,
+                Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class, Pages\ManageErrata::class,
             ]),
             ...$more,
         ];
@@ -165,6 +165,7 @@ class NovelResource extends Resource
             'state' => Pages\ViewStoryState::route('/{record}/state'),
             'baselines' => Pages\ManageBaselines::route('/{record}/baselines'),
             'formalRevisions' => Pages\FormalRevisions::route('/{record}/formal-revisions'),
+            'errata' => Pages\ManageErrata::route('/{record}/errata'),
             'costs' => Pages\ViewNovelCosts::route('/{record}/costs'),
             'outline' => ViewOutlinePlan::route('/{record}/outline'),
             'content' => ViewChapterContent::route('/{record}/content'),

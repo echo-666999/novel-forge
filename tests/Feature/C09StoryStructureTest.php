@@ -56,6 +56,24 @@ class C09StoryStructureTest extends TestCase
         $this->assertStringContainsString('不代表角色已知', $context['visibility']);
     }
 
+    /** 弧上可标在走的线索：按编号排序保存，没标的弧不出现该字段；大纲批次取与范围重叠、标了线索的弧，正文上下文随弧带上。 */
+    public function test_arc_threads_in_play(): void
+    {
+        $novel = Novel::factory()->create(['target_chapters' => 10]);
+        $tree = $this->tree();
+        $tree[0]['arcs'][1]['threads_in_play'] = ['C', 'A'];
+        $version = app(StoryStructure::class)->save($novel->id, User::factory()->create(), $tree, true, '标线索', null);
+        $this->assertArrayNotHasKey('threads_in_play', $version->structure[0]['arcs'][0]);
+        $this->assertArrayNotHasKey('threads_in_play', $version->structure[0]);
+        $this->assertSame(['A', 'C'], $version->structure[0]['arcs'][1]['threads_in_play']);
+        $this->assertSame([['title' => '修补旧物', 'start' => 6, 'end' => 10, 'threads_in_play' => ['A', 'C']]], app(StoryStructure::class)->arcThreads($novel, 1, 10));
+        $this->assertSame([], app(StoryStructure::class)->arcThreads($novel, 1, 5));
+        $this->assertSame(['A', 'C'], app(StoryStructure::class)->context($novel, 7)['arc']['threads_in_play']);
+        $tree[0]['arcs'][1]['threads_in_play'] = ['Z'];
+        $this->expectException(ValidationException::class);
+        app(StoryStructure::class)->save($novel->id, User::factory()->create(), $tree, false, '越界', $version->id);
+    }
+
     /** 重叠或漏章的结构不能冻结。 */
     public function test_incomplete_range_is_rejected(): void
     {

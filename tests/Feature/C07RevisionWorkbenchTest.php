@@ -11,6 +11,7 @@ use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterVersion;
 use App\Models\CostLog;
+use App\Models\IssueDisposition;
 use App\Models\NovelSettingConfirmation;
 use App\Models\NovelStage;
 use App\Models\User;
@@ -241,6 +242,37 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
 
                 return true;
             });
+    }
+
+    /** 问题清单一键处置：忽略的问题不再预填；选“让模型改”只把勾选的问题送修订。按批注重写把段落范围绑定到修订问题。 */
+    public function test_issue_dispositions_and_annotation_rewrite(): void
+    {
+        $run = $this->start();
+        $this->drain();
+        $chapter = $run->chapter->fresh();
+        $version = ChapterVersion::findOrFail($chapter->current_candidate_version_id);
+        $original = $chapter->progression_result;
+        $chapter->update(['progression_result' => [...$chapter->progression_result, 'version_id' => $version->id,
+            'continuity_issues' => [['reason' => '小陶两次接单离开。', 'evidence_ids' => ['p1']], ['reason' => '称谓一会儿叫师父一会儿叫老师。', 'evidence_ids' => ['p1']]]]]);
+        $page = Livewire::test(ViewChapterContent::class, ['record' => $chapter->novel_id])->assertActionVisible('handleIssues')->assertActionVisible('annotateRewrite');
+        $pending = (fn (): array => $this->pendingIssues())->call($page->instance());
+        $ignored = array_search('前后重复或时序矛盾：称谓一会儿叫师父一会儿叫老师。', $pending, true);
+        $this->assertNotFalse($ignored);
+        Livewire::test(ViewChapterContent::class, ['record' => $chapter->novel_id])->callAction('handleIssues', ['issues' => [$ignored], 'disposition' => 'ignored'])
+            ->assertHasNoActionErrors()->assertNotified('已忽略1条问题');
+        $this->assertSame('ignored', IssueDisposition::sole()->disposition);
+        Livewire::test(ViewChapterContent::class, ['record' => $chapter->novel_id])->mountAction('reviseIssues')
+            ->assertActionDataSet(fn (array $data): bool => ! str_contains($data['issues'], '称谓一会儿') && str_contains($data['issues'], '小陶两次接单离开'));
+        // 按批注重写：段落范围最多8段，绑定为修订问题的证据段。修订前须已记录全文核对。
+        // 修订服务会核对检查记录未被改动：恢复真实检查结果后再发起。
+        $chapter->update(['progression_result' => $original]);
+        app(ContentGenerationService::class)->recordReading($run->id, User::firstOrFail(), true, ['原候选已核对']);
+        Livewire::test(ViewChapterContent::class, ['record' => $chapter->novel_id])
+            ->callAction('annotateRewrite', ['from' => 1, 'to' => 2, 'note' => '这里让她直接怼回去。', 'accept_request' => true])->assertHasNoActionErrors();
+        $child = ChapterGenerationRun::latest('id')->firstOrFail();
+        $finding = $child->config['recovery_findings']['author-issue-1'];
+        $this->assertSame('【第1至2段】作者批注：这里让她直接怼回去。只重写这几段，人物、事实和前后衔接不变。', $finding['reason']);
+        $this->assertSame(['p1', 'p2'], $finding['evidence_ids']);
     }
 
     /** 运行排队或进行中时没有停止原因，不显示空的“停止原因与下一步”；停下后才显示。 */

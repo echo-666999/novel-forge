@@ -160,6 +160,27 @@ final class ContentExecutionContract
             : '本章必须处理的伏笔：'.$items.'。chapter_plan已安排的按安排写出；未安排的也要放进合适的场景，用人物的行动、对白和发现写出来，只提到名字不算处理。';
     }
 
+    /** 提示词重排：新运行冻结 config.prompt_order，首稿写法要求在前、输出契约在后。 */
+    public const WRITING_FIRST = 'c-writing-first-v1';
+
+    /** 首稿的写法要求：开场方式、文风与题材、声纹、兑现点、开篇交代、线索、章间衔接、小动作与情绪提醒。
+     * 冻结了提示词重排的运行把它放在系统指令最前面，其余运行仍附在输出契约之后。
+     *
+     * @param  array<string, mixed>  $context
+     */
+    public static function draftWriting(array $context): string
+    {
+        return (isset($context['opening_mode']) ? ContentStyleRules::draftInstructions($context['opening_mode']) : '')
+            .(isset($context['story_profile']) ? StoryProfile::instructions($context['story_profile']) : '')
+            .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
+            .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
+            .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
+            .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft', $context['chapter_threads']['arc_threads'] ?? []) : '')
+            .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
+            .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
+            .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '');
+    }
+
     /** 计数与JSON语法属于程序输出契约，冻结创作模板不能覆盖这些动态限制。 */
     public static function outputInstructions(string $step, array $context): string
     {
@@ -190,9 +211,10 @@ final class ContentExecutionContract
                 .(isset($context['opening_mode']) ? ContentStyleRules::fineInstructions($context['opening_mode']) : '')
                 .(isset($context['chapter_rhythm']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']).'细纲要给兑现点单独留一个场景，不要挤在场景末尾一笔带过。' : '')
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
-                .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine') : '')
+                .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine', $context['chapter_threads']['arc_threads'] ?? []) : '')
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine') : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
+                .(isset($context['emotion_reminders']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('fine', $context);
         }
@@ -200,7 +222,10 @@ final class ContentExecutionContract
             return $instructions.self::openItemInstructions($step, $context)
                 .($step === 'check' && isset($context['payoff_review']) ? OutlineRhythm::reviewInstructions($context['payoff_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
-                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions($context['handoff_review'] === 'gestures') : '');
+                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions($context['handoff_review'] === 'gestures') : '')
+                .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
+                .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions() : '')
+                .($step === 'check' && isset($context['reader_points']) ? "\n推进点里change_type为payoff（兑现）或emotion（情绪立场）的，以读者能感受到的变化判断：人物的反应、旁人的态度和后果写出来就算完成，evidence引用写出这些反应的段落，不要求出现与after字面一致的原话。" : '');
         }
         $budget = $context['budget'];
         $target = intdiv($budget['min'] + $budget['max'], 2);
@@ -258,14 +283,8 @@ final class ContentExecutionContract
                 // 推理与正文共用输出上限：在思考中先写一遍整章再自查会耗尽容量，导致正文截断。
                 .'思考与正文共用同一输出上限：思考时只列每个场景的节拍、对白要点和篇幅分配，不要在思考中先写出正文或逐段起草，也不要在思考中逐段复查；正文直接写在输出里，边写边按上述规则自检。'
                 .(($context['scene_state'] ?? false) === true ? self::SCENE_STATE_DRAFT : '')
-                .(isset($context['opening_mode']) ? ContentStyleRules::draftInstructions($context['opening_mode']) : '')
-                .(isset($context['story_profile']) ? StoryProfile::instructions($context['story_profile']) : '')
-                .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
-                .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
-                .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
-                .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft') : '')
-                .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
-                .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
+                // 冻结了提示词重排的首稿：写法要求已放在系统指令最前面，这里不再重复。
+                .(($context['writing_first'] ?? false) === true ? '' : self::draftWriting($context))
                 .self::foreshadowInstructions('draft', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('draft', $context);
         }
@@ -699,6 +718,12 @@ final class ContentExecutionContract
             }
             if ($step === 'check' && isset($context['handoff_review'])) {
                 $result['handoff'] = ChapterHandoff::schema($schema, $context['handoff_review'] === 'gestures');
+            }
+            if ($step === 'check' && isset($context['emotion_review'])) {
+                $result['emotions'] = EmotionPalette::schema($schema);
+            }
+            if ($step === 'check' && isset($context['reading_quality'])) {
+                $result['reading_quality'] = ReadingQuality::schema($schema);
             }
 
             return $result;

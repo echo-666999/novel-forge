@@ -129,15 +129,17 @@ final class OutlineThreads
     {
         return "\n多线编排：".($firstBatch ? 'roadmap.threads定义三至六条贯穿全书的线索，key从A起依次编号，A是主线（type=main），其余为sub支线、antagonist反派线、relationship感情或家庭线；name写清线索内容，owner写这条线的主要人物，goal写这条线最终要走到哪里。' : '沿用roadmap.threads里已定义的线索，不新增编号。')
             .'每章填写threads：focus列一至二条本章推进的线索，第一条为主；pov写本章视角人物，大多数章节是主角，约一到三成章节可以换成反派或配角视角，写他们那边的进展；cutaways是零至二个短切镜头，用两三句话写清远处另一条线此刻发生了什么（例如反派在密谋、某人在路上），每个将来写成两三百到六百字的短场景；短切镜头写发生了什么事，不写人物的小动作和口头禅。'
+            .'author_arcs是作者在卷弧上标的“本弧在走的线索”：落在这些弧里的章节，focus以这些线索为主，其他线索只用短切镜头带一下。'
             .'章名各不相同，不要套用同一句式（例如接连几章都叫“主簿X账”）。主线连续独占不超过'.self::MAIN_STREAK.'章就要让别的线插进来；每条支线断档不超过'.self::GAP_LIMIT.'章，断太久就用一章主推或一个短切镜头带一下。';
     }
 
     /** 本地检查：只报告从 $from 章起的问题；章节按章序排列，可含前批章节。
      * @param  list<array<string, mixed>>  $chapters
      * @param  list<array{key: string, name: string, type: string}>  $threads
+     * @param  list<array{title: string, start: int, end: int, threads_in_play: list<string>}>  $arcs  作者在卷弧上标的在走线索
      * @return list<string>
      */
-    public static function issues(array $chapters, array $threads, int $from, string $protagonist): array
+    public static function issues(array $chapters, array $threads, int $from, string $protagonist, array $arcs = []): array
     {
         $issues = [];
         $streak = 0;
@@ -153,6 +155,12 @@ final class OutlineThreads
                 continue;
             }
             $touched = array_unique([...$plan['focus'], ...array_column($plan['cutaways'], 'thread')]);
+            // 作者为所在弧标了在走的线索时，主推线索应在其中。
+            foreach ($arcs as $arc) {
+                if ($number >= $from && $number >= $arc['start'] && $number <= $arc['end'] && ! in_array($plan['focus'][0], $arc['threads_in_play'], true)) {
+                    $issues[] = '第'.$number.'章主推「'.($names[$plan['focus'][0]] ?? $plan['focus'][0]).'」，不在作者为「'.$arc['title'].'」标的线索里';
+                }
+            }
             $streak = $touched === ['A'] ? $streak + 1 : 0;
             if ($streak === self::MAIN_STREAK + 1 && $number >= $from) {
                 $issues[] = '第'.($number - self::MAIN_STREAK).'至'.$number.'章连续'.($streak).'章只推主线，没有别的线插进来';
@@ -187,11 +195,12 @@ final class OutlineThreads
      * @param  array{focus: list<string>, pov: string, cutaways: list<array{thread: string, content: string}>}  $plan
      * @param  list<array{key: string, name: string, type: string, owner: string, goal: string}>  $threads
      */
-    public static function chapterInstructions(array $plan, array $threads, string $protagonist, string $step): string
+    public static function chapterInstructions(array $plan, array $threads, string $protagonist, string $step, array $arcThreads = []): string
     {
         $named = array_column($threads, null, 'key');
         $label = fn (string $key): string => '「'.($named[$key]['name'] ?? $key).'」';
-        $text = "\n本章线索：主推".$label($plan['focus'][0]).(isset($plan['focus'][1]) ? '，兼顾'.$label($plan['focus'][1]) : '').'。';
+        $text = "\n本章线索：主推".$label($plan['focus'][0]).(isset($plan['focus'][1]) ? '，兼顾'.$label($plan['focus'][1]) : '').'。'
+            .($arcThreads === [] ? '' : '作者为本弧安排在走的线索是'.implode('、', array_map($label, $arcThreads)).'，其他线索不展开。');
         if (! str_contains($plan['pov'], $protagonist) && ! str_contains($protagonist, $plan['pov'])) {
             $text .= '本章视角人物是'.$plan['pov'].'：全章跟着'.$plan['pov'].'走，只写他看得见、知道的事，写出他自己的盘算和情绪；主角在本章只从他的眼里出现。';
         }

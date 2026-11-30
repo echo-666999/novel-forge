@@ -88,6 +88,29 @@ final class OutlineRhythm
             'emotional_peak' => trim($value['emotional_peak']), 'hook_type' => $value['hook_type']];
     }
 
+    /** 两次主要转折之间最多隔多少章（含开篇到第一次、最后一次到结尾）。 */
+    public const TURNING_GAP = 25;
+
+    /** 全书走向的主要转折间隔过长：宏观目标拖太久没有达成或改变，只作提醒。
+     * @param  array<string, mixed>  $roadmap
+     * @return list<string>
+     */
+    public static function turningPointIssues(array $roadmap, int $total): array
+    {
+        $numbers = array_values(array_unique(array_filter(array_map(fn (mixed $turn): int => (int) ($turn['chapter_number'] ?? 0), $roadmap['major_turning_points'] ?? []))));
+        sort($numbers);
+        $issues = [];
+        $previous = 0;
+        foreach ([...$numbers, $total] as $number) {
+            if ($number - $previous > self::TURNING_GAP) {
+                $issues[] = '全书走向第'.($previous + 1).'至'.$number.'章之间'.($number - $previous).'章没有主要转折，宏观目标容易拖太久，建议在中间安排一次目标达成或改变';
+            }
+            $previous = $number;
+        }
+
+        return $issues;
+    }
+
     /** 附加在大纲指令后的节奏要求。
      * @param  array{version: string, payoff_types: list<string>}  $rhythm
      */

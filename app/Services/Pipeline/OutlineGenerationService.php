@@ -70,6 +70,8 @@ final class OutlineGenerationService
                     'outline_foreshadows' => OutlineForeshadows::VERSION,
                     // 新计划冻结多线编排：首批定义线索，每章标线索、视角与短切镜头。
                     'outline_threads' => OutlineThreads::VERSION,
+                    // 新计划冻结推进点口径第二版：兑现与情绪立场也算推进。
+                    'reader_points' => OutlineSchema::READER_POINTS,
                     // 带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                     ...(isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : [])],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -202,6 +204,8 @@ final class OutlineGenerationService
                 'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $attemptConfig,
                 'range' => ['start' => $start, 'end' => $end, 'total' => $plan->target_chapters],
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
+                // 作者在卷弧上标了在走线索的弧，交给本批作为多线安排的依据。
+                ...($threaded && ($arcs = app(StoryStructure::class)->arcThreads($novel, $start, $end)) !== [] ? ['author_arcs' => $arcs] : []),
                 ...($threadFeedback === [] ? [] : ['thread_feedback' => ['issues' => $threadFeedback, 'instruction' => '前一批大纲的多线问题，本批要补上：断档的线索尽早用一章主推或一个短切镜头带回来，主线独占太久就插一条别的线。']]),
                 ...($feedback === [] ? [] : ['rhythm_feedback' => ['issues' => $feedback, 'instruction' => '前一批大纲的节奏问题，本批要补上：缺中兑现就尽早安排一次完整的先压后扬，钩子类型换一种。']]),
                 'previous_stage_id' => $previous?->id ?? $plan->confirmation->source_stage_id,

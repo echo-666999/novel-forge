@@ -34,7 +34,8 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
             .($this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1 ? OutlineForeshadows::instructions() : '')
-            .($this->options->outlineThreads ? OutlineThreads::instructions($this->options->outlineRange['start'] === 1) : '');
+            .($this->options->outlineThreads ? OutlineThreads::instructions($this->options->outlineRange['start'] === 1) : '')
+            .($this->options->readerPoints ? "\n推进点口径：change_type另可用payoff（兑现：爽到了、讨回来了）和emotion（情绪立场变化：和好了、心寒了、决定站到谁那边）；verification写读者能感受到的变化，人物的反应和后果就是证据，不要求出现某一句原话。" : '');
     }
 
     /** 强制把行动造成的前后变化写清楚，资料中的指令不能改变契约。 */
@@ -53,7 +54,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1, $this->options->outlineThreads]);
+        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1, $this->options->outlineThreads, $this->options->readerPoints]);
     }
 
     /** 固定单批输出上限。 */

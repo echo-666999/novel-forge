@@ -177,6 +177,11 @@ class B03PostgresTest extends TestCase
         $threadsMigration = require database_path('migrations/2026_11_30_182408_add_threads_to_novel_outline_chapters_table.php');
         $threadsMigration->down();
         $rhythmMigration->down();
+        // 作者阅读评分引用正文版本，最先撤销、最后重建。
+        $readingScoreMigration = require database_path('migrations/2026_11_30_234417_create_chapter_reading_scores_table.php');
+        $readingScoreMigration->down();
+        $dispositionMigration = require database_path('migrations/2026_11_30_234859_create_issue_dispositions_table.php');
+        $dispositionMigration->down();
         $backfillMigration->down();
         $openItemMigration->down();
         $formalRevisionMigration = require database_path('migrations/2026_11_12_140653_create_formal_revisions_table.php');
@@ -213,6 +218,8 @@ class B03PostgresTest extends TestCase
         $formalRevisionMigration->up();
         $openItemMigration->up();
         $backfillMigration->up();
+        $readingScoreMigration->up();
+        $dispositionMigration->up();
         $rhythmMigration->up();
         $threadsMigration->up();
         // 回滚重建旧迁移会把后加的小说列排到末尾；列序不是业务数据，按列名比较。

@@ -8,12 +8,14 @@ use App\Models\Chapter;
 use App\Models\ChapterEventExtraction;
 use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
+use App\Models\ChapterReadingScore;
 use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
 use App\Models\CostLog;
 use App\Models\Foreshadow;
+use App\Models\IssueDisposition;
 use App\Models\NovelStage;
 use App\Models\ProductionRun;
 use App\Models\StoryEntity;
@@ -30,10 +32,12 @@ use App\Services\Pipeline\ContentReadingAudit;
 use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ContentStyleRules;
 use App\Services\Pipeline\ContextBuilder;
+use App\Services\Pipeline\EmotionPalette;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\PlanningJson;
+use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\RevisionWorkbench;
 use App\Services\Pipeline\StyleSignals;
 use App\Services\Pipeline\SubmissionPresenter;
@@ -42,6 +46,8 @@ use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\CheckboxList;
+use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -822,7 +828,11 @@ class ViewChapterContent extends Page implements HasTable
                 : '可能的时序倒退：'.($issue['reason'] ?? '').implode('；', array_map(fn (array $item): string => '第'.($item['paragraph'] ?? '?').'段“'.($item['quote'] ?? '').'”', $evidence));
         }
 
-        return array_values(array_unique(array_map(fn (string $line): string => mb_substr(trim(preg_replace('/\s+/u', ' ', $line)), 0, 1000), $lines)));
+        // 作者已忽略或接受（不改）的问题不再列出，也不预填进修订。
+        $handled = IssueDisposition::where('version_id', $candidate->id)->pluck('issue_hash')->all();
+
+        return array_values(array_filter(array_unique(array_map(fn (string $line): string => mb_substr(trim(preg_replace('/\s+/u', ' ', $line)), 0, 1000), $lines)),
+            fn (string $line): bool => ! in_array(IssueDisposition::hashOf($line), $handled, true)));
     }
 
     /** 运行是否在排队或执行中。 */
@@ -896,7 +906,19 @@ class ViewChapterContent extends Page implements HasTable
         $handoff = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['handoff'] ?? null) : null;
         $unplanned = array_values(array_filter($handoff['open_promises'] ?? [], fn (array $promise): bool => ! $promise['planned']));
 
+        $emotions = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['emotions'] ?? null) : null;
+        // 阅读体验：模型评分只记录；作者评分并列，用来校准。
+        $quality = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['reading_quality'] ?? null) : null;
+        $authorScore = ChapterReadingScore::where('version_id', $this->displayedVersion()?->id)->where('user_id', Filament::auth()->id())->first();
+
         return [
+            ...($quality === null ? [] : [isset($quality['unchecked']) ? ['title' => '阅读体验（模型）', 'verdict' => '未检查', 'note' => '模型没有给出合格评分。只作记录。']
+                : ['title' => '阅读体验（模型）：'.ReadingQuality::line($quality['scores']), 'verdict' => '平均'.round(array_sum($quality['scores']) / max(1, count($quality['scores'])), 1).'分',
+                    'note' => ($quality['top_fix'] === '' ? '' : '最该改：'.preg_replace('/。+$/u', '', $quality['top_fix']).'。').'只作记录，不影响检查结论。']]),
+            ...($authorScore === null ? [] : [['title' => '阅读体验（作者）：'.ReadingQuality::line($authorScore->scores), 'verdict' => '平均'.round(array_sum($authorScore->scores) / max(1, count($authorScore->scores)), 1).'分',
+                'note' => ($authorScore->note === null ? '' : $authorScore->note.'。').'用来校准模型评分。']]),
+            ...($emotions === null ? [] : [['title' => '人物情绪：'.EmotionPalette::summary($emotions), 'verdict' => count(array_unique(array_column($emotions, 'emotion'))) < 2 ? '单一' : '有起伏',
+                'note' => '只作记录；情绪单一或连续几章没有外放时，下一章会提醒调色。']]),
             ...($handoff === null ? [] : [isset($handoff['unchecked'])
                 ? ['title' => '章末交接', 'verdict' => '未检查', 'note' => $handoff['reason'].'。只作记录。']
                 : ['title' => '章末交接：'.$handoff['story_time'].' · '.$handoff['location'], 'verdict' => $unplanned === [] ? '正常' : '章纲外约定'.count($unplanned).'条',
@@ -1313,11 +1335,112 @@ class ViewChapterContent extends Page implements HasTable
     /** 刷新读库缓存并提供返回入口。
      * @return list<Action>
      */
+    /** 工作台修订可用：有未提交的候选，运行已停下，且没有用完本章修订上限。 */
+    private function canStartWorkbench(): bool
+    {
+        return $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
+            && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
+            && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id);
+    }
+
+    /** 启动一轮作者指定问题的修订：修订、格式补发与复评最多三次请求。
+     * @param  list<string>  $issues
+     */
+    private function startIssueRevision(array $issues, int $versionId, bool $extraRound, string $reason): void
+    {
+        $this->performContentAction(function () use ($issues, $versionId, $extraRound, $reason): void {
+            if ($versionId !== $this->candidate()?->id) {
+                throw new InvalidArgumentException('正文已变化，请刷新后重新指定问题');
+            }
+            app(ContentGenerationService::class)->recover($this->run()->id, Filament::auth()->user(), $reason, 3, $this->executionLimitFor(3),
+                issues: $issues, expectedVersionId: $versionId, extraRound: $extraRound);
+        });
+        $this->resolvedRun = null;
+        $this->resolvedFormalVersion = null;
+        $this->getRecord()->refresh();
+    }
+
+    /** 超过默认轮次时须逐轮确认追加。 */
+    private function extraRoundField(): Checkbox
+    {
+        return Checkbox::make('extra_round')->label(fn (): string => '已用完'.RevisionWorkbench::ROUND_LIMIT.'轮默认修订，我确认追加一轮')
+            ->visible(fn (): bool => $this->run() !== null && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) >= RevisionWorkbench::ROUND_LIMIT)->accepted();
+    }
+
+    /** 问题清单一键处置：勾选问题，选让模型改、忽略或接受（不改）；忽略和接受的问题以后不再列出和预填。 */
+    public function handleIssuesAction(): Action
+    {
+        return Action::make('handleIssues')->label('处置问题清单')->visible(fn (): bool => $this->canStartWorkbench() && $this->pendingIssues() !== [])
+            ->modalHeading('处置当前候选的问题')->modalDescription('勾选要处理的问题，选择处置方式。忽略或接受的问题只对当前这一版正文生效。')
+            ->schema([
+                Hidden::make('version_id')->default(fn (): ?int => $this->candidate()?->id),
+                CheckboxList::make('issues')->label('问题')->required()->options(fn (): array => array_combine(range(0, count($this->pendingIssues()) - 1), $this->pendingIssues())),
+                Radio::make('disposition')->label('处置')->required()->live()->default('revise')
+                    ->options(['revise' => '让模型改（一轮修订并复评，最多3次请求）', 'ignored' => '忽略', 'accepted' => '接受（不改）']),
+                $this->extraRoundField(),
+                Checkbox::make('accept_request')->label('授权本轮修订与复评及对应费用')->visible(fn (Get $get): bool => $get('disposition') === 'revise')->accepted(),
+            ])->action(function (array $data): void {
+                $pending = $this->pendingIssues();
+                $chosen = array_values(array_intersect_key($pending, array_flip(array_map('intval', $data['issues']))));
+                if ($data['disposition'] === 'revise') {
+                    $this->startIssueRevision(array_slice($chosen, 0, 10), (int) $data['version_id'], (bool) ($data['extra_round'] ?? false), '作者从问题清单选择修订');
+
+                    return;
+                }
+                $version = $this->candidate();
+                abort_if($version === null || $version->id !== (int) $data['version_id'], 409);
+                foreach ($chosen as $issue) {
+                    IssueDisposition::updateOrCreate(['version_id' => $version->id, 'issue_hash' => IssueDisposition::hashOf($issue)],
+                        ['chapter_id' => $version->chapter_id, 'issue' => $issue, 'disposition' => $data['disposition'], 'user_id' => Filament::auth()->id()]);
+                }
+                Notification::make()->success()->title('已'.IssueDisposition::LABELS[$data['disposition']].count($chosen).'条问题')->send();
+            });
+    }
+
+    /** 按批注重写：作者指定段落范围并写一句批注，只重写这几段，人物、事实和前后衔接不变。 */
+    public function annotateRewriteAction(): Action
+    {
+        return Action::make('annotateRewrite')->label('按批注重写段落')->visible(fn (): bool => $this->canStartWorkbench())
+            ->modalHeading('按批注重写一段')->modalDescription('写清楚想怎么改，例如“这里让她直接怼回去”。修订只改指定段落附近，事实变化在复评后由你确认。')
+            ->schema([
+                Hidden::make('version_id')->default(fn (): ?int => $this->candidate()?->id),
+                TextInput::make('from')->label('从第几段')->integer()->minValue(1)->required()->maxValue(fn (): int => count(ContentSchema::anchors((string) $this->candidate()?->body))),
+                TextInput::make('to')->label('到第几段（最多8段）')->integer()->minValue(1)->required()->gte('from')->maxValue(fn (): int => count(ContentSchema::anchors((string) $this->candidate()?->body))),
+                Textarea::make('note')->label('批注')->required()->rows(3)->maxLength(800),
+                $this->extraRoundField(),
+                Checkbox::make('accept_request')->label('授权本轮修订与复评及对应费用')->accepted(),
+            ])->action(function (array $data): void {
+                $from = (int) $data['from'];
+                $to = min((int) $data['to'], $from + 7);
+                $issue = '【第'.$from.'至'.$to.'段】作者批注：'.preg_replace('/。+$/u', '', trim($data['note'])).'。只重写这几段，人物、事实和前后衔接不变。';
+                $this->startIssueRevision([$issue], (int) $data['version_id'], (bool) ($data['extra_round'] ?? false), '作者按批注重写段落');
+            });
+    }
+
+    /** 作者给当前显示的正文版本打阅读体验分，与模型评分并列，用来校准；同一版本再次打分覆盖自己的上一份。 */
+    private function scoreAction(): Action
+    {
+        return Action::make('scoreReading')->label('给本章打分')->visible(fn (): bool => $this->displayedVersion() !== null)
+            ->modalHeading('阅读体验打分（1–5分，3分及格）')->modalDescription('只用来校准模型评分，不影响生成和提交。')
+            ->fillForm(fn (): array => ChapterReadingScore::where('version_id', $this->displayedVersion()?->id)->where('user_id', Filament::auth()->id())->first()?->only(['scores', 'note']) ?? [])
+            ->schema([
+                ...array_map(fn (string $key, array $item): Select => Select::make('scores.'.$key)->label($item[0])->helperText($item[1])->options(array_combine(range(1, 5), range(1, 5)))->native(false)->required(),
+                    array_keys(ReadingQuality::DIMENSIONS), ReadingQuality::DIMENSIONS),
+                Textarea::make('note')->label('备注（可选）')->rows(2)->maxLength(2000),
+            ])->action(function (array $data): void {
+                $version = $this->displayedVersion();
+                abort_if($version === null, 404);
+                ChapterReadingScore::updateOrCreate(['version_id' => $version->id, 'user_id' => Filament::auth()->id()],
+                    ['chapter_id' => $version->chapter_id, 'scores' => array_map('intval', $data['scores']), 'note' => filled($data['note'] ?? null) ? $data['note'] : null]);
+                Notification::make()->success()->title('已保存本章评分')->send();
+            });
+    }
+
     protected function getHeaderActions(): array
     {
         // 自动授权范围内的章节统一从恢复台推进，避免手动与自动任务并发接管同一候选；范围外的章节使用手动工作台。
         if (ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null) {
-            return [$this->selectChapterAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
+            return [$this->selectChapterAction(), $this->scoreAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
                 Action::make('refresh')->label('刷新状态')->action(function (): void {
                     $this->resolvedRun = null;
                     $this->resolvedFormalVersion = null;
@@ -1325,7 +1448,7 @@ class ViewChapterContent extends Page implements HasTable
                 }), Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
         }
 
-        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), Action::make('reviseIssues')->label('针对指定问题修订')
+        return [$this->selectChapterAction(), $this->scoreAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), Action::make('reviseIssues')->label('针对指定问题修订')
             ->visible(fn (): bool => $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
                 && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
                 && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id))

@@ -11,6 +11,7 @@ use Filament\Facades\Filament;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Repeater;
+use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\RepeatableEntry;
@@ -73,7 +74,8 @@ class StoryStructurePlan extends Page implements HasTable
             Action::make('inspect')->label('查看卷弧树')->modalSubmitAction(false)->schema(fn (StoryStructureVersion $record): array => [
                 RepeatableEntry::make('volumes')->label('卷')->state($record->structure)->schema([
                     ...$this->displayFields(),
-                    RepeatableEntry::make('arcs')->label('故事弧')->schema($this->displayFields())->columnSpanFull(),
+                    RepeatableEntry::make('arcs')->label('故事弧')->schema([...$this->displayFields(), TextEntry::make('threads_in_play')->label('在走的线索')->placeholder('未标注')
+                        ->formatStateUsing(fn (string $state): string => ($this->threadOptions()[$state] ?? $state))->badge()])->columnSpanFull(),
                 ]),
             ]),
         ])->emptyStateHeading('尚无作者卷弧规划')->emptyStateDescription('可建立独立草稿，只有明确冻结且通过范围校验的版本进入未来章节输入。');
@@ -90,7 +92,7 @@ class StoryStructurePlan extends Page implements HasTable
             Hidden::make('expected_id'),
             Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->schema([
                 ...$this->editFields(),
-                Repeater::make('arcs')->label('故事弧')->minItems(1)->maxItems(100)->schema($this->editFields())->columns(2)->columnSpanFull(),
+                Repeater::make('arcs')->label('故事弧')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
             ])->columns(2),
             Textarea::make('reason')->label('修订原因')->required()->maxLength(2000),
             Checkbox::make('freeze')->label('冻结为未来新章节运行使用的作者规划')->default(false),
@@ -109,6 +111,23 @@ class StoryStructurePlan extends Page implements HasTable
             TextInput::make('start')->label('起始章')->integer()->minValue(1)->required(), TextInput::make('end')->label('结束章')->integer()->minValue(1)->required(),
             Textarea::make('goal')->label('目标')->required()->maxLength(2000), Textarea::make('turning_point')->label('转折')->required()->maxLength(2000),
             Textarea::make('climax')->label('高潮')->required()->maxLength(2000), Textarea::make('ending_state')->label('结束状态')->required()->maxLength(2000)];
+    }
+
+    /** 弧上在走的线索：选项取本书大纲首批定义的线索；大纲没有多线时不显示。 */
+    private function threadsField(): Select
+    {
+        return Select::make('threads_in_play')->label('本弧在走的线索（可选）')->multiple()->native(false)->options(fn (): array => $this->threadOptions())
+            ->visible(fn (): bool => $this->threadOptions() !== [])->helperText('大纲和正文会以这些线索为主；不选则不限制。')->columnSpanFull();
+    }
+
+    /** 本书最新大纲定义的线索：编号 => 编号 + 名称。
+     * @return array<string, string>
+     */
+    private function threadOptions(): array
+    {
+        $threads = $this->getRecord()->outlinePlans()->latest('id')->first()?->roadmap['threads'] ?? [];
+
+        return collect($threads)->mapWithKeys(fn (array $thread): array => [$thread['key'] => $thread['key'].' '.$thread['name']])->all();
     }
 
     /** 同一字段结构用于只读层级展示。 */

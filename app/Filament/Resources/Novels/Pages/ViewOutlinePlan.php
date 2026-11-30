@@ -221,7 +221,7 @@ class ViewOutlinePlan extends Page implements HasTable
     }
 
     /** 推进点变化类型的中文名，与修订表单一致。 */
-    private const CHANGE_TYPES = ['information' => '信息', 'decision' => '决定', 'relationship' => '关系', 'resource' => '资源', 'position' => '位置', 'risk' => '风险'];
+    private const CHANGE_TYPES = ['information' => '信息', 'decision' => '决定', 'relationship' => '关系', 'resource' => '资源', 'position' => '位置', 'risk' => '风险', 'payoff' => '兑现', 'emotion' => '情绪立场'];
 
     /** 提供只读刷新和返回小说的入口。
      * @return list<Action>

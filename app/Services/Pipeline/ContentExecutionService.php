@@ -271,7 +271,7 @@ final class ContentExecutionService
         // 章纲带多线编排时，细纲与首稿写明本章主推线索、视角人物和短切镜头；修复与修订不重复。
         if (isset($run->snapshot['source_chapter']['threads']) && in_array($step, ['fine', 'draft'], true)) {
             $context['chapter_threads'] = ['plan' => $run->snapshot['source_chapter']['threads'], 'threads' => $run->snapshot['roadmap']['threads'] ?? [],
-                'protagonist' => OutlineThreads::protagonist($run->snapshot['confirmed_setting'])];
+                'protagonist' => OutlineThreads::protagonist($run->snapshot['confirmed_setting']), 'arc_threads' => $run->snapshot['author_structure']['arc']['threads_in_play'] ?? []];
         }
         // 扩展人物卡的书：首稿与修订带本章出场人物的声纹。
         $voices = in_array($step, ['draft', 'revise'], true) ? SettingSchema::voiceCards($run->snapshot['confirmed_setting'], PlanningJson::encode($run->plan_data ?? $run->snapshot['source_chapter'])) : [];
@@ -296,6 +296,29 @@ final class ContentExecutionService
         }
         if (ChapterHandoff::frozen($run->config) && $step === 'check') {
             $context['handoff_review'] = ChapterHandoff::gestures($run->config) ? 'gestures' : true;
+        }
+        // 冻结了提示词重排的运行：首稿写法要求放在系统指令最前面。
+        if ($step === 'draft' && ($run->config['prompt_order'] ?? null) === ContentExecutionContract::WRITING_FIRST) {
+            $context['writing_first'] = true;
+        }
+        // 章纲有兑现或情绪立场类推进点时，检查以人物反应和后果判断是否完成。
+        if ($step === 'check' && collect($run->snapshot['source_chapter']['progression_points'] ?? [])->contains(fn (array $point): bool => in_array($point['change_type'] ?? null, ['payoff', 'emotion'], true))) {
+            $context['reader_points'] = true;
+        }
+        // 作者勘误：细纲、首稿、修订与检查都按勘误为准。
+        if (($run->snapshot['errata'] ?? []) !== []) {
+            $context['errata'] = $run->snapshot['errata'];
+        }
+        // 情绪调色：细纲与首稿带近章情绪提醒，检查记下本章情绪。
+        if (($run->snapshot['emotion_reminders'] ?? []) !== [] && in_array($step, ['fine', 'draft'], true)) {
+            $context['emotion_reminders'] = $run->snapshot['emotion_reminders'];
+        }
+        if (EmotionPalette::frozen($run->config) && $step === 'check') {
+            $context['emotion_review'] = true;
+        }
+        // 阅读体验评审：检查顺带打分，只记录。
+        if (ReadingQuality::frozen($run->config) && $step === 'check') {
+            $context['reading_quality'] = true;
         }
         // 独立检查顺带判断兑现点是否写出：只记录，不影响检查结论。
         if ($step === 'check' && OutlineRhythm::reviewable($run->snapshot['source_chapter']['rhythm'] ?? null)) {
@@ -808,6 +831,16 @@ final class ContentExecutionService
             }
             unset($response['handoff']);
         }
+        $quality = null;
+        if (isset($context['reading_quality'])) {
+            $quality = ReadingQuality::parse($response['reading_quality'] ?? null) ?? ['scores' => [], 'top_fix' => '', 'unchecked' => true];
+            unset($response['reading_quality']);
+        }
+        $emotions = null;
+        if (isset($context['emotion_review'])) {
+            $emotions = EmotionPalette::parse($response['emotions'] ?? null);
+            unset($response['emotions']);
+        }
         $opening = null;
         if (isset($context['opening_review'])) {
             try {
@@ -819,7 +852,7 @@ final class ContentExecutionService
         }
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);
 
-        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff])];
+        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
     }
 
     /** 运行是否冻结了当前文风规则；旧运行没有该值，保持原协议。 */

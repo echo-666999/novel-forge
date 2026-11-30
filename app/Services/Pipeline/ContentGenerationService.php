@@ -109,6 +109,16 @@ final class ContentGenerationService
             if ($handoff !== null) {
                 $snapshot['previous_handoff'] = $handoff;
             }
+            // 作者勘误只在新运行冻结：已生效、未撤回的条目。
+            $errata = app(ErrataLedger::class)->context($novel, $chapterNumber);
+            if ($errata !== []) {
+                $snapshot['errata'] = $errata;
+            }
+            // 近几章检查记下的情绪：情绪单一或长期不外放时提醒本章调色；只在新运行冻结。
+            $emotionReminders = EmotionPalette::reminders($novel, $chapterNumber);
+            if ($emotionReminders !== []) {
+                $snapshot['emotion_reminders'] = $emotionReminders;
+            }
             // 近几章检查记下的人物小动作和口头禅，本章避开；只在新运行冻结。
             $gestures = ChapterHandoff::recentGestures($novel, $chapterNumber);
             if ($gestures !== []) {
@@ -324,7 +334,9 @@ final class ContentGenerationService
             if ($workbench !== null) {
                 $config['workbench'] = $workbench;
                 foreach ($issues as $index => $issue) {
-                    $config['recovery_findings']['author-issue-'.($index + 1)] = ['type' => 'author_issue', 'reason' => $issue, 'source_body_hash' => $source->body_hash];
+                    // 按批注重写：问题以“【第a至b段】”开头时绑定这些段落，修订范围限制在附近，不改动其他段落。
+                    $scope = preg_match('/^【第(\d+)至(\d+)段】/u', $issue, $matches) === 1 ? array_map(fn (int $paragraph): string => 'p'.$paragraph, range((int) $matches[1], max((int) $matches[1], (int) $matches[2]))) : [];
+                    $config['recovery_findings']['author-issue-'.($index + 1)] = ['type' => 'author_issue', 'reason' => $issue, ...($scope === [] ? [] : ['evidence_ids' => $scope]), 'source_body_hash' => $source->body_hash];
                 }
             }
             $run = ChapterGenerationRun::create(['chapter_id' => $parent->chapter_id, 'outline_chapter_id' => $parent->outline_chapter_id,
@@ -624,7 +636,7 @@ final class ContentGenerationService
             throw new InvalidArgumentException('模型或修订设置无效');
         }
         $config = ['version' => ContentExecutionContract::VERSION, 'model' => trim($model), 'temperature' => $temperature,
-            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::GESTURE_VERSION, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
+            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::GESTURE_VERSION, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
             'authorization' => ['scope' => 'bounded_content', 'reason' => $reason, 'at' => now()->toIso8601String()],
             'protocol' => array_combine(['fine', 'draft', 'revise', 'check'], array_map(fn (string $step): string => hash('sha256', ContentExecutionContract::instructions($step)), ['fine', 'draft', 'revise', 'check']))];
 

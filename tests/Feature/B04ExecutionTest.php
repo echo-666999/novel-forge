@@ -27,6 +27,7 @@ use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\ContentPromptAudit;
 use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ContentStyleRules;
+use App\Services\Pipeline\EmotionPalette;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
@@ -176,6 +177,12 @@ class B04ExecutionTest extends TestCase
                 if (isset($request['text']['format']['schema']['properties']['handoff'])) {
                     $data['handoff'] = ['story_time' => '第一天傍晚', 'location' => '灯塔', 'open_promises' => [['who' => '守塔人', 'when' => '明早', 'what' => '去档案室', 'planned' => true], ['who' => '工头', 'when' => '明天中午', 'what' => '来港口见面', 'planned' => false]],
                         ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['gestures']) ? ['gestures' => [['who' => '工头', 'gesture' => '捻茶盖刮浮沫'], ['who' => '', 'gesture' => '丢掉']]] : [])];
+                }
+                if (isset($request['text']['format']['schema']['properties']['reading_quality'])) {
+                    $data['reading_quality'] = ['payoff' => 2, 'emotion' => 4, 'voice' => 3, 'pacing' => 3, 'style_fit' => 4, 'ai_tone' => 9, 'top_fix' => '第3段对峙太快收场，让工头再顶一句'];
+                }
+                if (isset($request['text']['format']['schema']['properties']['emotions'])) {
+                    $data['emotions'] = [['who' => '林澈', 'emotion' => 'anger', 'outward' => true], ['who' => '工头', 'emotion' => 'fear', 'outward' => false]];
                 }
                 // 前三章带开篇交代清单时逐项给出交代情况：第一项写清，其余一笔带过。
                 if (isset($request['text']['format']['schema']['properties']['opening_review'])) {
@@ -385,6 +392,11 @@ class B04ExecutionTest extends TestCase
         $this->assertSame(['第一天傍晚', '灯塔', [true, false]], [$check->result['handoff']['story_time'], $check->result['handoff']['location'], array_column($check->result['handoff']['open_promises'], 'planned')]);
         // 第二版另记小动作：不合格的条目丢掉，不影响交接。
         $this->assertSame([['who' => '工头', 'gesture' => '捻茶盖刮浮沫']], $check->result['handoff']['gestures']);
+        // 情绪调色：检查另记本章人物情绪，只记录。
+        $this->assertSame(EmotionPalette::VERSION, $run->config['emotion_palette']);
+        $this->assertSame(['anger', 'fear'], array_column($check->result['emotions'], 'emotion'));
+        // 阅读体验只记录：越界的分数丢掉，其余保留。
+        $this->assertSame(['payoff' => 2, 'emotion' => 4, 'voice' => 3, 'pacing' => 3, 'style_fit' => 4], $check->result['reading_quality']['scores']);
         $this->assertStringContainsString('人物小动作（只记录）', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         // 首稿用章纲章名，不用模型自拟的“隔离首章”。
         $this->assertSame(ContentExecutionService::OUTLINE_TITLE, $run->config['chapter_title']);
@@ -392,7 +404,9 @@ class B04ExecutionTest extends TestCase
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));
-        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('章末交接：第一天傍晚 · 灯塔')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）');
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('章末交接：第一天傍晚 · 灯塔')->assertSee('人物情绪：林澈怒（外放）、工头惧')->assertSee('阅读体验（模型）：爽感 2 · 情绪 4')->assertSee('最该改：第3段对峙太快收场')
+            ->callAction('scoreReading', ['scores' => ['payoff' => 4, 'emotion' => 4, 'voice' => 3, 'pacing' => 2, 'style_fit' => 5, 'ai_tone' => 3], 'note' => '节奏偏慢'])->assertHasNoActionErrors()
+            ->assertSee('阅读体验（作者）：爽感 4')->assertSee('节奏偏慢')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）');
     }
 
     /** 设定带开篇交代清单时，第1章细纲与首稿写明本章要交代的背景，检查逐项记录且不影响结论；第4章起不再附加。 */
@@ -445,6 +459,12 @@ class B04ExecutionTest extends TestCase
             $this->assertStringContainsString('短切镜头（「篡改者的布局」）：工头连夜改了出港记录。', $system);
         }
         $this->assertStringNotContainsString('本章线索', CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
+        // 提示词重排：首稿写法要求在系统指令最前面，且只出现一次；细纲仍附在后面。
+        $draft = CostLog::where('request_parameters->step', 'draft')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+        $this->assertStringStartsWith('本章写法要求（最重要，优先于后面的格式说明）：', $draft);
+        $this->assertSame(1, substr_count($draft, '本章线索：主推'));
+        $this->assertLessThan(mb_strpos($draft, '以下是输出契约'), mb_strpos($draft, '本章线索：主推'));
+        $this->assertStringNotContainsString('本章写法要求', CostLog::where('request_parameters->step', 'fine')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
     }
 
     /** 章纲带爽点节奏时，细纲与首稿指令写明本章兑现点、情绪最高点与钩子类型。 */

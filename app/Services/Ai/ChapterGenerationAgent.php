@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Services\Pipeline\ContentExecutionContract;
+use App\Services\Pipeline\ErrataLedger;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use InvalidArgumentException;
 use Laravel\Ai\Attributes\MaxSteps;
@@ -46,8 +47,20 @@ final class ChapterGenerationAgent implements Agent, HasStructuredOutput
                 .ContentExecutionContract::outputInstructions($this->options->chapterStep, $this->options->executionContext);
         }
 
+        // 冻结了提示词重排的首稿：写法要求在前，固定契约、格式和篇幅规则在后，内容不变，只改变注意力重心。
+        if ($this->options->chapterStep === 'draft' && ($this->options->executionContext['writing_first'] ?? false) === true) {
+            $writing = trim(ContentExecutionContract::draftWriting($this->options->executionContext));
+
+            return ($writing === '' ? '' : "本章写法要求（最重要，优先于后面的格式说明）：\n".$writing."\n\n以下是输出契约：\n")
+                .$this->contractInstructions().$this->options->templateInstructions
+                .ContentExecutionContract::outputInstructions($this->options->chapterStep, $this->options->executionContext)
+                .ErrataLedger::instructions($this->options->executionContext['errata'] ?? [], $this->options->chapterStep);
+        }
+
         return $this->contractInstructions().$this->options->templateInstructions
-            .ContentExecutionContract::outputInstructions($this->options->chapterStep, $this->options->executionContext);
+            .ContentExecutionContract::outputInstructions($this->options->chapterStep, $this->options->executionContext)
+            // 作者勘误附在最后，细纲、首稿、修订和检查都带；单场景修复不带。
+            .ErrataLedger::instructions($this->options->executionContext['errata'] ?? [], $this->options->chapterStep);
     }
 
     /** 生成和检查使用分离的固定中文指令。 */

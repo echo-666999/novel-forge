@@ -7,6 +7,7 @@ use App\Models\EntityDefinitionVersion;
 use App\Models\StoryEntity;
 use App\Services\Pipeline\EntityDefinitions;
 use App\Services\Pipeline\FieldDiff;
+use App\Services\Pipeline\RecurringCharacters;
 use App\Services\Pipeline\SettingVersionDiff;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -32,6 +33,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
+use Illuminate\Validation\ValidationException;
 use UnitEnum;
 
 /** 作者设定、别名候选及关系版本管理，与正式动态状态分离。 */
@@ -84,6 +86,19 @@ class EntityLibrary extends Page implements HasTable
                     TextEntry::make('source')->hiddenLabel()->color('gray')->size('sm'),
                 ]),
             ]),
+            // 反复出场却没有人物卡的人物：提示作者补简卡，只用称呼当名字的单独标出。
+            Section::make('反复出场、还没有人物卡')->compact()->visible(fn (): bool => $this->recurring() !== [])
+                ->description('在至少'.RecurringCharacters::MIN_CHAPTERS.'章的正式事件里出场，但不在设定人物卡里、也没有作者设定。补一张简卡（名字、欲望、小习惯、代表台词），以后的章节会按卡写他，说话能分辨。')
+                ->headerActions([$this->addCardAction()])->schema([
+                    RepeatableEntry::make('recurring')->hiddenLabel()->grid(['default' => 1, 'md' => 2, 'xl' => 3])->state(fn (): array => array_map(fn (array $row): array => [...$row,
+                        'appearances' => '出场'.count($row['chapters']).'章：第'.implode('、', $row['chapters']).'章', 'flag' => $row['title_only'] ? '只有称呼，没有名字' : '有名字，缺人物卡'], $this->recurring()))->schema([
+                            Flex::make([
+                                TextEntry::make('name')->hiddenLabel()->weight('bold'),
+                                TextEntry::make('flag')->hiddenLabel()->badge()->grow(false)->color(fn (string $state): string => str_starts_with($state, '只有') ? 'warning' : 'gray'),
+                            ])->verticallyAlignCenter(),
+                            TextEntry::make('appearances')->hiddenLabel()->color('gray')->size('sm'),
+                        ]),
+                ]),
             Section::make('作者设定版本')->compact()->description('新增与修订的候选及已批准版本；新运行冻结批准版本，历史运行保留原输入。')->schema([EmbeddedTable::make()]),
         ]);
     }
@@ -110,6 +125,45 @@ class EntityLibrary extends Page implements HasTable
                     },
                 ];
             })->all();
+    }
+
+    /** 同一次渲染内只统计一次。
+     * @var list<array{entity_id: int, name: string, chapters: list<int>, title_only: bool}>|null
+     */
+    private ?array $recurringRows = null;
+
+    /** 反复出场却没有人物卡的人物。
+     * @return list<array{entity_id: int, name: string, chapters: list<int>, title_only: bool}>
+     */
+    private function recurring(): array
+    {
+        return $this->recurringRows ??= app(RecurringCharacters::class)->report($this->getRecord());
+    }
+
+    /** 补人物简卡：选人物，填名字、简介、欲望、小习惯和代表台词，保存即以作者身份批准。 */
+    public function addCardAction(): Action
+    {
+        return Action::make('addCard')->label('补人物简卡')->modalHeading('补人物简卡')
+            ->schema([
+                Select::make('entity_id')->label('人物')->required()->native(false)
+                    ->options(fn (): array => collect($this->recurring())->mapWithKeys(fn (array $row): array => [$row['entity_id'] => $row['name'].'（出场'.count($row['chapters']).'章）'])->all()),
+                TextInput::make('real_name')->label('名字（只有称呼的人物请起一个）')->maxLength(200)->helperText('记为这个人物的别名，以后正文称呼他时用这个名字。'),
+                Textarea::make('description')->label('他是谁、和主角什么关系')->required()->maxLength(2000),
+                Textarea::make('desire')->label('他想要什么（具体、可能失去）')->required()->maxLength(1000),
+                TagsInput::make('quirks')->label('小习惯（口头禅、动作、穿着，1–3个）')->required(),
+                TagsInput::make('voice_samples')->label('代表台词（1–3句，每句回车确认）')->required(),
+            ])->action(function (array $data): void {
+                try {
+                    app(RecurringCharacters::class)->addCard($this->getRecord(), (int) $data['entity_id'], Filament::auth()->user(), ['real_name' => $data['real_name'] ?? null,
+                        'description' => $data['description'], 'desire' => $data['desire'], 'quirks' => array_values($data['quirks'] ?? []), 'voice_samples' => array_values($data['voice_samples'] ?? [])]);
+                } catch (ValidationException $exception) {
+                    Notification::make()->danger()->title(collect($exception->errors())->flatten()->first() ?? '保存失败')->send();
+
+                    return;
+                }
+                $this->recurringRows = null;
+                Notification::make()->success()->title('人物简卡已保存并批准')->body('以后新开始的章节会按这张卡写他。')->send();
+            });
     }
 
     /** 尚未批准且没有后继的候选数量。 */

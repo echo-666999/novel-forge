@@ -14,13 +14,18 @@ final class OutlineSchema
 
     public const CHANGE_TYPES = ['information', 'decision', 'relationship', 'resource', 'position', 'risk'];
 
+    /** 推进点口径第二版：兑现和情绪立场本身也算推进（新计划冻结 config.reader_points）。 */
+    public const READER_POINTS = 'c-reader-points-v1';
+
+    public const READER_CHANGE_TYPES = [...self::CHANGE_TYPES, 'payoff', 'emotion'];
+
     /** 首批带全书走向，后续批次只返回章节和延续摘要，不能悄悄重写走向。
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false): array
+    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false, bool $readerPoints = false): array
     {
         $point = $schema->object(self::strings($schema, ['subject', 'before', 'action', 'after', 'verification']) + [
-            'change_type' => $schema->string()->enum(self::CHANGE_TYPES)->required(),
+            'change_type' => $schema->string()->enum($readerPoints ? self::READER_CHANGE_TYPES : self::CHANGE_TYPES)->required(),
         ])->withoutAdditionalProperties();
         $chapter = $schema->object(self::strings($schema, ['title', 'summary', 'objective', 'conflict', 'hook']) + [
             'chapter_number' => $schema->integer()->min($start)->max($end)->required(),
@@ -55,7 +60,7 @@ final class OutlineSchema
      * @return array<string, mixed>
      */
     /** @param  array{threads: list<array<string, string>>|null, protagonist: string}|null  $threads  多线编排：后续批次给出首批定义的线索，首批为 null 时从本批 roadmap 取 */
-    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null): array
+    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null, bool $readerPoints = false): array
     {
         try {
             $data = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
@@ -102,7 +107,7 @@ final class OutlineSchema
             }
             foreach ($chapter['progression_points'] as $j => &$point) {
                 self::stringObject($point, ['subject', 'before', 'action', 'after', 'verification', 'change_type']);
-                if (! in_array($point['change_type'], self::CHANGE_TYPES, true) || self::compact($point['before']) === self::compact($point['after'])) {
+                if (! in_array($point['change_type'], $readerPoints ? self::READER_CHANGE_TYPES : self::CHANGE_TYPES, true) || self::compact($point['before']) === self::compact($point['after'])) {
                     throw new InvalidArgumentException('推进点缺少可辨认的前后变化');
                 }
                 $point['id'] = 'chapter-'.$chapter['chapter_number'].'-point-'.($j + 1);

@@ -176,7 +176,7 @@ class ScenePlans extends Page implements HasTable
     }
 
     /** 推进点变化类型的中文名，与大纲页一致。 */
-    private const CHANGE_TYPES = ['information' => '信息', 'decision' => '决定', 'relationship' => '关系', 'resource' => '资源', 'position' => '位置', 'risk' => '风险'];
+    private const CHANGE_TYPES = ['information' => '信息', 'decision' => '决定', 'relationship' => '关系', 'resource' => '资源', 'position' => '位置', 'risk' => '风险', 'payoff' => '兑现', 'emotion' => '情绪立场'];
 
     /** 场景字段的中文名与展示顺序，与编辑表单一致；标题单独作为卡片标题。 */
     private const SCENE_FIELDS = ['goal' => '场景目标', 'pov' => '视角人物', 'time' => '故事时间', 'place' => '地点', 'participants' => '参与者', 'conflict' => '冲突', 'change' => '人物及状态变化', 'transition' => '前后衔接', 'prohibited' => '禁止变更', 'words' => '目标字数', 'point_ids' => '必要推进点'];

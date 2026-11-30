@@ -54,6 +54,16 @@ class OutlineThreadsTest extends TestCase
         $this->assertSame(['近20章里非主角视角占0%，建议在10%至30%之间'], OutlineThreads::issues($allProtagonist, $this->threads(), 1, '周小麦'));
     }
 
+    /** 作者为弧标了在走的线索时，主推线索不在其中记提醒；正文指令写明本弧在走的线索。 */
+    public function test_arc_threads(): void
+    {
+        $chapters = [['chapter_number' => 6, 'threads' => ['focus' => ['C'], 'pov' => '周小麦', 'cutaways' => []]], ['chapter_number' => 7, 'threads' => ['focus' => ['A', 'C'], 'pov' => '周小麦', 'cutaways' => []]]];
+        $issues = OutlineThreads::issues($chapters, $this->threads(), 6, '周小麦', [['title' => '摆摊立足', 'start' => 6, 'end' => 10, 'threads_in_play' => ['A', 'B']]]);
+        $this->assertSame(['第6章主推「与陆沉」，不在作者为「摆摊立足」标的线索里'], $issues);
+        $text = OutlineThreads::chapterInstructions(['focus' => ['A'], 'pov' => '周小麦', 'cutaways' => []], $this->threads(), '周小麦', 'draft', ['A', 'B']);
+        $this->assertStringContainsString('作者为本弧安排在走的线索是「卤菜起家」、「钱有福卡货」，其他线索不展开。', $text);
+    }
+
     /** 正文指令：主推与兼顾线索用名称，非主角视角写明跟着谁走，短切镜头细纲单独排场景、首稿写成短场景。 */
     public function test_chapter_instructions(): void
     {
