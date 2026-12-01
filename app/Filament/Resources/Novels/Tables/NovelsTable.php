@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Novels\Tables;
 
+use App\Enums\GenerationMode;
 use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Filament\Resources\Novels\NovelResource;
@@ -31,7 +32,7 @@ class NovelsTable
             ->recordUrl(fn (Novel $record): string => NovelResource::getUrl('view', ['record' => $record]))
             ->columns([
                 TextColumn::make('title')->label('小说')->searchable(['title', 'genre'])->weight('bold')->limit(35)
-                    ->description(fn (Novel $record): string => collect([$record->genre ?: '题材未填写', $record->generation_mode->label(), $record->archived_at ? '已归档' : null])->filter()->implode(' · ')),
+                    ->description(fn (Novel $record): string => collect([$record->genre ?: '题材未填写', $record->generation_mode === GenerationMode::SettingReal ? null : $record->generation_mode->label(), $record->archived_at ? '已归档' : null])->filter()->implode(' · ')),
                 TextColumn::make('status')->label('状态')->badge()
                     ->formatStateUsing(fn (NovelStatus $state, Novel $record): string => NovelResource::statusLabel($state, $record))
                     ->color(fn (NovelStatus $state): string => NovelResource::statusColor($state)),

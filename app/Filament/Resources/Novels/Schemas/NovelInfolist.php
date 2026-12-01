@@ -93,7 +93,9 @@ class NovelInfolist
                     ->schema([
                         Flex::make([
                             TextEntry::make('genre')->hiddenLabel()->badge()->color('gray')->grow(false)->placeholder('题材未填写'),
-                            TextEntry::make('generation_mode')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (GenerationMode $state): string => $state->label()),
+                            // 真实生成是常态，只有模拟流程才标出来。
+                            TextEntry::make('generation_mode')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (GenerationMode $state): string => $state->label())
+                                ->visible(fn (Novel $record): bool => $record->generation_mode !== GenerationMode::SettingReal),
                             // 建书时冻结的文风与生产设置；模型、正文模型和评审严格度可在右上角“更多”里调整。
                             TextEntry::make('style_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(fn (Novel $record): ?string => filled(data_get($record->story_profile, 'style.name')) ? '文风：'.data_get($record->story_profile, 'style.name') : null),
