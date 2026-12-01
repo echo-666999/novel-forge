@@ -963,7 +963,7 @@ class C01SequenceTest extends TestCase
         $plan = Novel::findOrFail($run->novel_id)->outlinePlans()->latest('id')->firstOrFail();
         $first = $plan->chapters()->where('chapter_number', 1)->sole();
         $second = $plan->chapters()->where('chapter_number', 2)->sole();
-        Livewire::test(ViewOutlinePlan::class, ['record' => $run->novel_id])
+        Livewire::test(ViewOutlinePlan::class, ['record' => $run->novel_id])->set('display', 'list')
             ->assertTableActionHidden('reviseOutline', $first)
             ->assertTableActionVisible('reviseOutline', $second)
             ->callTableAction('reviseOutline', $second, ['hook' => '作者修订的第二章钩子', 'reason' => '与前文冲突'])

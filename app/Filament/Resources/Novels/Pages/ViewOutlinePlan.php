@@ -5,6 +5,8 @@ namespace App\Filament\Resources\Novels\Pages;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\NovelOutlineChapter;
 use App\Models\NovelOutlinePlan;
+use App\Models\OutlineChapterRevision;
+use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\FieldDiff;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
@@ -19,12 +21,15 @@ use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
+use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\View as ViewComponent;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
+use Livewire\Attributes\Url;
 use UnitEnum;
 
 /** 章节大纲：按章分页的章纲和推进点；章纲可另存修订，不改原产物。全书层面的内容在“全书大纲”页。 */
@@ -69,17 +74,84 @@ class ViewOutlinePlan extends Page implements HasTable
         return $this->resolvedPlan;
     }
 
+    /** 显示方式：tree 按卷 → 弧 → 章分层折叠（默认），list 为原来的表格。 */
+    #[Url(as: 'view')]
+    public string $display = 'tree';
+
     /** 只放逐章章纲；全书走向、分卷、线索、提醒和请求记录在“全书大纲”页。 */
     public function content(Schema $schema): Schema
     {
-        return $schema->components([EmbeddedTable::make()]);
+        return $schema->components([
+            Section::make('章纲')->compact()->visible(fn (): bool => $this->display === 'tree')
+                ->description(fn (): string => $this->progressLine())
+                ->headerActions([Action::make('asList')->label('切换为列表')->link()->icon('heroicon-o-table-cells')->action(fn () => $this->display = 'list')])
+                ->schema([ViewComponent::make('filament.resources.novels.partials.outline-tree')->viewData(fn (): array => ['tree' => $this->tree()])]),
+            EmbeddedTable::make()->visible(fn (): bool => $this->display !== 'tree'),
+        ]);
+    }
+
+    /** 章纲进度一行。 */
+    private function progressLine(): string
+    {
+        $plan = $this->plan();
+
+        return $plan === null ? '尚未生成大纲；大纲进度见“全书大纲”。' : '已生成 '.($plan->next_chapter - 1).' / '.$plan->target_chapters.' 章 · '.$plan->statusLabel().' · 已写到第'.$this->getRecord()->chapters_done.'章。点卷或弧展开，点章名看详情。';
+    }
+
+    /** 树形数据：按冻结分卷分卷、按弧分组；没有分卷的旧书只有一个分组。正在写的卷和弧默认展开。
+     * @return list<array<string, mixed>>
+     */
+    private function tree(): array
+    {
+        $plan = $this->plan();
+        $chapters = $plan === null ? collect() : NovelOutlineChapter::where('outline_plan_id', $plan->id)->orderBy('chapter_number')->get();
+        $revised = OutlineChapterRevision::whereIn('outline_chapter_id', $chapters->pluck('id'))->pluck('outline_chapter_id')->flip();
+        $done = $this->getRecord()->chapters_done;
+        $nodes = $chapters->mapWithKeys(fn (NovelOutlineChapter $chapter): array => [$chapter->chapter_number => $this->chapterNode($chapter, $done, $revised->has($chapter->id))]);
+        $volumes = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure
+            ?? [['title' => '全部章节', 'start' => 1, 'end' => max($this->getRecord()->target_chapters, (int) $chapters->max('chapter_number')), 'goal' => '', 'arcs' => []]];
+        $current = $done + 1;
+        $group = function (int $start, int $end) use ($nodes): array {
+            $items = $nodes->filter(fn (array $node, int $number): bool => $number >= $start && $number <= $end)->values()->all();
+
+            return ['chapters' => $items, 'outlined' => count($items), 'size' => $end - $start + 1, 'written' => count(array_filter($items, fn (array $node): bool => $node['written']))];
+        };
+
+        return array_map(function (array $volume) use ($group, $current): array {
+            $arcs = array_map(fn (array $arc): array => ['title' => $arc['title'], 'start' => $arc['start'], 'end' => $arc['end'], 'goal' => $arc['goal'],
+                'open' => $current >= $arc['start'] && $current <= $arc['end'], ...$group($arc['start'], $arc['end'])], $volume['arcs'] ?? []);
+
+            return ['title' => $volume['title'], 'start' => $volume['start'], 'end' => $volume['end'], 'goal' => $volume['goal'] ?? '',
+                'open' => $current >= $volume['start'] && $current <= $volume['end'], 'arcs' => $arcs, ...$group($volume['start'], $volume['end'])];
+        }, $volumes);
+    }
+
+    /** 单章节点：章名、目标、兑现点、钩子、线索与视角、短切和状态。
+     * @return array<string, mixed>
+     */
+    private function chapterNode(NovelOutlineChapter $chapter, int $done, bool $revised): array
+    {
+        $payoff = $chapter->rhythm['payoff'] ?? null;
+        $hasPayoff = $payoff !== null && $payoff['type'] !== OutlineRhythm::NONE;
+
+        return [
+            'id' => $chapter->id, 'number' => $chapter->chapter_number, 'title' => $chapter->title, 'objective' => $chapter->objective,
+            'payoff_size' => $hasPayoff ? $payoff['size'] : null,
+            'payoff_label' => $hasPayoff ? OutlineRhythm::SIZES[$payoff['size']].'·'.$payoff['type'] : null,
+            'payoff_text' => $hasPayoff ? $payoff['description'] : null,
+            'hook' => isset($chapter->rhythm['hook_type']) ? OutlineRhythm::HOOK_TYPES[$chapter->rhythm['hook_type']] ?? null : null,
+            'threads' => $chapter->threads['focus'] ?? [], 'pov' => $chapter->threads['pov'] ?? null,
+            'cutaways' => array_map(fn (array $cut): string => $cut['thread'].' '.$cut['content'], $chapter->threads['cutaways'] ?? []),
+            'points' => count($chapter->progression_points), 'written' => $chapter->chapter_number <= $done, 'next' => $chapter->chapter_number === $done + 1,
+            'revised' => $revised, 'revisable' => $chapter->chapter_number > $done,
+        ];
     }
 
     /** 章纲按章序分页；完整推进点通过只读弹窗查看。 */
     public function table(Table $table): Table
     {
         return $table->query(NovelOutlineChapter::query()->where('outline_plan_id', $this->plan()?->id ?? 0))->defaultSort('chapter_number')->paginated([10, 25, 50])->poll('5s')
-            ->heading('章纲')->description(fn (): ?string => $this->plan() === null ? null : '已生成 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章 · '.$this->plan()->statusLabel().'。全书走向、分卷和提醒见“全书大纲”。')
+            ->heading('章纲')->headerActions([Action::make('asTree')->label('切换为树形')->link()->icon('heroicon-o-bars-3-bottom-left')->action(fn () => $this->display = 'tree')])->description(fn (): ?string => $this->plan() === null ? null : '已生成 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章 · '.$this->plan()->statusLabel().'。全书走向、分卷和提醒见“全书大纲”。')
             ->emptyStateHeading('尚无章纲')->emptyStateDescription('每批通过结构校验后显示；大纲进度见“全书大纲”。')
             ->columns([
                 TextColumn::make('chapter_number')->label('章序'), TextColumn::make('title')->label('章名')->wrap(),

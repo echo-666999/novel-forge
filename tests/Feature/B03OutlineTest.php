@@ -190,7 +190,10 @@ class B03OutlineTest extends TestCase
         $this->assertSame('unknown', CostLog::query()->sole()->billing_status);
         Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('章节大纲已完成')->assertDontSee('停止原因')->assertSee('请求与费用记录')->assertSee('1 个大纲批次请求')->assertDontSee('确认设定记录编号');
         // 章节大纲页只放章纲表，全书层面的内容不在这里。
-        $page = Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('章节大纲已完成')->assertDontSee('请求与费用记录')->assertCanSeeTableRecords($plan->chapters()->get())->mountTableAction('readChapter', $plan->chapters()->first())->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()));
+        // 默认树形：按章列出章名与“推进点”按钮，按钮直接打开表格的同名动作。
+        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSet('display', 'tree')->assertSee('全部章节')->assertSee($plan->chapters()->first()->title)->assertSee('推进点（')
+            ->call('mountTableAction', 'readChapter', (string) $plan->chapters()->first()->id)->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()));
+        $page = Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->set('display', 'list')->assertSee('章节大纲已完成')->assertDontSee('请求与费用记录')->assertCanSeeTableRecords($plan->chapters()->get())->mountTableAction('readChapter', $plan->chapters()->first())->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()));
         // 弹窗以本章目标置顶，推进点按变化流程展示并单列正文完成条件。
         $modalHtml = $page->instance()->getMountedAction()->getModalContent()->render();
         $this->assertMatchesRegularExpression('/本章目标.*'.preg_quote(e($plan->chapters()->first()->objective), '/').'.*必须完成的情节推进点.*变化前.*具体行动.*变化后.*正文完成条件/s', $modalHtml);
@@ -663,7 +666,7 @@ class B03OutlineTest extends TestCase
         $this->assertArrayHasKey('threads', $stages[1]->input['previous_chapters'][0]);
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['roadmap']['properties']['threads']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '多线编排'));
         Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('多线提醒')->assertSee('篡改者的布局');
-        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('B + A · 工头')->assertSee('短切：B 工头连夜改了出港记录');
+        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('短切')->set('display', 'list')->assertSee('B + A · 工头')->assertSee('短切：B 工头连夜改了出港记录');
     }
 
     /** 新书先生成全书大纲：总纲与分卷单独一次请求，分卷存为冻结卷弧；手动模式审阅后继续，章节大纲按卷滚动到第二卷末，
@@ -735,6 +738,8 @@ class B03OutlineTest extends TestCase
         $this->assertSame('completed', $plan->refresh()->status);
         $this->assertSame(70, $plan->chapters()->count());
         Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('港口卷（第21–45章）');
+        // 章节大纲树按冻结分卷分组，卷头给出章纲进度。
+        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('港口卷')->assertSee('第21–45章')->assertSee('章纲 25/25');
         $this->expectException(ValidationException::class);
         $service->extendVolume($plan->id);
     }
