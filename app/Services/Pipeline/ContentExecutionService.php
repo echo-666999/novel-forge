@@ -320,6 +320,14 @@ final class ContentExecutionService
         if (ReadingQuality::frozen($run->config) && $step === 'check') {
             $context['reading_quality'] = true;
         }
+        // 冻结了卷末检查的运行：弧或卷的最后一章，细纲与首稿写明要落地的结束状态，检查顺带判断写到没有。
+        $milestone = VolumeMilestones::frozen($run->config) ? VolumeMilestones::milestone($run->snapshot['author_structure'] ?? null, $run->chapter->number) : null;
+        if ($milestone !== null && in_array($step, ['fine', 'draft'], true)) {
+            $context['chapter_milestone'] = $milestone;
+        }
+        if ($milestone !== null && $step === 'check') {
+            $context['milestone_review'] = $milestone;
+        }
         // 独立检查顺带判断兑现点是否写出：只记录，不影响检查结论。
         if ($step === 'check' && OutlineRhythm::reviewable($run->snapshot['source_chapter']['rhythm'] ?? null)) {
             $context['payoff_review'] = $run->snapshot['source_chapter']['rhythm'];
@@ -822,6 +830,15 @@ final class ContentExecutionService
             }
             unset($response['payoff_review']);
         }
+        $milestone = null;
+        if (isset($context['milestone_review'])) {
+            try {
+                $milestone = VolumeMilestones::parseReview($response['milestone_review'] ?? null, ContentSchema::anchors($body));
+            } catch (InvalidArgumentException $exception) {
+                $milestone = ['achievement' => 'unchecked', 'reason' => $exception->getMessage(), 'evidence' => []];
+            }
+            unset($response['milestone_review']);
+        }
         $handoff = null;
         if (isset($context['handoff_review'])) {
             try {
@@ -852,7 +869,7 @@ final class ContentExecutionService
         }
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);
 
-        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
+        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
     }
 
     /** 运行是否冻结了当前文风规则；旧运行没有该值，保持原协议。 */

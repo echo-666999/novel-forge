@@ -6,6 +6,7 @@ use App\Enums\GenerationMode;
 use App\Enums\Stage;
 use App\Models\CostLog;
 use App\Models\Novel;
+use App\Models\NovelOutlineChapter;
 use App\Models\NovelStage;
 use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\AiTextGenerationService;
@@ -66,6 +67,10 @@ final class OutlineExecutor implements StageExecutorInterface
             if ($rhythm !== null && $withRoadmap && isset($batch['roadmap'])) {
                 $issues['rhythm_issues'] = [...OutlineRhythm::turningPointIssues($batch['roadmap'], $range['total']), ...$issues['rhythm_issues']];
             }
+            // 按卷滚动的批次写到弧末或卷末时，查弧有没有大兑现、卷末几章有没有中兑现以上，同样只记提醒。
+            if ($rhythm !== null && isset($stage->input['volume_plan']['current_volume'])) {
+                $issues['volume_issues'] = VolumeMilestones::outlineIssues([...self::volumeChapters($stage), ...$batch['chapters']], $stage->input['volume_plan'], $range['start'], $range['end']);
+            }
             // 多线编排同样只记提醒。
             if ($threads !== null) {
                 $issues['thread_issues'] = OutlineThreads::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $threads['threads'] ?? $batch['roadmap']['threads'], $range['start'], $threads['protagonist'], $stage->input['author_arcs'] ?? []);
@@ -109,6 +114,16 @@ final class OutlineExecutor implements StageExecutorInterface
 
         return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,
             ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]), 'cost_log_id' => $log->id], self::cost($log));
+    }
+
+    /** 本卷在本批之前已生成的章纲，用来判断跨批的弧有没有大兑现。
+     * @return list<array<string, mixed>>
+     */
+    private static function volumeChapters(NovelStage $stage): array
+    {
+        return NovelOutlineChapter::query()->where('outline_plan_id', $stage->input['outline_plan_id'])
+            ->whereBetween('chapter_number', [(int) $stage->input['volume_plan']['current_volume']['start'], (int) $stage->input['range']['start'] - 1])
+            ->orderBy('chapter_number')->get(['chapter_number', 'rhythm'])->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'rhythm']))->all();
     }
 
     /** 将持久化计费可信度带回阶段，不把真实未知金额改为模拟零费用。

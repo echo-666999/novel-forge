@@ -649,7 +649,7 @@ final class ContentGenerationService
             throw new InvalidArgumentException('模型或修订设置无效');
         }
         $config = ['version' => ContentExecutionContract::VERSION, 'model' => trim($model), 'temperature' => $temperature,
-            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::GESTURE_VERSION, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
+            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::GESTURE_VERSION, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'volume_milestone' => VolumeMilestones::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
             'authorization' => ['scope' => 'bounded_content', 'reason' => $reason, 'at' => now()->toIso8601String()],
             'protocol' => array_combine(['fine', 'draft', 'revise', 'check'], array_map(fn (string $step): string => hash('sha256', ContentExecutionContract::instructions($step)), ['fine', 'draft', 'revise', 'check']))];
 

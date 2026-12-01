@@ -175,6 +175,7 @@ final class ContentExecutionContract
             .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
             .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
             .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
+            .(isset($context['chapter_milestone']) && ! isset($context['draft_repair_slot']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'draft') : '')
             .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft', $context['chapter_threads']['arc_threads'] ?? []) : '')
             .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
             .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
@@ -211,6 +212,7 @@ final class ContentExecutionContract
                 .(isset($context['opening_mode']) ? ContentStyleRules::fineInstructions($context['opening_mode']) : '')
                 .(isset($context['chapter_rhythm']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']).'细纲要给兑现点单独留一个场景，不要挤在场景末尾一笔带过。' : '')
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
+                .(isset($context['chapter_milestone']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'fine') : '')
                 .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine', $context['chapter_threads']['arc_threads'] ?? []) : '')
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine') : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
@@ -221,6 +223,7 @@ final class ContentExecutionContract
         if ($step !== 'draft') {
             return $instructions.self::openItemInstructions($step, $context)
                 .($step === 'check' && isset($context['payoff_review']) ? OutlineRhythm::reviewInstructions($context['payoff_review']) : '')
+                .($step === 'check' && isset($context['milestone_review']) ? VolumeMilestones::reviewInstructions($context['milestone_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
                 .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions($context['handoff_review'] === 'gestures') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
@@ -711,6 +714,10 @@ final class ContentExecutionContract
             // 冻结了兑现点检查的独立检查多一个只记录的字段。
             if ($step === 'check' && isset($context['payoff_review'])) {
                 $result['payoff_review'] = OutlineRhythm::reviewSchema($schema, array_keys($context['anchors']));
+            }
+            // 弧或卷的最后一章另记结束状态写到没有。
+            if ($step === 'check' && isset($context['milestone_review'])) {
+                $result['milestone_review'] = VolumeMilestones::reviewSchema($schema, array_keys($context['anchors']));
             }
             // 前三章带开篇交代清单的检查另记每项交代情况。
             if ($step === 'check' && isset($context['opening_review'])) {

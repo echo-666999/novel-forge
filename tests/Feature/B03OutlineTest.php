@@ -723,6 +723,12 @@ class B03OutlineTest extends TestCase
         $batch21 = $novel->stages()->where('stage', 'outline')->where('input->range->start', 21)->sole();
         $this->assertSame('港口卷', $batch21->input['volume_plan']['current_volume']['title']);
         $this->assertSame('重逢卷', $batch21->input['volume_plan']['next_volume']['title']);
+        // 写到弧末时查本弧有没有大兑现（跨批的弧取本卷前批章纲一起判断），卷末三章有中兑现（第18、45章）就不提醒卷末。
+        $volumeIssues = fn (int $start): array => $novel->stages()->where('stage', 'outline')->where('input->range->start', $start)->sole()->output['data']['volume_issues'];
+        $this->assertSame(['第1卷「灯塔卷」的弧「来信」（第1至10章）没有安排大兑现，弧高潮「来信高潮」落空'], $volumeIssues(1));
+        $this->assertSame([], $volumeIssues(31));
+        $this->assertSame(['第2卷「港口卷」的弧「工头」（第21至45章）没有安排大兑现，弧高潮「工头高潮」落空'], $volumeIssues(41));
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('分卷提醒')->assertSee('弧「工头」');
         Http::assertSent(fn (Request $request): bool => ($request['text']['format']['schema']['properties']['chapters']['items']['properties']['chapter_number']['minimum'] ?? null) === 1
             && ! isset($request['text']['format']['schema']['properties']['roadmap']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '分卷要求'));
         $this->assertSame(Stage::Content->value, $novel->fresh()->current_stage->value === Stage::FineOutline->value ? Stage::Content->value : $novel->fresh()->current_stage->value);

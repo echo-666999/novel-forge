@@ -41,6 +41,7 @@ use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\RevisionWorkbench;
 use App\Services\Pipeline\StyleSignals;
 use App\Services\Pipeline\SubmissionPresenter;
+use App\Services\Pipeline\VolumeMilestones;
 use App\Settings\GeneralSettings;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -899,6 +900,8 @@ class ViewChapterContent extends Page implements HasTable
         $result = $this->run()?->chapter->progression_result;
         $payoff = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['payoff_review'] ?? null) : null;
         $planned = $this->run()?->snapshot['source_chapter']['rhythm']['payoff'] ?? null;
+        // 弧或卷最后一章的结束状态检查同样只记录。
+        $milestone = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['milestone_review'] ?? null) : null;
         // 开篇交代检查同样只记录：前三章逐项列出交代情况。
         $opening = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['opening_review'] ?? []) : [];
 
@@ -929,6 +932,9 @@ class ViewChapterContent extends Page implements HasTable
             ...($payoff === null ? [] : [['title' => '兑现点：'.OutlineRhythm::SIZES[$planned['size'] ?? 'small'].'兑现·'.($planned['type'] ?? '').'（'.($planned['description'] ?? '').'）',
                 'verdict' => OutlineRhythm::DELIVERY_LABELS[$payoff['delivery']] ?? $payoff['delivery'],
                 'note' => $payoff['reason'].'。只作记录，不影响检查结论；没写足时可在正文里手改或按批注重写。']]),
+            ...($milestone === null ? [] : [['title' => VolumeMilestones::label($milestone).'结束状态：'.$milestone['ending_state'],
+                'verdict' => VolumeMilestones::ACHIEVEMENT_LABELS[$milestone['achievement']] ?? $milestone['achievement'],
+                'note' => preg_replace('/。+$/u', '', $milestone['reason']).'。只作记录，不影响检查结论；没写到时可在正文里手改或按批注重写，也可以到卷弧规划页调整后面的分卷。']]),
             ['title' => '直接对白占比：'.round(100 * $metrics['dialogue_share'], 1).'%', 'verdict' => $issues->has('readability_dialogue') ? '过低' : '正常',
                 'note' => $issues->get('readability_dialogue')['reason'] ?? '不低于'.round(100 * ContentReadabilityMetrics::MIN_DIALOGUE_SHARE).'%即可，低于时自动送修订'],
             ['title' => '流程词密度：每千字'.$metrics['process_density'].'个', 'verdict' => $issues->has('readability_process') ? '过高' : '正常',

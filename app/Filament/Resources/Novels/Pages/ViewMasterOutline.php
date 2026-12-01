@@ -122,10 +122,13 @@ class ViewMasterOutline extends Page
             ]),
             // 节奏与多线提醒只供参考，不阻断大纲；后一批已收到同样的提醒。
             Section::make('规划提醒')->compact()->description('只供参考，不阻断生成；下一批章节大纲生成时已带上这些提醒。')
-                ->visible(fn (): bool => $this->rhythmIssues() !== [] || $this->latestIssues('thread_issues') !== [])
+                ->visible(fn (): bool => $this->rhythmIssues() !== [] || $this->rhythmIssues('volume_issues') !== [] || $this->latestIssues('thread_issues') !== [])
                 ->schema([
                     TextEntry::make('rhythm_issues')->label('节奏提醒')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
                         ->state(fn (): array => $this->rhythmIssues())->visible(fn (): bool => $this->rhythmIssues() !== []),
+                    TextEntry::make('volume_issues')->label('分卷提醒')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
+                        ->belowContent('弧结束时没有大兑现、卷末几章没有中兑现以上；可在章节大纲里调整对应章节，正文写到弧末、卷末时还会再查一次结束状态写到没有。')
+                        ->state(fn (): array => $this->rhythmIssues('volume_issues'))->visible(fn (): bool => $this->rhythmIssues('volume_issues') !== []),
                     TextEntry::make('thread_issues')->label('多线提醒（最近一批）')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
                         ->state(fn (): array => $this->latestIssues('thread_issues'))->visible(fn (): bool => $this->latestIssues('thread_issues') !== []),
                 ]),
@@ -149,10 +152,10 @@ class ViewMasterOutline extends Page
         return StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
     }
 
-    /** 各成功批次记录的节奏提醒，按批次先后排列。
+    /** 各成功批次记录的节奏或分卷提醒，按批次先后排列。
      * @return list<string>
      */
-    private function rhythmIssues(): array
+    private function rhythmIssues(string $field = 'rhythm_issues'): array
     {
         $plan = $this->plan();
         if ($plan === null) {
@@ -160,7 +163,7 @@ class ViewMasterOutline extends Page
         }
 
         return $this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)->orderBy('id')->get()
-            ->flatMap(fn ($stage): array => data_get($stage->output, 'data.rhythm_issues') ?? [])->values()->all();
+            ->flatMap(fn ($stage): array => data_get($stage->output, 'data.'.$field) ?? [])->values()->all();
     }
 
     /** 多线提醒反映当时的统计，只看最近一批，避免早期批次的旧数字与新数字并列。

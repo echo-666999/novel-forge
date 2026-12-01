@@ -34,6 +34,8 @@ use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
 use App\Services\Pipeline\RunControlService;
 use App\Services\Pipeline\StoryProfile;
+use App\Services\Pipeline\StoryStructure;
+use App\Services\Pipeline\VolumeMilestones;
 use App\Settings\GeneralSettings;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\DevCommands;
@@ -173,6 +175,9 @@ class B04ExecutionTest extends TestCase
                 // 请求结构带兑现点检查时附上只记录的结论。
                 if (isset($request['text']['format']['schema']['properties']['payoff_review'])) {
                     $data['payoff_review'] = ['delivery' => 'partial', 'reason' => '隔离兑现：写到了但一笔带过', 'evidence_ids' => [$id]];
+                }
+                if (isset($request['text']['format']['schema']['properties']['milestone_review'])) {
+                    $data['milestone_review'] = ['achievement' => 'partial', 'reason' => '隔离落点：只在旁白里交代了', 'evidence_ids' => [$id, 'p999'], 'extra' => 1];
                 }
                 // 冻结了章末交接的检查记下故事时间与留下的约定：一条章纲钩子、一条章纲外的约定。
                 if (isset($request['text']['format']['schema']['properties']['handoff'])) {
@@ -506,6 +511,29 @@ class B04ExecutionTest extends TestCase
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('兑现点：小兑现·揭秘')->assertSee('部分兑现');
+    }
+
+    /** 弧的最后一章：细纲与首稿写明要落地的结束状态，检查顺带记下写到没有，只记录、不影响检查结论；不是弧末的章节不带。 */
+    public function test_arc_end_chapter_reviews_ending_state(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $node = ['title' => '灯塔来信', 'start' => 1, 'end' => 10, 'goal' => '查清来信', 'turning_point' => '签名指向工头', 'climax' => '当众揭穿', 'ending_state' => '林澈确认航线被篡改，工头开始提防她'];
+        app(StoryStructure::class)->save($novel->id, User::firstOrFail(), [[...$node, 'arcs' => [[...$node, 'end' => 1], [...$node, 'title' => '追查', 'start' => 2]]]], true, '测试卷弧', null);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->assertSame(VolumeMilestones::VERSION, $run->config['volume_milestone']);
+        $this->drain();
+        foreach (['fine', 'draft'] as $step) {
+            $this->assertStringContainsString('本章是弧「灯塔来信」的最后一章，结束时要写到的处境：林澈确认航线被篡改，工头开始提防她。', CostLog::where('request_parameters->step', $step)->sole()->request_parameters['prompt_audit']['system_prompt']);
+        }
+        $this->assertStringContainsString('卷弧落点检查（只记录', CostLog::where('request_parameters->step', 'check')->sole()->request_parameters['prompt_audit']['system_prompt']);
+        $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->sole();
+        $this->assertSame(['partial', '隔离落点：只在旁白里交代了', 'arc'], [$check->result['milestone_review']['achievement'], $check->result['milestone_review']['reason'], $check->result['milestone_review']['scope']]);
+        $this->assertCount(1, $check->result['milestone_review']['evidence']);
+        $this->assertSame('pass', $check->verdict);
+        $this->actingAs(User::firstOrFail());
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('弧「灯塔来信」结束状态')->assertSee('部分写到');
     }
 
     /** 细纲action写成成段叙述时，同一运行内带着实测字数补发一次细纲，合格后照常写正文。 */
