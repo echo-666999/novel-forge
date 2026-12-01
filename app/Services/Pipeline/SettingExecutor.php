@@ -39,7 +39,7 @@ final class SettingExecutor implements StageExecutorInterface
                 throw new InvalidArgumentException('冻结的请求配置与当前设定版本不一致');
             }
             $prompt = '请根据以下作者资料生成设定候选，所有自然语言字段使用中文。作者资料 JSON：'.json_encode($stage->input['novel'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-            $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
+            $log = $this->ai->generate($prompt, 'real', StageModels::model($config, 'setting'), $novel->id, $stage->id, $config['prompt_version'], $options);
             $setting = SettingSchema::parse($log->response_text);
 
             return StageResult::completed([

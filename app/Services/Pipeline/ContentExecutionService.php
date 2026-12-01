@@ -1213,10 +1213,14 @@ final class ContentExecutionService
         }
     }
 
-    /** 本步骤使用的模型：冻结了正文模型的运行，首稿（含场景修复）与修订用正文模型，细纲与检查用主模型。 */
+    /** 本步骤使用的模型：冻结了正文模型的运行，首稿（含场景修复）与修订用正文模型；冻结了细纲模型的运行，细纲用细纲模型；检查用主模型。 */
     public static function stepModel(ChapterGenerationRun $run, string $step): string
     {
-        return in_array($step, ['draft', 'revise'], true) && filled($run->config['draft_model'] ?? null) ? $run->config['draft_model'] : $run->config['model'];
+        return match (true) {
+            in_array($step, ['draft', 'revise'], true) && filled($run->config['draft_model'] ?? null) => $run->config['draft_model'],
+            $step === 'fine' && filled($run->config['fine_model'] ?? null) => $run->config['fine_model'],
+            default => $run->config['model'],
+        };
     }
 
     /** 本运行是否已经为开篇交代送过修订。 */

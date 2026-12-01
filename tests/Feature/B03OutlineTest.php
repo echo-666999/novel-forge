@@ -675,9 +675,13 @@ class B03OutlineTest extends TestCase
     {
         $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
         $novel = $confirmation->novel;
-        $novel->update(['target_chapters' => 70, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config, 'master_outline' => MasterOutline::VERSION]]);
+        // 按步骤选模型：全书大纲单独用一个模型，章节大纲用本书模型。
+        $novel->update(['target_chapters' => 70, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config, 'master_outline' => MasterOutline::VERSION, 'stage_models' => ['master_outline' => 'gpt-4.1']]]);
         $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
         $this->assertTrue(MasterOutline::frozen($plan->config));
+        $this->assertSame('gpt-4.1', $plan->config['master_model']);
+        $bookModel = $plan->config['model'];
+        $this->assertNotSame('gpt-4.1', $bookModel);
         $this->assertTrue($plan->config['pause_after_master']);
         $this->assertSame(180, $plan->config['timeout_seconds']);
         Queue::assertPushed(RunOutlineBatchJob::class, fn (RunOutlineBatchJob $job): bool => $job->connection === 'redis_content_acceptance');
@@ -710,6 +714,7 @@ class B03OutlineTest extends TestCase
         $this->assertSame('主要对手与矛盾：篡改者', $structure->structure[0]['turning_point']);
         $this->assertSame([[46, 70]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure->structure[2]['arcs']));
         $this->assertSame(1, Foreshadow::where('novel_id', $novel->id)->count());
+        $this->assertSame('gpt-4.1', CostLog::where('prompt_version', MasterOutline::VERSION)->sole()->requested_model);
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['volumes']));
 
         // 作者审阅后继续：按卷生成到第二卷末（第45章），批次不跨卷。
@@ -737,13 +742,18 @@ class B03OutlineTest extends TestCase
         $this->assertFalse($service->needsNextVolume($plan, 20));
         $this->assertTrue($service->needsNextVolume($plan, 21));
 
-        // 写到第二卷时生成第三卷，生成完即全部完成。
+        $this->assertSame([$bookModel], CostLog::where('prompt_version', 'b03-outline-prompt-v1')->distinct()->pluck('requested_model')->all());
+
+        // 写到第二卷时生成第三卷，生成完即全部完成；其间作者改了章节大纲模型，从这一卷起改用新模型并记进操作记录。
+        $novel->update(['generation_config' => [...$novel->fresh()->generation_config, 'stage_models' => ['master_outline' => 'gpt-4.1', 'outline' => 'gpt-4.1-nano']]]);
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionVisible('extendVolume')->callAction('extendVolume')->assertNotified('已开始生成下一卷章节大纲');
+        $this->assertSame(['from' => $bookModel, 'to' => 'gpt-4.1-nano'], collect($plan->refresh()->control_history)->last()['model_change']);
         $this->assertSame(70, $plan->refresh()->outline_through);
         $this->drain();
         $this->assertSame('completed', $plan->refresh()->status);
         $this->assertSame(70, $plan->chapters()->count());
-        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('港口卷（第21–45章）');
+        $this->assertSame(['gpt-4.1-nano'], CostLog::where('prompt_version', 'b03-outline-prompt-v1')->where('id', '>', CostLog::where('requested_model', $bookModel)->max('id'))->distinct()->pluck('requested_model')->all());
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('港口卷（第21–45章）')->assertSee('全书大纲模型 gpt-4.1 · 章节大纲模型 gpt-4.1-nano');
         // 章节大纲树按冻结分卷分组，卷头给出章纲进度。
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('港口卷')->assertSee('第21–45章')->assertSee('章纲 25/25');
         $this->expectException(ValidationException::class);

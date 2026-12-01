@@ -8,6 +8,7 @@ use App\Services\Ai\CostForecast;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\OutlineGenerationService;
+use App\Services\Pipeline\StageModels;
 use App\Settings\GeneralSettings;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
@@ -98,10 +99,10 @@ class NovelForm
                 Select::make('automatic_model')->label('模型（可选）')->options(ModelProfiles::options())->native(false)
                     ->placeholder(fn (): string => '使用通用设置的默认模型：'.app(GeneralSettings::class)->default_model)
                     ->helperText('只对这本书生效，不修改全局设置。'),
-                // 按步骤选模型：正文首稿与修订单独用写作能力强的模型，细纲、检查、提取和评审仍用上面的模型，省钱。
-                Select::make('draft_model')->label('正文模型（可选）')->options(ModelProfiles::options())->native(false)
-                    ->placeholder('与上面的模型相同')
-                    ->helperText('只用于正文首稿和修订，其余步骤仍用上面的模型。写作能力强的模型更贵，费用在小说页分项显示。之后可在小说页修改。'),
+                // 按步骤选模型：例如正文用写作能力强的模型，检查与评审用便宜的模型；没选的步骤用上面的模型。
+                Section::make('各步骤模型（可选）')->compact()->collapsible()->collapsed()->columns(2)
+                    ->description('没选的步骤用上面的模型。写作能力强的模型更贵，费用在小说页按步骤分项显示；之后可在小说页“各步骤模型”里修改。')
+                    ->schema(self::stageModelFields()),
                 Radio::make('review_strictness')->label('评审严格度')->options(ReviewStrictness::options())->descriptions(collect(ReviewStrictness::cases())->mapWithKeys(fn (ReviewStrictness $case): array => [$case->value => $case->description()])->all())
                     ->default(ReviewStrictness::Loose->value)->required()->helperText('决定提交评审拦下哪些问题。没拦下的问题仍会列在章节页，可以事后手改。之后可在小说页修改。'),
             ]),
@@ -127,7 +128,7 @@ class NovelForm
             '生产方式：'.(self::MODES[$mode] ?? $mode),
             '题材与文风：'.(StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包').' · '.(StoryPreset::options('style')[$get('style_preset')] ?? '未选文风')
                 .(($elements = array_values(array_intersect_key(StoryPreset::options('genre'), array_flip((array) $get('story_elements'))))) === [] ? '' : ' · 叠加'.implode('、', $elements)),
-            '模型：'.$model,
+            '模型：'.$model.(($stages = self::stageModelLines($get, $model)) === '' ? '' : ' · '.$stages),
             '评审严格度：'.(ReviewStrictness::tryFrom((string) $get('review_strictness')) ?? ReviewStrictness::Loose)->label(),
             '预算：'.(filled($get('budget_amount')) ? $get('budget_amount').' '.$get('budget_currency') : '未设（只受执行次数上限约束）'),
         ];
@@ -144,6 +145,30 @@ class NovelForm
         $lines[] = '预计费用：'.app(CostForecast::class)->range($model, $requests[0], $requests[1], $mode === 'manual' ? 4096 : 8192)['text'];
 
         return $lines;
+    }
+
+    /** 各步骤模型的选择框，字段为 stage_models.<步骤>；建书向导与小说页共用。
+     * @return list<Select>
+     */
+    public static function stageModelFields(?array $current = null): array
+    {
+        return array_map(fn (string $stage, array $meta): Select => Select::make('stage_models.'.$stage)->label($meta[0].'模型')
+            ->options(ModelProfiles::options($current[$stage] ?? null))->native(false)->placeholder('与本书模型相同')->helperText($meta[1]),
+            array_keys(StageModels::STAGES), StageModels::STAGES);
+    }
+
+    /** 确认页摘要：与本书模型不同的步骤模型。 */
+    private static function stageModelLines(Get $get, string $model): string
+    {
+        $parts = [];
+        foreach (StageModels::STAGES as $stage => $meta) {
+            $chosen = $get('stage_models.'.$stage);
+            if (filled($chosen) && $chosen !== $model) {
+                $parts[] = $meta[0].'：'.$chosen;
+            }
+        }
+
+        return implode(' · ', $parts);
     }
 
     /** 统一正整数边界与中文反馈，JSON 内的数值在应用服务中转换为整数。 */

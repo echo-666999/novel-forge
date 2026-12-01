@@ -18,6 +18,7 @@ use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\SettingSchema;
+use App\Services\Pipeline\StageModels;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
 use Filament\Infolists\Components\TextEntry;
@@ -100,7 +101,7 @@ class NovelInfolist
                             TextEntry::make('style_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(fn (Novel $record): ?string => filled(data_get($record->story_profile, 'style.name')) ? '文风：'.data_get($record->story_profile, 'style.name') : null),
                             TextEntry::make('model_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
-                                ->state(fn (Novel $record): ?string => filled($model = data_get($record->generation_config, 'model')) ? '模型：'.$model.(filled($draft = data_get($record->generation_config, 'draft_model')) && $draft !== $model ? ' · 正文：'.$draft : '') : null),
+                                ->state(fn (Novel $record): ?string => filled(data_get($record->generation_config, 'model')) ? StageModels::summary($record->generation_config) : null),
                             TextEntry::make('review_strictness')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (ReviewStrictness $state): string => '评审：'.$state->label()),
                         ])->verticallyAlignCenter()->extraAttributes(['style' => 'flex-wrap: wrap']),
                         TextEntry::make('core_conflict_overview')->label('核心矛盾')->weight('bold')
@@ -146,11 +147,9 @@ class NovelInfolist
                                 'exhausted' => 'danger', 'warning' => 'warning', default => null
                             }),
                         TextEntry::make('cost_summary')->label('全部调用')->state(fn (Novel $record): string => app(NovelCostSummary::class)->describe(app(NovelCostSummary::class)->forNovel($record->id))),
-                        // 按步骤选模型时分开看：正文首稿与修订一项，其余步骤一项。
-                        TextEntry::make('cost_by_step')->label('正文步骤 / 其他步骤')
-                            ->state(fn (Novel $record): string => '正文（首稿与修订，模型 '.($record->generation_config['draft_model'] ?? $record->generation_config['model'] ?? '默认').'）：'
-                                .app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->byStep($record->id)['draft'])
-                                .'；其他步骤：'.app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->byStep($record->id)['other'])),
+                        // 按步骤选模型时分开看：每个步骤的模型与费用，正式稿修订等其余请求归入其他。
+                        TextEntry::make('cost_by_step')->label('按步骤')->listWithLineBreaks()
+                            ->state(fn (Novel $record): array => self::stageCosts($record)),
                         TextEntry::make('execution_count')->label('执行次数 / 上限')
                             ->formatStateUsing(fn (Novel $record): string => $record->execution_count.' / '.$record->max_execution_count),
                         RepeatableEntry::make('setting_attempts')->label('设定请求')->visible(fn (Novel $record): bool => $record->generation_mode === GenerationMode::SettingReal)
@@ -280,6 +279,24 @@ class NovelInfolist
                 'cost' => app(NovelCostSummary::class)->cell($costs[$chapter->number] ?? null),
                 'url' => $formal ? NovelResource::getUrl('reader', ['record' => $novel, 'chapter' => $chapter->number]) : NovelResource::getUrl('content', ['record' => $novel, 'chapter' => $chapter->number])];
         })->all();
+    }
+
+    /** 每个步骤一行：步骤名、当前模型与已发生的费用；还没有请求的步骤也列出模型，其余请求单列一行。
+     * @return list<string>
+     */
+    private static function stageCosts(Novel $record): array
+    {
+        $summary = app(NovelCostSummary::class);
+        $costs = $summary->byStage($record->id);
+        $lines = [];
+        foreach (StageModels::STAGES as $stage => $meta) {
+            $lines[] = $meta[0].'（'.StageModels::model($record->generation_config, $stage).'）：'.(isset($costs[$stage]) ? $summary->brief($costs[$stage]) : '尚无请求');
+        }
+        if (isset($costs['other'])) {
+            $lines[] = '其他（正式稿修订等）：'.$summary->brief($costs['other']);
+        }
+
+        return $lines;
     }
 
     /** 设定请求压成一行：第几次 · 状态 · 模型 · 耗时 · 费用，编号附在末尾；认证信息和原始供应商响应不进入页面。

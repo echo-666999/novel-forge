@@ -56,7 +56,8 @@ final class ContentGenerationService
             }
             $this->assertIdle($novel, false);
             $settings = app(GeneralSettings::class);
-            $config = $this->configuration($modelOverride ?? $settings->default_model, $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason);
+            // 按步骤选模型：主模型用于检查、提取与评审；本书单独指定的检查模型优先，其次本次指定的模型、本书模型。
+            $config = $this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason);
             $base = $fine ? 3 : 2;
             $limit = $this->limit($requestLimit, $base, $config['max_retries']);
             $snapshot = ['novel' => $novel->planningInput(),
@@ -80,19 +81,7 @@ final class ContentGenerationService
                 // 单场景修复同样需要推理余量：扩写要输出整场正文，8192在推理后常被截断；上限只封顶，费用按实际用量。
                 $config['repair_max_output_tokens'] = $config['extended_output_tokens'];
             }
-            // 按步骤选模型：本书设了正文模型时，首稿、修订与场景修复用它，其余步骤仍用主模型；正文模型的输出容量随之冻结。
-            $draftModel = trim((string) ($novel->generation_config['draft_model'] ?? ''));
-            if ($draftModel !== '' && $draftModel !== $config['model']) {
-                $config['draft_model'] = $draftModel;
-                $draftTokens = ModelProfiles::extendedOutputTokens($draftModel);
-                if ($draftTokens !== null) {
-                    $config['draft_max_output_tokens'] = $draftTokens;
-                    $config['repair_max_output_tokens'] = $draftTokens;
-                    $config['revision_max_output_tokens'] = $draftTokens;
-                } else {
-                    unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens']);
-                }
-            }
+            $config = $this->withStageModels($config, StageModels::explicit($novel->generation_config, 'fine'), StageModels::explicit($novel->generation_config, 'draft'));
             if ($chapterNumber > 1) {
                 $snapshot['prior_context'] = app(CanonicalChapterContext::class)->build($novel, $chapterNumber);
             }
@@ -280,6 +269,10 @@ final class ContentGenerationService
                 $config['draft_max_output_tokens'] = $config['extended_output_tokens'];
                 // 恢复运行的单场景修复与新运行一致，不必先截断一次才放宽。
                 $config['repair_max_output_tokens'] = $config['extended_output_tokens'];
+            }
+            // 没有指定本次模型时，沿用父运行冻结的细纲模型与正文模型；指定了就所有步骤都用它。
+            if ($model === null) {
+                $config = $this->withStageModels($config, $parent->config['fine_model'] ?? null, $parent->config['draft_model'] ?? null);
             }
             if ($step === 'revise' && $config['max_retries'] === 0) {
                 throw new InvalidArgumentException('设置禁止修订，不能新建修订运行');
@@ -626,6 +619,30 @@ final class ContentGenerationService
     public function recordReading(int $id, User $author, bool $accepted, array $notes): ChapterGenerationRun
     {
         return app(ContentExecutionService::class)->recordReading($id, $author, $accepted, $notes);
+    }
+
+    /** 按步骤选模型：细纲模型与正文模型（首稿、场景修复与修订）与主模型不同时冻结进运行，正文模型的输出容量随之冻结。
+     * @param  array<string, mixed>  $config
+     * @return array<string, mixed>
+     */
+    private function withStageModels(array $config, ?string $fineModel, ?string $draftModel): array
+    {
+        if ($fineModel !== null && $fineModel !== $config['model']) {
+            $config['fine_model'] = $fineModel;
+        }
+        if ($draftModel !== null && $draftModel !== $config['model']) {
+            $config['draft_model'] = $draftModel;
+            $draftTokens = ModelProfiles::extendedOutputTokens($draftModel);
+            if ($draftTokens !== null) {
+                $config['draft_max_output_tokens'] = $draftTokens;
+                $config['repair_max_output_tokens'] = $draftTokens;
+                $config['revision_max_output_tokens'] = $draftTokens;
+            } else {
+                unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens']);
+            }
+        }
+
+        return $config;
     }
 
     /** 启动时将设置中的修订次数约束为零或一次，保留原全局设置。

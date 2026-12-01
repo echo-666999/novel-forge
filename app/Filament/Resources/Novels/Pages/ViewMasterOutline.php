@@ -7,6 +7,7 @@ use App\Models\CostLog;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
 use App\Models\StoryStructureVersion;
+use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineThreads;
 use Filament\Actions\Action;
 use Filament\Infolists\Components\TextEntry;
@@ -134,14 +135,28 @@ class ViewMasterOutline extends Page
                 ]),
             // 请求模型、确认来源与批次尝试统一收起，标题描述给出一行摘要。
             Section::make('请求与费用记录')->collapsible()->collapsed()->compact()->visible(fn (): bool => $this->plan() !== null)
-                ->description(fn (): string => count($this->attempts()).' 个大纲批次请求'.(filled(data_get($this->plan()?->config, 'model')) ? ' · 模型 '.data_get($this->plan()?->config, 'model') : ''))
+                ->description(fn (): string => count($this->attempts()).' 个大纲批次请求'.$this->planModels())
                 ->schema([
-                    TextEntry::make('source')->label('来源')->color('gray')->state(fn (): string => '确认设定记录 #'.($this->plan()?->setting_confirmation_id ?? '—').' · 请求模型 '.(data_get($this->plan()?->config, 'model') ?? '—')),
+                    TextEntry::make('source')->label('来源')->color('gray')->state(fn (): string => '确认设定记录 #'.($this->plan()?->setting_confirmation_id ?? '—').($this->planModels() ?: ' · 请求模型 —')),
                     TextEntry::make('attempt_lines')->label('大纲批次')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->placeholder('尚无请求')
                         ->state(fn (): array => collect($this->attempts())->map(fn (array $attempt): string => ($attempt['range'] === '0～0' ? '全书大纲与分卷' : '第'.$attempt['range'].'章').' · '.$attempt['status'].' · '.$attempt['duration'].' · '.$attempt['cost']
                             .' · #'.$attempt['id'].($attempt['cost_log_id'] === null ? '' : ' / 日志 #'.$attempt['cost_log_id']).(filled($attempt['error']) ? ' · 失败：'.$attempt['error'] : ''))->all()),
                 ]),
         ]);
+    }
+
+    /** 计划所用模型：全书大纲另用模型、或章节大纲中途换过模型时分开写。 */
+    private function planModels(): string
+    {
+        $plan = $this->plan();
+        $model = $plan === null ? '' : OutlineGenerationService::outlineModel($plan);
+        if ($model === '') {
+            return '';
+        }
+        $master = $plan->config['master_model'] ?? null;
+
+        return $master !== null || $model !== ($plan->config['model'] ?? null)
+            ? ' · 全书大纲模型 '.($master ?? $plan->config['model']).' · 章节大纲模型 '.$model : ' · 模型 '.$model;
     }
 
     /** 当前冻结的分卷。

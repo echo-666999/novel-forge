@@ -156,7 +156,8 @@ final class ChapterSubmissionService
             }
             $settings = app(GeneralSettings::class);
             // 显式单次模型选择冻结到运行，不改全局设置及前驱记录。
-            $model = trim($modelOverride ?? $settings->default_model);
+            // 没指定本次模型时按本书的检查与评审模型。
+            $model = $modelOverride === null ? StageModels::model($novel->generation_config, 'review') : trim($modelOverride);
             if ($model === '' || strlen($model) > 128) {
                 throw new InvalidArgumentException('MODEL_INVALID');
             }

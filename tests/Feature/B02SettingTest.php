@@ -97,14 +97,26 @@ class B02SettingTest extends TestCase
         return ['id' => 'resp_b02', 'object' => 'response', 'status' => $status, 'model' => 'gpt-4.1-mini-2025-04-14', 'usage' => ['input_tokens' => 180, 'output_tokens' => 400], 'output' => [['type' => 'message', 'id' => 'msg_b02', 'role' => 'assistant', 'status' => $status, 'content' => [['type' => 'output_text', 'text' => $text, 'annotations' => []]]]]];
     }
 
-    /** 建书可另选正文模型，冻结进本书配置；不选时不出现该项。小说页可改。 */
-    public function test_creation_freezes_optional_draft_model(): void
+    /** 建书可为各步骤另选模型，冻结进本书配置；旧表单的正文模型并入，不选时不出现。设定请求用设定模型；小说页可改可清空。 */
+    public function test_creation_freezes_optional_stage_models(): void
     {
-        $novel = app(CreateNovelService::class)->createAndStart([...self::input(), 'draft_model' => 'gpt-4.1'], false)->novel;
-        $this->assertSame('gpt-4.1', $novel->generation_config['draft_model']);
-        $this->assertArrayNotHasKey('draft_model', app(CreateNovelService::class)->createAndStart([...self::input(), 'title' => '不选正文模型'], false)->novel->generation_config);
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('adjustDraftModel', ['draft_model' => null])->assertNotified('正文改用本书模型');
-        $this->assertArrayNotHasKey('draft_model', $novel->fresh()->generation_config);
+        $legacy = app(CreateNovelService::class)->createAndStart([...self::input(), 'title' => '旧表单', 'draft_model' => 'gpt-4.1'], false)->novel;
+        $this->assertSame(['draft' => 'gpt-4.1'], $legacy->generation_config['stage_models']);
+        $this->assertArrayNotHasKey('draft_model', $legacy->generation_config);
+        $this->assertArrayNotHasKey('stage_models', app(CreateNovelService::class)->createAndStart([...self::input(), 'title' => '不选步骤模型'], false)->novel->generation_config);
+
+        $result = app(CreateNovelService::class)->createAndStart([...self::input(), 'stage_models' => ['setting' => 'gpt-4.1', 'review' => '']]);
+        $novel = $result->novel;
+        $this->assertSame(['setting' => 'gpt-4.1'], $novel->generation_config['stage_models']);
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(self::response(json_encode(self::setting())))]);
+        Queue::pushed(RunSettingJob::class)->sole()->handle(app(SettingExecutor::class));
+        $this->assertSame('gpt-4.1', CostLog::query()->sole()->requested_model);
+
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->callAction('adjustStageModels', ['stage_models' => ['setting' => null, 'outline' => 'gpt-4.1', 'draft' => 'claude-sonnet-5-5']])->assertNotified('各步骤模型已保存');
+        $this->assertSame(['outline' => 'gpt-4.1', 'draft' => 'claude-sonnet-5-5'], $novel->fresh()->generation_config['stage_models']);
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('adjustStageModels', ['stage_models' => ['outline' => null, 'draft' => null]]);
+        $this->assertArrayNotHasKey('stage_models', $novel->fresh()->generation_config);
     }
 
     /** 冻结设置后经表单入队，真实执行只成功一次并停在大纲边界。 */

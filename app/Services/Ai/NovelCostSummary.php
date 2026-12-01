@@ -30,6 +30,33 @@ final class NovelCostSummary
             'other' => $this->summarize(CostLog::where('novel_id', $novelId)->where(fn ($query) => $query->whereNull('prompt_version')->orWhere(fn ($inner) => $inner->where('prompt_version', 'not like', 'b04-draft-%')->where('prompt_version', 'not like', 'b04-revise-%')))->select(self::COLUMNS)->orderBy('id')->cursor())];
     }
 
+    /** 按可选模型的步骤汇总费用（键与 StageModels::STAGES 一致），其余请求（正式稿修订、补登记等）归入 other；只汇总有请求的步骤。
+     * @return array<string, array{real_requests: int, simulated_requests: int, unknown_amounts: int, pending_requests: int, currencies: list<array<string, mixed>>}>
+     */
+    public function byStage(int $novelId): array
+    {
+        $groups = [];
+        foreach (CostLog::where('novel_id', $novelId)->select([...self::COLUMNS, 'prompt_version'])->orderBy('id')->cursor() as $log) {
+            $groups[self::stageOf((string) $log->prompt_version)][] = $log;
+        }
+
+        return array_map(fn (array $rows): array => $this->summarize($rows), $groups);
+    }
+
+    /** 提示词版本所属的步骤。 */
+    public static function stageOf(string $promptVersion): string
+    {
+        return match (true) {
+            str_starts_with($promptVersion, 'b02-setting-'), str_starts_with($promptVersion, 'b10-setting-') => 'setting',
+            str_starts_with($promptVersion, 'c-master-outline-') => 'master_outline',
+            str_starts_with($promptVersion, 'b03-outline-') => 'outline',
+            str_starts_with($promptVersion, 'b04-fine-') => 'fine',
+            str_starts_with($promptVersion, 'b04-draft-'), str_starts_with($promptVersion, 'b04-revise-') => 'draft',
+            str_starts_with($promptVersion, 'b04-check-'), str_starts_with($promptVersion, 'submission-') => 'review',
+            default => 'other',
+        };
+    }
+
     /** 按章节号汇总本书各章的全部模型开支：生成与恢复、提交评审与提取、正式稿修订都归入对应章节；只记录，不参与任何执行判断。
      * @return array<int, array{real_requests: int, simulated_requests: int, unknown_amounts: int, pending_requests: int, currencies: list<array<string, mixed>>}>
      */

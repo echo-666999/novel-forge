@@ -54,6 +54,8 @@ final class CreateNovelService
             'style_preset' => ['nullable', 'string', 'max:64'],
             'story_elements' => ['nullable', 'array', 'max:3'],
             'draft_model' => ['nullable', 'string', 'max:128'],
+            'stage_models' => ['nullable', 'array:'.implode(',', array_keys(StageModels::STAGES))],
+            'stage_models.*' => ['nullable', 'string', 'max:128'],
             'story_elements.*' => ['string', 'max:64'],
         ], [
             'required' => '请填写:attribute。', 'string' => ':attribute必须为文本。',
@@ -95,8 +97,8 @@ final class CreateNovelService
             'prompt_version' => 'b02-setting-prompt-v1',
             // 模板正文、版本与变量在小说根运行创建时冻结，恢复和后续章节沿用此快照。
             'prompt_templates' => app(PromptTemplateManager::class)->snapshot(),
-            // 本书正文模型（可选）：只用于首稿与修订。
-            ...(filled($data['draft_model'] ?? null) ? ['draft_model' => trim($data['draft_model'])] : []),
+            // 各步骤模型（可选）：没填的步骤用本书模型；旧表单的正文模型并入。
+            ...StageModels::store([], [...(filled($data['draft_model'] ?? null) ? ['draft' => $data['draft_model']] : []), ...array_filter((array) ($data['stage_models'] ?? []), 'filled')]),
             'prompt_variables' => ['title' => trim($data['title']), 'genre' => filled($data['genre'] ?? null) ? $data['genre'] : ($profile['genre']['name'] ?? '')],
         ] : null;
         if ($config !== null && ($config['model'] === '' || strlen($config['model']) > 128)) {

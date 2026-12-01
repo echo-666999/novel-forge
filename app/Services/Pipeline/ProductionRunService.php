@@ -206,7 +206,7 @@ final class ProductionRunService
                     if ($log === null || ($artifacts['decision_retry_after'] ?? 0) >= $log->id) {
                         try {
                             $log = app(AiTextGenerationService::class)->generate(PlanningJson::encode(['idea' => $novel->premise_raw, 'candidate' => $draft['setting'], 'policy' => $run->policy]),
-                                'real', $novel->generation_config['model'], $novel->id, promptVersion: 'b10-setting-decision-v1',
+                                'real', StageModels::model($novel->generation_config, 'setting'), $novel->id, promptVersion: 'b10-setting-decision-v1',
                                 options: TextRequestOptions::decision()->withCharacterCards(($novel->generation_config['character_cards'] ?? null) === SettingSchema::CARD_VERSION)
                                     ->withStoryFoundation(($novel->generation_config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($novel->story_profile)));
                         } catch (AiGenerationException $exception) {

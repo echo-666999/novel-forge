@@ -51,8 +51,10 @@ final class OutlineGenerationService
                 $this->reject('剩余执行额度不足，不能发送大纲请求。');
             }
             $settings = app(GeneralSettings::class);
-            $model = trim($modelOverride ?? $settings->default_model);
-            if ($model === '' || strlen($model) > 128) {
+            // 按步骤选模型：章节大纲与全书大纲各自冻结；本书没单独指定时用本次指定或本书模型。
+            $model = StageModels::model($novel->generation_config, 'outline', $modelOverride);
+            $masterModel = StageModels::model($novel->generation_config, 'master_outline', $modelOverride);
+            if ($model === '' || strlen($model) > 128 || $masterModel === '' || strlen($masterModel) > 128) {
                 $this->reject('默认模型标识不合法。');
             }
             // 自动编排任务有210秒执行窗口；普通大纲队列仍保持60秒请求边界。
@@ -77,7 +79,7 @@ final class OutlineGenerationService
                     'reader_points' => OutlineSchema::READER_POINTS,
                     // 新书先单独生成全书大纲（总纲与分卷），章节大纲按卷滚动：只生成到当前卷和下一卷。
                     // 手动模式生成全书大纲后暂停，作者在卷弧规划页审阅或修改分卷后再继续；自动模式直接继续。
-                    ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production]
+                    ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production, ...($masterModel === $model ? [] : ['master_model' => $masterModel])]
                         // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                         : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -118,8 +120,9 @@ final class OutlineGenerationService
             if ($newLimit !== $oldLimit && (! is_string($reason) || preg_match('/(*UCP)\S/u', $reason) !== 1)) {
                 $this->reject('提高执行上限必须填写原因。');
             }
+            $switch = $this->switchModel($plan, $novel);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $oldLimit, $newLimit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60]]]);
+                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $oldLimit, $newLimit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60, ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'max_execution_count' => $newLimit]);
 
             return $plan;
@@ -225,6 +228,8 @@ final class OutlineGenerationService
         if (isset($latestControl['timeout_seconds'])) {
             $attemptConfig['timeout_seconds'] = $latestControl['timeout_seconds'];
         }
+        // 作者在继续或生成下一卷时改了章节大纲模型：本批按变更后的模型请求，冻结进本批尝试。
+        $attemptConfig['model'] = self::outlineModel($plan);
         $stage = $novel->stages()->create([
             'stage' => Stage::Outline, 'status' => StageStatus::Running,
             'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
@@ -338,8 +343,9 @@ final class OutlineGenerationService
             }
             $next = app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
             $through = (int) ($next['end'] ?? $plan->target_chapters);
+            $switch = $this->switchModel($plan, $novel);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'outline_through' => $through, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, $this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲')]]);
+                'control_history' => [...$plan->control_history, [...$this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲'), ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'current_stage' => Stage::Outline]);
 
             return $plan;
@@ -347,6 +353,30 @@ final class OutlineGenerationService
         $this->dispatch($plan->id, $plan->invocation_id);
 
         return $plan->refresh();
+    }
+
+    /** 继续或生成下一卷时，本书单独指定的章节大纲模型与计划冻结的不同，就从之后的批次起改用新模型，变更记进操作记录。
+     * 没有单独指定时沿用当前模型；冻结的计划配置不改，变更只记在操作记录里，领用批次时按它冻结进本批尝试。
+     *
+     * @return array{model_change?: array{from: string, to: string}}
+     */
+    private function switchModel(NovelOutlinePlan $plan, Novel $novel): array
+    {
+        $model = StageModels::explicit($novel->generation_config, 'outline');
+        $current = self::outlineModel($plan);
+        if ($model === null || $model === $current) {
+            return [];
+        }
+
+        return ['model_change' => ['from' => $current, 'to' => $model]];
+    }
+
+    /** 章节大纲批次当前使用的模型：计划冻结的模型，之后按操作记录里最近一次模型变更。冻结配置本身不改。 */
+    public static function outlineModel(NovelOutlinePlan $plan): string
+    {
+        $change = collect($plan->control_history)->last(fn (array $control): bool => isset($control['model_change']['to']));
+
+        return (string) ($change['model_change']['to'] ?? $plan->config['model'] ?? '');
     }
 
     /** 正文第 $chapter 章开始前是否需要先生成下一卷：计划停在“已生成到下一卷”，且这一章已进入已生成章节的最后一卷。 */

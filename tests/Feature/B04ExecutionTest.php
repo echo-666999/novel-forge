@@ -451,22 +451,38 @@ class B04ExecutionTest extends TestCase
         $this->assertSame([], OpeningBrief::chapterItems($setting, 4));
     }
 
-    /** 按步骤选模型：本书设了正文模型时，首稿与修订用它，细纲与检查仍用主模型；费用按正文步骤与其他步骤分开汇总。 */
-    public function test_draft_model_is_used_for_draft_and_revise_only(): void
+    /** 按步骤选模型：首稿与修订用正文模型，细纲用细纲模型，检查用主模型；旧书的 draft_model 视同正文模型。费用可按步骤分开汇总。 */
+    public function test_stage_models_are_used_per_step(): void
     {
         $novel = B04ContentTest::readyNovel(true, 20);
-        $novel->update(['generation_config' => [...($novel->generation_config ?? []), 'draft_model' => 'gpt-4.1']]);
+        $novel->update(['generation_config' => [...($novel->generation_config ?? []), 'draft_model' => 'gpt-4.1', 'stage_models' => ['fine' => 'gpt-4.1-nano']]]);
         $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
         $this->assertSame('gpt-4.1', $run->config['draft_model']);
+        $this->assertSame('gpt-4.1-nano', $run->config['fine_model']);
         $this->assertSame('gpt-4.1', ContentExecutionService::stepModel($run, 'draft'));
+        $this->assertSame('gpt-4.1-nano', ContentExecutionService::stepModel($run, 'fine'));
         $this->assertSame($run->config['model'], ContentExecutionService::stepModel($run, 'check'));
         $this->drain();
         foreach (CostLog::whereNotNull('request_parameters->step')->get() as $log) {
-            $this->assertSame(in_array($log->request_parameters['step'], ['draft', 'revise'], true) ? 'gpt-4.1' : $run->config['model'], $log->requested_model, $log->request_parameters['step']);
+            $expected = match ($log->request_parameters['step']) {
+                'draft', 'revise' => 'gpt-4.1', 'fine' => 'gpt-4.1-nano', default => $run->config['model'],
+            };
+            $this->assertSame($expected, $log->requested_model, $log->request_parameters['step']);
         }
+        $stages = app(NovelCostSummary::class)->byStage($novel->id);
+        $this->assertSame(CostLog::where('prompt_version', 'like', 'b04-fine-%')->count(), $stages['fine']['real_requests']);
+        $this->assertSame(CostLog::count(), array_sum(array_column($stages, 'real_requests')));
         $split = app(NovelCostSummary::class)->byStep($novel->id);
         $this->assertSame(CostLog::where('prompt_version', 'like', 'b04-draft-%')->orWhere('prompt_version', 'like', 'b04-revise-%')->count(), $split['draft']['real_requests']);
         $this->assertSame(CostLog::count(), $split['draft']['real_requests'] + $split['other']['real_requests']);
+    }
+
+    /** 本书单独指定的检查与评审模型优先于本次指定的模型，成为运行的主模型；没指定时用本次指定的模型。 */
+    public function test_review_stage_model_becomes_run_model(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['generation_config' => [...($novel->generation_config ?? []), 'model' => 'gpt-4.1-mini', 'stage_models' => ['review' => 'gpt-4.1']]]);
+        $this->assertSame('gpt-4.1', app(ContentGenerationService::class)->start($novel, User::firstOrFail(), modelOverride: 'gpt-4.1-mini')->config['model']);
     }
 
     /** 章纲带多线编排时，细纲与首稿写明主推线索、视角人物和短切镜头；检查不附加。 */

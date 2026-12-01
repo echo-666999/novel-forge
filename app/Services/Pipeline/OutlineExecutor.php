@@ -109,7 +109,8 @@ final class OutlineExecutor implements StageExecutorInterface
         $foreshadows = OutlineForeshadows::frozen($config);
         $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows);
         $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
-        $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
+        // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
+        $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
         $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows);
 
         return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,

@@ -8,6 +8,7 @@ use App\Enums\ReviewStrictness;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
+use App\Filament\Resources\Novels\Schemas\NovelForm;
 use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
 use App\Models\Novel;
 use App\Models\ProductionRun;
@@ -24,6 +25,7 @@ use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\ProductionRunService;
+use App\Services\Pipeline\StageModels;
 use App\Services\Pipeline\StoryStructure;
 use App\Settings\GeneralSettings;
 use BackedEnum;
@@ -111,7 +113,7 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => ProductionRun::activeFor($this->getRecord()->id) !== null),
             Action::make('generateFirstChapter')->label('生成第1章')->modalHeading('生成首章候选并独立检查推进')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->usable()->exists() && ! $this->getRecord()->chapters()->exists())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。模型'.app(GeneralSettings::class)->default_model.'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token、正文默认8192。请求总上限以下方数值为准，默认开启细纲最多5次、关闭最多4次，最多修订一次；全局设置为0时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token、正文默认8192。请求总上限以下方数值为准，默认开启细纲最多5次、关闭最多4次，最多修订一次；全局设置为0时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
                     TextInput::make('tokens')->label('本次正文输出Token上限')->integer()->minValue(1)->maxValue(8192)->default(fn (): int => min(8192, app(GeneralSettings::class)->max_tokens_per_chapter))->required(),
                     TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('本书执行总上限不足时，按本章请求总上限自动补足。')->integer()->minValue(1)->maxValue(2147483647)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
@@ -130,7 +132,7 @@ class ViewNovel extends ViewRecord
             // 手动逐章：已正式提交的下一章，连续性与额度校验由正文服务再次执行。
             Action::make('generateNextChapter')->label(fn (): string => '生成第'.($this->getRecord()->chapters_done + 1).'章')->modalHeading(fn (): string => '生成第'.($this->getRecord()->chapters_done + 1).'章候选并独立检查推进')
                 ->visible(fn (): bool => $this->canContinueWriting())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成第'.($this->getRecord()->chapters_done + 1).'章候选并做独立推进检查；通过评审并经你批准后才正式提交。', '仅生成候选，通过评审并由你批准后才正式提交。模型'.app(GeneralSettings::class)->default_model.'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成第'.($this->getRecord()->chapters_done + 1).'章候选并做独立推进检查；通过评审并经你批准后才正式提交。', '仅生成候选，通过评审并由你批准后才正式提交。'.$this->chapterModels().'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
                     TextInput::make('tokens')->label('本次正文输出Token上限')->integer()->minValue(1)->maxValue(8192)->default(fn (): int => min(8192, app(GeneralSettings::class)->max_tokens_per_chapter))->required(),
                     TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('本书执行总上限不足时，按本章请求总上限自动补足。')->integer()->minValue(1)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
@@ -154,7 +156,8 @@ class ViewNovel extends ViewRecord
                 ->schema([
                     TextInput::make('count')->label('授权章数')->integer()->minValue(1)->maxValue(fn (): int => $this->extendLimit())->default(fn (): int => $this->extendLimit())->required()
                         ->helperText(fn (): string => '本次范围：第'.($this->getRecord()->chapters_done + 1).'章起，最多'.$this->extendLimit().'章。'),
-                    Select::make('model')->label('模型（可选）')->options(ModelProfiles::options())->native(false)->placeholder('沿用本书生成模型：'.($this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model)),
+                    Select::make('model')->label('模型（可选）')->options(ModelProfiles::options())->native(false)->placeholder('沿用本书生成模型：'.($this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model))
+                        ->helperText('替代本书模型；在“各步骤模型”里单独指定过的步骤仍用指定的模型。'),
                     Textarea::make('reason')->label('授权原因')->required()->maxLength(2000),
                     Checkbox::make('accept_request')->label('我授权在上述范围内自动生成并正式提交，接受相应模型费用。')->accepted(),
                 ])->action(function (array $data): void {
@@ -191,21 +194,16 @@ class ViewNovel extends ViewRecord
                     $this->getRecord()->update(['review_strictness' => ReviewStrictness::from($data['review_strictness'])]);
                     Notification::make()->success()->title('评审严格度已改为「'.$this->getRecord()->review_strictness->label().'」')->send();
                 }),
-            // 按步骤选模型：正文首稿与修订单独用一个模型；只影响之后新开始的章节。
-            Action::make('adjustDraftModel')->label('正文模型')->modalHeading('设置正文模型')
+            // 按步骤选模型：设定、全书大纲、章节大纲、细纲、正文、检查与评审可各用一个模型；只影响之后新开始的请求。
+            Action::make('adjustStageModels')->label('各步骤模型')->modalHeading('设置各步骤模型')
                 ->visible(fn (): bool => $this->getRecord()->generation_config !== null)
-                ->modalDescription(fn (): string => '只用于正文首稿和修订；细纲、检查、提取和评审仍用本书模型（'.($this->getRecord()->generation_config['model'] ?? '默认').'）。只影响之后新开始的章节。')
-                ->fillForm(fn (): array => ['draft_model' => $this->getRecord()->generation_config['draft_model'] ?? null])
-                ->schema([Select::make('draft_model')->label('正文模型')->options(fn (): array => ModelProfiles::options($this->getRecord()->generation_config['draft_model'] ?? null))->native(false)->placeholder('与本书模型相同')])
+                ->modalDescription(fn (): string => '没选的步骤用本书模型（'.($this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model).'）。'
+                    .'只影响之后新开始的请求：设定在重试时生效；章节大纲在“继续大纲”或生成下一卷时生效；细纲、正文、检查与评审在之后新开始的章节生效。已在进行的请求沿用原来的模型。')
+                ->fillForm(fn (): array => ['stage_models' => StageModels::configured($this->getRecord()->generation_config)])
+                ->schema(fn (): array => NovelForm::stageModelFields(StageModels::configured($this->getRecord()->generation_config)))
                 ->action(function (array $data): void {
-                    $config = $this->getRecord()->generation_config;
-                    if (filled($data['draft_model'] ?? null)) {
-                        $config['draft_model'] = $data['draft_model'];
-                    } else {
-                        unset($config['draft_model']);
-                    }
-                    $this->getRecord()->update(['generation_config' => $config]);
-                    Notification::make()->success()->title(filled($data['draft_model'] ?? null) ? '正文模型已改为 '.$data['draft_model'] : '正文改用本书模型')->send();
+                    $this->getRecord()->update(['generation_config' => StageModels::store($this->getRecord()->generation_config, (array) ($data['stage_models'] ?? []))]);
+                    Notification::make()->success()->title('各步骤模型已保存')->body(StageModels::summary($this->getRecord()->generation_config))->send();
                 }),
             // 作者接管：当前登录账号不是本书作者时出现；接管后原账号不能再核对、提交本书章节。
             Action::make('takeOverBook')->label('接管本书')->color('warning')->modalHeading('接管本书作者身份')
@@ -318,10 +316,18 @@ class ViewNovel extends ViewRecord
             .'<div style="white-space:pre-line;margin-top:.5rem;font-size:.875rem;color:var(--gray-500)">'.e(trim($details)).'</div></details>');
     }
 
+    /** 正文启动弹窗里的模型说明：细纲、正文、检查与评审各自的模型。 */
+    private function chapterModels(): string
+    {
+        $config = $this->getRecord()->generation_config;
+
+        return '细纲模型'.StageModels::model($config, 'fine').'、正文模型'.StageModels::model($config, 'draft').'、检查与评审模型'.StageModels::model($config, 'review');
+    }
+
     /** 启动弹窗中的费用区间与预算余额提示。 */
     private function forecast(int $minRequests, int $maxRequests, string $prefix = ''): string
     {
-        $model = $this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model;
+        $model = StageModels::model($this->getRecord()->generation_config, 'draft');
 
         return "\n".$prefix.app(CostForecast::class)->range($model, $minRequests, $maxRequests, 8192)['text']."\n".app(NovelBudget::class)->describe($this->getRecord());
     }
@@ -386,6 +392,6 @@ class ViewNovel extends ViewRecord
         /** @var Novel $novel */
         $novel = $this->getRecord();
 
-        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；模型'.app(GeneralSettings::class)->default_model.'，在启动时冻结。每批最多8192输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
+        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多8192输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
     }
 }
