@@ -47,7 +47,7 @@ class ScenePlans extends Page implements HasTable
     protected static ?string $navigationLabel = '场景规划';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 4;
+    protected static ?int $navigationSort = 5;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';

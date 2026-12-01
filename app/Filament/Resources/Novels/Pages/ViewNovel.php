@@ -250,7 +250,7 @@ class ViewNovel extends ViewRecord
                 ->action(function (array $data): void {
                     $plan = app(OutlineGenerationService::class)->start($this->getRecord(), (int) $data['confirmation_id'], Filament::auth()->user());
                     Notification::make()->title('计划状态：'.$plan->statusLabel())->body('每批最多10章；投递未确认时请检查状态，不要重复创建。')->send();
-                    $this->redirect(NovelResource::getUrl('outline', ['record' => $this->getRecord()]));
+                    $this->redirect(NovelResource::getUrl(MasterOutline::frozen($this->getRecord()->generation_config) ? 'master' : 'outline', ['record' => $this->getRecord()]));
                 }),
             // 按卷滚动：当前卷和下一卷的章节大纲已生成，写到最后一卷时再生成后面一卷。
             Action::make('extendVolume')->label('生成下一卷章节大纲')->modalHeading('生成下一卷的章节大纲')

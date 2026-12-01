@@ -55,7 +55,7 @@ class C09NavigationTest extends TestCase
     /** 实际已注册的只读和工作台页面，不伪造尚未实现的路由。 */
     public static function pages(): array
     {
-        return array_map(fn (string $page): array => [$page], ['entities', 'scenes', 'chapters', 'view', 'run', 'content', 'outline', 'costs', 'state', 'contexts', 'foreshadows', 'search', 'reader', 'exports', 'acceptance', 'knowledge', 'editor', 'requirements', 'blueprints', 'structure']);
+        return array_map(fn (string $page): array => [$page], ['entities', 'scenes', 'chapters', 'view', 'run', 'content', 'outline', 'costs', 'state', 'contexts', 'foreshadows', 'search', 'reader', 'exports', 'acceptance', 'knowledge', 'editor', 'requirements', 'blueprints', 'structure', 'master']);
     }
 
     /** 总览列出全部需求编号与真实开放边界，登录账号在非local环境同样可访问。 */
@@ -126,7 +126,7 @@ class C09NavigationTest extends TestCase
         B04ContentTest::clearFixtures();
     }
 
-    /** 单本小说子导航按“规划、人物与世界、正文、交付、更多”排列，规划按设定 → 分卷 → 章节大纲 → 场景；运行、费用与诊断页收进“更多”，并带默认收起脚本。 */
+    /** 单本小说子导航按“规划、人物与世界、正文、交付、更多”排列，规划按设定 → 全书大纲 → 分卷 → 章节大纲 → 场景；运行、费用与诊断页收进“更多”，并带默认收起脚本。 */
     public function test_record_sub_navigation_groups_low_frequency_pages_under_more(): void
     {
         $this->actingAs(User::factory()->create());
@@ -134,7 +134,7 @@ class C09NavigationTest extends TestCase
         $page = Livewire::test(ViewNovel::class, ['record' => $novel->id])->instance();
         $groups = collect($page->getCachedSubNavigation())->mapWithKeys(fn ($group): array => [(string) $group->getLabel() => collect($group->getItems())->map(fn ($item): string => (string) $item->getLabel())->all()]);
         $this->assertSame(['', '规划', '人物与世界', '正文', '交付', '更多'], $groups->keys()->all());
-        $this->assertSame(['设定版本', '分卷与故事弧', '章节大纲', '场景规划'], $groups['规划']);
+        $this->assertSame(['设定版本', '全书大纲', '分卷与故事弧', '章节大纲', '场景规划'], $groups['规划']);
         $this->assertSame(['运行与恢复', '费用明细', '提交与基线', '故事状态回放', '原始要求与覆盖', '上下文检查器', '检索实验室'], $groups['更多']);
         $this->get(NovelResource::getUrl('view', ['record' => $novel]))->assertOk()->assertSee('data-nf-more', false)->assertSee('novel-forge:sub-nav-more-collapsed', false);
     }

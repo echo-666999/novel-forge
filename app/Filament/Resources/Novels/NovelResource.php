@@ -102,14 +102,14 @@ class NovelResource extends Resource
     /** 单本小说页面的子导航放在左侧，按规划、人物与世界、正文、交付分组。 */
     protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Start;
 
-    /** 子导航页面，按创作流程排列：规划（设定 → 分卷 → 章节大纲 → 场景）、人物与世界、正文、交付；
+    /** 子导航页面，按创作流程排列：规划（设定 → 全书大纲 → 分卷 → 章节大纲 → 场景）、人物与世界、正文、交付；
      * 运行、费用、基线与诊断页收进默认收起的“更多”。分组与次序取各页面的 navigationGroup 与 navigationSort。
      *
      * @var list<class-string<Page>>
      */
     public const SUB_NAVIGATION_PAGES = [
         ViewNovel::class,
-        Pages\BlueprintVersions::class, Pages\StoryStructurePlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
+        Pages\BlueprintVersions::class, Pages\ViewMasterOutline::class, Pages\StoryStructurePlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
         Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class,
         Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class, Pages\ManageErrata::class,
         Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class,
@@ -165,6 +165,7 @@ class NovelResource extends Resource
             'formalRevisions' => Pages\FormalRevisions::route('/{record}/formal-revisions'),
             'errata' => Pages\ManageErrata::route('/{record}/errata'),
             'costs' => Pages\ViewNovelCosts::route('/{record}/costs'),
+            'master' => Pages\ViewMasterOutline::route('/{record}/master-outline'),
             'outline' => ViewOutlinePlan::route('/{record}/outline'),
             'content' => ViewChapterContent::route('/{record}/content'),
         ];

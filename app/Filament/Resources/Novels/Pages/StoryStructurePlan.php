@@ -43,7 +43,7 @@ class StoryStructurePlan extends Page implements HasTable
     protected static ?string $navigationLabel = '分卷与故事弧';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 2;
+    protected static ?int $navigationSort = 3;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';

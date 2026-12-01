@@ -74,7 +74,7 @@ final class NovelProgressQuery
                 : $this->result('setting', '等你确认设定', '审阅模型生成的世界观、人物和待确认问题，修改后保存为确认版本。', action: 'confirmSetting');
         }
         if (in_array($plan->status, ['pending', 'running'], true)) {
-            return $this->result('outline', '正在生成大纲：已完成'.($plan->next_chapter - 1).'/'.$plan->target_chapters.'章', '大纲生成中，可以离开页面。', url: NovelResource::getUrl('outline', ['record' => $novel]), running: true);
+            return $this->result('outline', '正在生成大纲：已完成'.($plan->next_chapter - 1).'/'.$plan->target_chapters.'章', '大纲生成中，可以离开页面。', url: NovelResource::getUrl('master', ['record' => $novel]), running: true);
         }
         if ($plan->status === 'paused' && $plan->stop_reason === 'master_ready') {
             return $this->result('outline', '全书大纲与分卷已生成', '到“分卷与故事弧”页审阅或修改分卷，然后点“继续大纲”按卷生成章节大纲。', action: 'continueOutline');
