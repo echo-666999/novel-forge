@@ -29,7 +29,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use UnitEnum;
 
-/** 作者卷弧规划编辑入口，草稿与生成可用冻结版本分开。 */
+/** 分卷与故事弧：展示当前冻结的分卷（新书由全书大纲自动生成），作者可另存新版本修改；草稿与冻结版本分开。 */
 class StoryStructurePlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -39,16 +39,16 @@ class StoryStructurePlan extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '卷与故事弧';
+    protected static ?string $navigationLabel = '分卷与故事弧';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 3;
+    protected static ?int $navigationSort = 2;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
     /** 页面名称。 */
-    protected static ?string $title = '卷与故事弧规划';
+    protected static ?string $title = '分卷与故事弧';
 
     /** 解析授权小说。 */
     public function mount(int|string $record): void
@@ -57,28 +57,54 @@ class StoryStructurePlan extends Page implements HasTable
         abort_unless(NovelResource::canView($this->getRecord()), 403);
     }
 
-    /** 清楚说明草稿未生效及旧运行不自动更新。 */
+    /** 顶部直接列出当前生效的分卷与故事弧，下方是历史版本。 */
     public function content(Schema $schema): Schema
     {
-        return $schema->components([Section::make('作者结构约束')->compact()->description('编辑、调序和改范围都会保存为新版本。')->headerActions([HelpHint::action('编辑、调整顺序和章范围均保存新版本。冻结必须覆盖目标章数，弧范围须覆盖所属卷。冻结卷弧会进入之后新建章节的输入快照，旧运行恢复不追补；涉及已提交章位的变动须走历史变更流程。')])->schema([]), EmbeddedTable::make()]);
+        return $schema->components([
+            Section::make('当前分卷')->compact()
+                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。')
+                ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，弧的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
+                ->schema([
+                    TextEntry::make('current_volumes')->hiddenLabel()->listWithLineBreaks()->bulleted()->placeholder('尚无冻结的分卷；旧书可点“编辑并保存新版本”手动建立。')
+                        ->state(fn (): array => $this->currentLines()),
+                ]),
+            EmbeddedTable::make(),
+        ]);
+    }
+
+    /** 当前冻结版本：每卷一行，弧缩进在卷后。
+     * @return list<string>
+     */
+    private function currentLines(): array
+    {
+        $structure = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        $lines = [];
+        foreach ($structure as $volume) {
+            $lines[] = $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）：'.$volume['goal'].'；高潮：'.$volume['climax'].'；卷末：'.$volume['ending_state'];
+            foreach ($volume['arcs'] ?? [] as $arc) {
+                $lines[] = '　└ '.$arc['title'].'（第'.$arc['start'].'–'.$arc['end'].'章）：'.$arc['goal'];
+            }
+        }
+
+        return $lines;
     }
 
     /** 版本和层级可展开核对，历史记录没有原地编辑或删除按钮。 */
     public function table(Table $table): Table
     {
         return $table->query(StoryStructureVersion::where('novel_id', $this->getRecord()->id))->defaultSort('id', 'desc')->columns([
-            TextColumn::make('id')->label('结构记录编号')->prefix('#')->color('gray'), TextColumn::make('parent_id')->label('来源记录编号')->placeholder('首次')->toggleable(isToggledHiddenByDefault: true),
+            TextColumn::make('id')->label('版本编号')->prefix('#')->color('gray'), TextColumn::make('parent_id')->label('来源记录编号')->placeholder('首次')->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('status')->label('状态')->formatStateUsing(fn (string $state): string => $state === 'frozen' ? '已冻结' : '草稿'),
             TextColumn::make('reason')->label('原因')->wrap(), TextColumn::make('created_at')->label('保存时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray'),
         ])->filters([SelectFilter::make('status')->label('状态')->options(['draft' => '草稿', 'frozen' => '已冻结'])])->recordActions([
-            Action::make('inspect')->label('查看卷弧树')->modalSubmitAction(false)->schema(fn (StoryStructureVersion $record): array => [
+            Action::make('inspect')->label('查看分卷')->modalSubmitAction(false)->schema(fn (StoryStructureVersion $record): array => [
                 RepeatableEntry::make('volumes')->label('卷')->state($record->structure)->schema([
                     ...$this->displayFields(),
                     RepeatableEntry::make('arcs')->label('故事弧')->schema([...$this->displayFields(), TextEntry::make('threads_in_play')->label('在走的线索')->placeholder('未标注')
                         ->formatStateUsing(fn (string $state): string => ($this->threadOptions()[$state] ?? $state))->badge()])->columnSpanFull(),
                 ]),
             ]),
-        ])->emptyStateHeading('尚无作者卷弧规划')->emptyStateDescription('可建立独立草稿，只有明确冻结且通过范围校验的版本进入未来章节输入。');
+        ])->heading('版本记录')->emptyStateHeading('尚无分卷版本')->emptyStateDescription('草稿只保存不生效；勾选冻结且通过范围校验的版本才用于之后的生成。');
     }
 
     /** 表单支持增加、细化、拖动顺序；服务端最终校验章范围和并发版本。 */
@@ -91,17 +117,16 @@ class StoryStructurePlan extends Page implements HasTable
         })->schema([
             Hidden::make('expected_id'),
             Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->schema([
-                ...$this->editFields(),
+                ...$this->editFields(), $this->threadsField(),
                 Repeater::make('arcs')->label('故事弧')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
             ])->columns(2),
             Textarea::make('reason')->label('修订原因')->required()->maxLength(2000),
-            Checkbox::make('freeze')->label('冻结为未来新章节运行使用的作者规划')->default(false),
+            Checkbox::make('freeze')->label('冻结：之后生成的章节大纲和正文按此版本')->default(false),
             Checkbox::make('acknowledged')->label('我确认此版本；冻结不改写旧运行或已正式提交章节。')->accepted(),
         ])->action(function (array $data): void {
             app(StoryStructure::class)->save($this->getRecord()->id, Filament::auth()->user(), array_values($data['volumes']), (bool) ($data['freeze'] ?? false), $data['reason'], isset($data['expected_id']) ? (int) $data['expected_id'] : null);
-            Notification::make()->success()->title('卷弧新版本已保存')->send();
-        }), Action::make('outline')->label('查看章节大纲')->url(fn (): string => NovelResource::getUrl('outline', ['record' => $this->getRecord()])),
-            Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
+            Notification::make()->success()->title('分卷新版本已保存')->send();
+        })];
     }
 
     /** 卷弧共用范围、目标、转折、高潮和结束状态字段。 */

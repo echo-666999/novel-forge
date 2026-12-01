@@ -49,13 +49,13 @@ class EntityLibrary extends Page implements HasTable
     protected static ?string $navigationLabel = '人物与实体库';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 6;
+    protected static ?int $navigationSort = 5;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '人物与世界';
 
     /** 页面中文名称。 */
-    protected static ?string $title = '人物、关系与世界实体库';
+    protected static ?string $title = '人物与实体库';
 
     /** 校验所属小说访问权限。 */
     public function mount(int|string $record): void

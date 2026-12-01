@@ -92,12 +92,12 @@ class ViewChapterContent extends Page implements HasTable
     protected static ?string $navigationLabel = '正文工作台';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 10;
+    protected static ?int $navigationSort = 9;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '正文';
 
-    protected static ?string $title = '章节候选与推进检查';
+    protected static ?string $title = '正文工作台';
 
     /** 自定义视图先渲染动作弹窗，避免弹窗落入隐藏标签内的表格。 */
     protected string $view = 'filament.resources.novels.pages.view-chapter-content';

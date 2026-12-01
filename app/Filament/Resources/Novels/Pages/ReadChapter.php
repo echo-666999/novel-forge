@@ -39,13 +39,13 @@ class ReadChapter extends Page
     protected static ?string $navigationLabel = '阅读器';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 11;
+    protected static ?int $navigationSort = 10;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '正文';
 
     /** 阅读页标题。 */
-    protected static ?string $title = '正文阅读';
+    protected static ?string $title = '阅读器';
 
     /** URL确定的章号不可在请求中伪造。 */
     #[Locked]

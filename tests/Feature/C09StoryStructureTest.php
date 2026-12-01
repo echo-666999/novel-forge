@@ -144,7 +144,7 @@ class C09StoryStructureTest extends TestCase
         $novel = Novel::factory()->create(['target_chapters' => 10]);
         Livewire::test(StoryStructurePlan::class, ['record' => $novel->id])
             ->callAction('edit', ['expected_id' => null, 'volumes' => $this->tree(), 'reason' => '表单验收', 'freeze' => false, 'acknowledged' => true])
-            ->assertHasNoActionErrors()->assertNotified('卷弧新版本已保存');
+            ->assertHasNoActionErrors()->assertNotified('分卷新版本已保存');
         $this->assertSame('draft', StoryStructureVersion::firstOrFail()->status);
         $this->assertNull(app(StoryStructure::class)->context($novel, 1));
     }

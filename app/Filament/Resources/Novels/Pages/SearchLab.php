@@ -21,13 +21,13 @@ class SearchLab extends Page
     protected static ?string $navigationLabel = '检索实验室';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 14;
+    protected static ?int $navigationSort = 26;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '生产';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 后台标题。 */
-    protected static ?string $title = '中文检索实验室';
+    protected static ?string $title = '检索实验室';
 
     /** 原生表单避免隐式实时查询产生外部调用。 */
     protected string $view = 'filament.resources.novels.pages.search-lab';

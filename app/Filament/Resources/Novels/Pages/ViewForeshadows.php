@@ -45,7 +45,7 @@ class ViewForeshadows extends Page implements HasTable
     protected static ?string $navigationLabel = '伏笔账本';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 8;
+    protected static ?int $navigationSort = 7;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '人物与世界';

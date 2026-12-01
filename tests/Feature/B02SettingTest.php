@@ -15,6 +15,7 @@ use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\User;
 use App\Services\Pipeline\CreateNovelService;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\SettingExecutor;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\StoryFoundation;
@@ -118,6 +119,7 @@ class B02SettingTest extends TestCase
         $this->assertSame(8192, $novel->generation_config['max_output_tokens']);
         $this->assertSame(SettingSchema::CARD_VERSION, $novel->generation_config['character_cards']);
         $this->assertSame(StoryFoundation::VERSION, $novel->generation_config['story_foundation']);
+        $this->assertSame(MasterOutline::VERSION, $novel->generation_config['master_outline']);
         $this->assertArrayNotHasKey('key', $novel->generation_config);
         Queue::assertPushed(RunSettingJob::class, 1);
         Queue::assertNotPushed(RunNovelPipelineJob::class);

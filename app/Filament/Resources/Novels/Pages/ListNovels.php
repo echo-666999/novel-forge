@@ -12,6 +12,9 @@ class ListNovels extends ListRecords
 {
     protected static string $resource = NovelResource::class;
 
+    /** 与侧栏名称一致。 */
+    protected static ?string $title = '小说书架';
+
     /** 仅提供创建动作，运行恢复在小说的运行详情页处理。
      * @return array<Action>
      */

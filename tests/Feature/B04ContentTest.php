@@ -69,6 +69,12 @@ class B04ContentTest extends TestCase
                 DB::table('outline_chapter_revisions')->where('id', $id)->delete();
             }
         }
+        // 全书大纲生成的卷弧规划按父版本倒序清理。
+        if (Schema::hasTable('story_structure_versions')) {
+            foreach (DB::table('story_structure_versions')->orderByDesc('id')->pluck('id') as $id) {
+                DB::table('story_structure_versions')->where('id', $id)->delete();
+            }
+        }
         // 正式稿修订记录引用提交、正文版本和基线，最先清理。
         if (Schema::hasTable('formal_revision_chapters')) {
             DB::table('formal_revision_chapters')->delete();

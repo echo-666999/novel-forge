@@ -176,6 +176,11 @@ class B03PostgresTest extends TestCase
         // 多线编排列同样依附大纲章节表。
         $threadsMigration = require database_path('migrations/2026_11_30_182408_add_threads_to_novel_outline_chapters_table.php');
         $threadsMigration->down();
+        // 按卷滚动的生成进度列依附大纲计划表。
+        $outlineThroughMigration = require database_path('migrations/2026_12_01_015653_add_outline_through_to_novel_outline_plans_table.php');
+        $outlineThroughMigration->down();
+        $volumeStatusMigration = require database_path('migrations/2026_12_01_025136_allow_volume_ready_outline_plan_status.php');
+        $volumeStatusMigration->down();
         $rhythmMigration->down();
         // 作者阅读评分引用正文版本，最先撤销、最后重建。
         $readingScoreMigration = require database_path('migrations/2026_11_30_234417_create_chapter_reading_scores_table.php');
@@ -222,6 +227,8 @@ class B03PostgresTest extends TestCase
         $dispositionMigration->up();
         $rhythmMigration->up();
         $threadsMigration->up();
+        $outlineThroughMigration->up();
+        $volumeStatusMigration->up();
         // 回滚重建旧迁移会把后加的小说列排到末尾；列序不是业务数据，按列名比较。
         $this->assertSame(collect($beforeNovel)->sortKeys()->all(), collect(Novel::findOrFail($stage->novel_id)->getRawOriginal())->sortKeys()->all());
         $this->assertSame($beforeStage, $stage->fresh()->getRawOriginal());

@@ -41,13 +41,13 @@ class ExportCenter extends Page implements HasTable
     protected static ?string $navigationLabel = '导出中心';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 16;
+    protected static ?int $navigationSort = 13;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '交付';
 
     /** 中文页面名称。 */
-    protected static ?string $title = '正式导出中心';
+    protected static ?string $title = '导出中心';
 
     /** 查询限定当前可访问小说。 */
     public function mount(int|string $record): void
@@ -71,7 +71,7 @@ class ExportCenter extends Page implements HasTable
             TextColumn::make('id')->label('任务编号')->prefix('#')->color('gray'), TextColumn::make('end_chapter')->label('首章至章号'), TextColumn::make('format')->label('格式'),
             TextColumn::make('status')->label('文件状态')->formatStateUsing(fn ($state, NovelExport $record): string => $record->deleted_at !== null ? '派生文件已移除' : ($record->status === 'ready' && $record->expires_at?->isPast() ? '已过期，等待清理' : self::statuses()[$state])),
             TextColumn::make('byte_size')->label('文件字节数')->placeholder('未生成'), TextColumn::make('created_at')->label('申请时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray'),
-            TextColumn::make('expires_at')->label('保留截止')->dateTime()->placeholder('完成后起算'),
+            TextColumn::make('expires_at')->label('保留截止')->dateTime('Y-m-d H:i')->placeholder('完成后起算'),
         ])->filters([
             SelectFilter::make('format')->label('格式')->options(['txt' => 'TXT', 'md' => 'Markdown']),
             SelectFilter::make('status')->label('状态')->options(self::statuses())

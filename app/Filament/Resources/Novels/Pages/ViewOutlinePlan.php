@@ -7,7 +7,9 @@ use App\Models\CostLog;
 use App\Models\NovelOutlineChapter;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
+use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\FieldDiff;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineThreads;
@@ -31,9 +33,10 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
+use Illuminate\Support\HtmlString;
 use UnitEnum;
 
-/** 按小说隔离、按章分页阅读大纲候选和完整推进点，不编辑成功产物。 */
+/** 章节大纲：全书总纲、分卷摘要与按章分页的章纲和推进点；章纲可另存修订，不改原产物。 */
 class ViewOutlinePlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -45,12 +48,15 @@ class ViewOutlinePlan extends Page implements HasTable
     protected static ?string $navigationLabel = '章节大纲';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 4;
+    protected static ?int $navigationSort = 3;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
-    protected static ?string $title = '大纲候选';
+    protected static ?string $title = '章节大纲';
+
+    /** 流程交接而非故障的停止码，显示为“下一步”。 */
+    private const NEXT_STEPS = ['master_ready', 'awaiting_next_volume'];
 
     /** 每次组件请求仅查询一次计划，轮询下一请求会重新读取。 */
     private bool $planResolved = false;
@@ -80,25 +86,32 @@ class ViewOutlinePlan extends Page implements HasTable
     {
         return $schema->components([
             // 顶部标签给出计划状态与进度，停止原因只在有值时提示；全书走向与终局方向是本页重点。
-            Section::make('大纲计划')->compact()->description('候选规划，不是已生成正文或正式故事事实。')->schema([
+            Section::make('全书大纲')->compact()->description('规划用，不是正文；写作时以正式提交的正文为准。')->schema([
                 Flex::make([
                     TextEntry::make('plan_status')->hiddenLabel()->badge()->grow(false)->state(fn (): string => $this->plan()?->statusLabel() ?? '尚无计划')
                         ->color(fn (): string => match ($this->plan()?->status) {
                             'completed' => 'success', 'running', 'pending' => 'info', 'paused' => 'warning', 'error' => 'danger', default => 'gray'
                         }),
                     TextEntry::make('completed')->hiddenLabel()->badge()->grow(false)->color('primary')
-                        ->state(fn (): string => '已接纳 '.($this->plan() === null ? 0 : $this->plan()->next_chapter - 1).' / '.($this->plan()?->target_chapters ?? $this->getRecord()->target_chapters).' 章'),
+                        ->state(fn (): string => '已生成 '.($this->plan() === null ? 0 : $this->plan()->next_chapter - 1).' / '.($this->plan()?->target_chapters ?? $this->getRecord()->target_chapters).' 章'),
                     TextEntry::make('next_chapter')->hiddenLabel()->badge()->grow(false)->color('gray')
-                        ->state(fn (): string => $this->plan()?->status === 'completed' ? '全部完成' : ($this->plan()?->next_chapter === null ? '尚未开始' : '下批从第'.$this->plan()->next_chapter.'章起')),
+                        ->state(fn (): string => $this->plan()?->status === 'completed' ? '全部完成' : ($this->plan()?->status === 'volume_ready' ? '下一卷从第'.$this->plan()->next_chapter.'章起' : ($this->plan()?->next_chapter === null ? '尚未开始' : '下批从第'.$this->plan()->next_chapter.'章起'))),
                 ])->extraAttributes(['style' => 'flex-wrap: wrap']),
-                TextEntry::make('stop_reason')->hiddenLabel()->weight('medium')->color('warning')
+                TextEntry::make('stop_reason')->hiddenLabel()->weight('medium')
+                    ->color(fn (): string => in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? 'info' : 'warning')
                     // 大纲已完成时停止码只是流程交接标记，状态标签已说明“全部完成”，不再作为停止原因提示。
                     ->visible(fn (): bool => filled($this->plan()?->stop_reason) && $this->plan()?->status !== 'completed')
-                    ->state(fn (): string => '停止原因：'.match ($this->plan()?->stop_reason) {
-                        'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', default => (string) $this->plan()?->stop_reason
+                    ->state(fn (): string => (in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? '下一步：' : '停止原因：').match ($this->plan()?->stop_reason) {
+                        'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“分卷与故事弧”页审阅或修改分卷，然后点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
                     }),
-                TextEntry::make('roadmap')->label('全书走向候选')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'whole_story_summary'))->extraAttributes(['style' => 'line-height: 1.8']),
-                TextEntry::make('ending')->label('终局方向候选')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'ending_direction'))->extraAttributes(['style' => 'line-height: 1.8']),
+                TextEntry::make('roadmap')->label('全书走向')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'whole_story_summary'))->extraAttributes(['style' => 'line-height: 1.8']),
+                TextEntry::make('ending')->label('结局方向')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'ending_direction'))->extraAttributes(['style' => 'line-height: 1.8']),
+                // 全书大纲（新书）：主角成长线与分卷，分卷可在“分卷与故事弧”页修改。
+                TextEntry::make('protagonist_arc')->label('主角成长线')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'protagonist_arc'))->visible(fn (): bool => filled(data_get($this->plan()?->roadmap, 'protagonist_arc'))),
+                TextEntry::make('volumes')->label('分卷')->belowContent(fn (): HtmlString => new HtmlString('<a href="'.e(NovelResource::getUrl('structure', ['record' => $this->getRecord()])).'" style="color: var(--primary-600)">到“分卷与故事弧”查看弧或修改 →</a>'))->listWithLineBreaks()->bulleted()
+                    ->state(fn (): array => array_map(fn (array $volume): string => $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）：'.$volume['goal'].'；高潮：'.$volume['climax'].'；卷末：'.$volume['ending_state'],
+                        StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? []))
+                    ->visible(fn (): bool => MasterOutline::frozen($this->plan()?->config) && StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->exists()),
                 // 节奏提醒只供参考，不阻断大纲；后一批已收到同样的提醒。
                 TextEntry::make('rhythm_issues')->label('节奏提醒')->listWithLineBreaks()->bulleted()->color('warning')
                     ->state(fn (): array => $this->rhythmIssues())->visible(fn (): bool => $this->rhythmIssues() !== []),
@@ -106,8 +119,8 @@ class ViewOutlinePlan extends Page implements HasTable
                 TextEntry::make('threads')->label('线索')->listWithLineBreaks()->bulleted()
                     ->state(fn (): array => array_map(fn (array $thread): string => $thread['key'].' · '.(OutlineThreads::TYPES[$thread['type']] ?? $thread['type']).'「'.$thread['name'].'」 '.$thread['owner'].'：'.$thread['goal'], data_get($this->plan()?->roadmap, 'threads') ?? []))
                     ->visible(fn (): bool => filled(data_get($this->plan()?->roadmap, 'threads'))),
-                TextEntry::make('thread_issues')->label('多线提醒')->listWithLineBreaks()->bulleted()->color('warning')
-                    ->state(fn (): array => $this->rhythmIssues('thread_issues'))->visible(fn (): bool => $this->rhythmIssues('thread_issues') !== []),
+                TextEntry::make('thread_issues')->label('多线提醒（最近一批）')->listWithLineBreaks()->bulleted()->color('warning')
+                    ->state(fn (): array => $this->latestIssues('thread_issues'))->visible(fn (): bool => $this->latestIssues('thread_issues') !== []),
             ]),
             EmbeddedTable::make(),
             // 请求模型、确认来源与批次尝试统一收起，标题描述给出一行摘要。
@@ -136,11 +149,22 @@ class ViewOutlinePlan extends Page implements HasTable
             ->flatMap(fn ($stage): array => data_get($stage->output, 'data.'.$field) ?? [])->values()->all();
     }
 
-    /** 候选章节按章序分页；完整推进点通过只读弹窗查看。 */
+    /** 多线提醒反映当时的统计，只看最近一批，避免早期批次的旧数字与新数字并列。
+     * @return list<string>
+     */
+    private function latestIssues(string $field): array
+    {
+        $plan = $this->plan();
+
+        return $plan === null ? [] : (data_get($this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)
+            ->whereNotNull('output->data->'.$field)->latest('id')->first()?->output, 'data.'.$field) ?? []);
+    }
+
+    /** 章纲按章序分页；完整推进点通过只读弹窗查看。 */
     public function table(Table $table): Table
     {
         return $table->query(NovelOutlineChapter::query()->where('outline_plan_id', $this->plan()?->id ?? 0))->defaultSort('chapter_number')->paginated([10, 25, 50])->poll('5s')
-            ->emptyStateHeading('尚无已接纳章节')->emptyStateDescription('整批结构校验通过后才会显示章节。')
+            ->heading('章纲')->emptyStateHeading('尚无章纲')->emptyStateDescription('每批通过结构校验后显示。')
             ->columns([
                 TextColumn::make('chapter_number')->label('章序'), TextColumn::make('title')->label('章名')->wrap(),
                 TextColumn::make('objective')->label('本章目标')->limit(70)->wrap(),

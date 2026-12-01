@@ -56,7 +56,10 @@ final class OutlineGenerationService
                 $this->reject('默认模型标识不合法。');
             }
             // 自动编排任务有210秒执行窗口；普通大纲队列仍保持60秒请求边界。
-            $timeout = ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60;
+            // 建书时冻结了全书大纲的新书：先生成总纲与分卷，再按卷滚动生成章节大纲；请求更长，统一用长超时队列。
+            $production = ProductionRun::where('novel_id', $novel->id)->exists();
+            $master = ($novel->generation_config['master_outline'] ?? null) === MasterOutline::VERSION;
+            $timeout = $master || $production ? 180 : 60;
             $config = TextRequestOptions::outline($settings->temperature, 1, min(10, $novel->target_chapters), $novel->target_chapters, $timeout)->toArray();
             unset($config['range']);
             $token = (string) Str::uuid7();
@@ -72,8 +75,11 @@ final class OutlineGenerationService
                     'outline_threads' => OutlineThreads::VERSION,
                     // 新计划冻结推进点口径第二版：兑现与情绪立场也算推进。
                     'reader_points' => OutlineSchema::READER_POINTS,
-                    // 带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
-                    ...(isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : [])],
+                    // 新书先单独生成全书大纲（总纲与分卷），章节大纲按卷滚动：只生成到当前卷和下一卷。
+                    // 手动模式生成全书大纲后暂停，作者在卷弧规划页审阅或修改分卷后再继续；自动模式直接继续。
+                    ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production]
+                        // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
+                        : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
                 'control_history' => [$this->control('start', $author->id, $novel->max_execution_count, $novel->max_execution_count, '作者显式启动大纲')],
             ]);
@@ -95,7 +101,7 @@ final class OutlineGenerationService
         $plan = DB::transaction(function () use ($reference, $confirmUnknown, $maxExecutionCount, $reason, $authorId): NovelOutlinePlan {
             $novel = Novel::query()->lockForUpdate()->findOrFail($reference->novel_id);
             $plan = NovelOutlinePlan::query()->lockForUpdate()->findOrFail($reference->id);
-            $this->validConfirmation($novel, $plan->confirmation);
+            $this->validConfirmation($novel, $plan->confirmation, $plan->outline_through !== null);
             if (! in_array($plan->status, ['paused', 'error'], true) || $novel->stages()->where('status', StageStatus::Running->value)->exists()) {
                 $this->reject('仅暂停或失败且没有活动尝试的计划允许继续。');
             }
@@ -159,7 +165,7 @@ final class OutlineGenerationService
         if ($plan->invocation_id !== $token || $plan->status !== 'pending' || $novel->status !== NovelStatus::Pending || $novel->stages()->where('status', StageStatus::Running->value)->exists()) {
             return null;
         }
-        $this->validConfirmation($novel, $plan->confirmation);
+        $this->validConfirmation($novel, $plan->confirmation, $plan->outline_through !== null);
         if ($novel->current_stage !== Stage::Outline || data_get($plan->snapshot, 'confirmation_hash') !== $plan->confirmation->content_hash || ! is_bool(data_get($plan->config, 'enable_fine_outline'))) {
             $this->reject('冻结输入与当前大纲边界不一致。');
         }
@@ -173,8 +179,30 @@ final class OutlineGenerationService
 
             return null;
         }
+        // 冻结了全书大纲的计划：先单独生成总纲与分卷。
+        if (MasterOutline::frozen($plan->config) && $plan->roadmap === null) {
+            $stage = $novel->stages()->create([
+                'stage' => Stage::Outline, 'status' => StageStatus::Running,
+                'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
+                'input' => [...$plan->snapshot, 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'master',
+                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $plan->config,
+                    'range' => ['start' => 0, 'end' => 0, 'total' => $plan->target_chapters],
+                    'previous_stage_id' => $plan->confirmation->source_stage_id,
+                    'execution' => ['execution_count' => $novel->execution_count + 1, 'max_execution_count' => $novel->max_execution_count]],
+                'started_at' => now(),
+            ]);
+            $novel->update(['status' => NovelStatus::Running, 'execution_count' => $novel->execution_count + 1]);
+            $plan->update(['status' => 'running']);
+
+            return [$novel, $stage];
+        }
         $start = $plan->next_chapter;
         $end = min($start + ($start === 1 ? (int) ($plan->config['first_batch_size'] ?? 10) : 10) - 1, $plan->target_chapters);
+        // 按卷滚动：一批不跨卷，也不超过本轮要生成到的章节。
+        $volume = MasterOutline::frozen($plan->config) ? app(StoryStructure::class)->volumeAt($novel, $start) : null;
+        if ($volume !== null) {
+            $end = min($end, (int) $volume['end'], $plan->outline_through ?? $plan->target_chapters);
+        }
         $previous = $novel->stages()->where('stage', Stage::Outline->value)->where('status', StageStatus::Completed->value)->where('input->outline_plan_id', $plan->id)->latest('id')->first();
         if ($start > 1 && ($previous === null || PlanningJson::hash($plan->handoff) !== PlanningJson::hash(data_get($previous->output, 'data.handoff')))) {
             $this->reject('前批延续摘要与成功记录不一致。');
@@ -204,6 +232,8 @@ final class OutlineGenerationService
                 'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $attemptConfig,
                 'range' => ['start' => $start, 'end' => $end, 'total' => $plan->target_chapters],
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
+                // 本批所在卷与弧的要求，以及下一卷方向；来自冻结的卷弧规划（作者可能已修改）。
+                ...($volume !== null ? ['volume_plan' => app(StoryStructure::class)->volumePlan($novel, $start, $end)] : []),
                 // 作者在卷弧上标了在走线索的弧，交给本批作为多线安排的依据。
                 ...($threaded && ($arcs = app(StoryStructure::class)->arcThreads($novel, $start, $end)) !== [] ? ['author_arcs' => $arcs] : []),
                 ...($threadFeedback === [] ? [] : ['thread_feedback' => ['issues' => $threadFeedback, 'instruction' => '前一批大纲的多线问题，本批要补上：断档的线索尽早用一章主推或一个短切镜头带回来，主线独占太久就插一条别的线。']]),
@@ -233,6 +263,13 @@ final class OutlineGenerationService
             }
             $plan->next_chapter = $stage->input['range']['end'] + 1;
             $plan->handoff = $result->output['handoff'];
+            // 全书大纲：分卷存为冻结的卷弧规划，本轮章节大纲生成到第二卷末。
+            if (($stage->input['mode'] ?? null) === 'master') {
+                $plan->next_chapter = 1;
+                $plan->handoff = null;
+                app(StoryStructure::class)->saveGenerated($novel, User::findOrFail($plan->confirmation->confirmed_by), $result->output['volumes']);
+                $plan->outline_through = (int) ($result->output['volumes'][1]['end'] ?? $result->output['volumes'][0]['end']);
+            }
             if ($plan->roadmap === null) {
                 $plan->roadmap = $result->output['roadmap'];
                 // 首批伏笔登记进账本；登记结果写进本批输出，失败不影响大纲接纳。
@@ -246,10 +283,21 @@ final class OutlineGenerationService
             'cost' => $result->cost, 'duration_ms' => $durationMs, 'finished_at' => now()]);
         if (! $result->succeeded) {
             $plan->status = $novel->execution_count >= $novel->max_execution_count ? 'paused' : 'error';
-            $plan->stop_reason = $plan->status === 'paused' ? 'execution_limit' : 'batch_failed';
+            // 预算不足或未登记单价在请求前就被拦下，单独标出，作者补足预算后显式恢复。
+            $plan->stop_reason = $plan->status === 'paused' ? 'execution_limit'
+                : (in_array($result->output['error_category'] ?? null, ['budget_exhausted', 'budget_price_unknown'], true) ? 'budget_exhausted' : 'batch_failed');
         } elseif ($plan->next_chapter > $plan->target_chapters) {
             $plan->status = 'completed';
             $plan->stop_reason = 'awaiting_next_stage';
+            $novel->current_stage = $plan->config['enable_fine_outline'] ? Stage::FineOutline : Stage::Content;
+        } elseif (($stage->input['mode'] ?? null) === 'master' && ($plan->config['pause_after_master'] ?? false)) {
+            // 手动模式：作者审阅分卷后显式继续。
+            $plan->status = 'paused';
+            $plan->stop_reason = 'master_ready';
+        } elseif ($plan->outline_through !== null && $plan->next_chapter > $plan->outline_through) {
+            // 按卷滚动：当前卷和下一卷已生成，先写正文，写到最后一卷时再生成下一卷。
+            $plan->status = 'volume_ready';
+            $plan->stop_reason = 'awaiting_next_volume';
             $novel->current_stage = $plan->config['enable_fine_outline'] ? Stage::FineOutline : Stage::Content;
         } elseif ($novel->pause_requested) {
             // 当前批结果已保存，只暂停尚未执行的下一批。
@@ -272,6 +320,44 @@ final class OutlineGenerationService
         $novel->saveOrFail();
 
         return $plan->status === 'pending' ? $plan->invocation_id : null;
+    }
+
+    /** 按卷滚动：正文写到已生成章节的最后一卷时，再生成下一卷的章节大纲。小说须在暂停边界、没有活动尝试。 */
+    public function extendVolume(int $planId, ?int $authorId = null): NovelOutlinePlan
+    {
+        $this->outsideTransaction();
+        $reference = NovelOutlinePlan::query()->findOrFail($planId);
+        $plan = DB::transaction(function () use ($reference, $authorId): NovelOutlinePlan {
+            $novel = Novel::query()->lockForUpdate()->findOrFail($reference->novel_id);
+            $plan = NovelOutlinePlan::query()->lockForUpdate()->findOrFail($reference->id);
+            if ($plan->status !== 'volume_ready' || $novel->status !== NovelStatus::Paused || $novel->stages()->where('status', StageStatus::Running->value)->exists()) {
+                $this->reject('只有已生成到下一卷、且小说在暂停边界时，才能生成后面一卷的章节大纲。');
+            }
+            if ($novel->execution_count >= $novel->max_execution_count) {
+                $this->reject('剩余执行额度不足，不能发送大纲请求。');
+            }
+            $next = app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
+            $through = (int) ($next['end'] ?? $plan->target_chapters);
+            $plan->update(['status' => 'pending', 'stop_reason' => null, 'outline_through' => $through, 'invocation_id' => (string) Str::uuid7(),
+                'control_history' => [...$plan->control_history, $this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲')]]);
+            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'current_stage' => Stage::Outline]);
+
+            return $plan;
+        });
+        $this->dispatch($plan->id, $plan->invocation_id);
+
+        return $plan->refresh();
+    }
+
+    /** 正文第 $chapter 章开始前是否需要先生成下一卷：计划停在“已生成到下一卷”，且这一章已进入已生成章节的最后一卷。 */
+    public function needsNextVolume(NovelOutlinePlan $plan, int $chapter): bool
+    {
+        if ($plan->status !== 'volume_ready') {
+            return false;
+        }
+        $last = app(StoryStructure::class)->volumeAt($plan->novel, $plan->next_chapter - 1);
+
+        return $last !== null && $chapter >= (int) $last['start'];
     }
 
     /** 队列中断只结算本令牌拥有的尝试，不重发、不冲销已知费用。 */
@@ -310,7 +396,7 @@ final class OutlineGenerationService
         }
 
         try {
-            Bus::dispatch(new RunOutlineBatchJob($planId, $token));
+            Bus::dispatch(new RunOutlineBatchJob($planId, $token, MasterOutline::frozen(NovelOutlinePlan::findOrFail($planId)->config)));
         } catch (Throwable $exception) {
             $reference = NovelOutlinePlan::query()->findOrFail($planId);
             DB::transaction(function () use ($reference, $token): void {
@@ -326,10 +412,11 @@ final class OutlineGenerationService
     }
 
     /** 校验同书来源、确认摘要及无正式剧情边界。 */
-    private function validConfirmation(Novel $novel, NovelSettingConfirmation $confirmation): void
+    private function validConfirmation(Novel $novel, NovelSettingConfirmation $confirmation, bool $rolling = false): void
     {
+        // 按卷滚动的计划在写作期间继续生成后面几卷，此时已有正式章节是正常的。
         if ($novel->generation_mode !== GenerationMode::SettingReal || $confirmation->novel_id !== $novel->id || ! $confirmation->hasValidHash()
-            || $novel->chapters_done !== 0 || $novel->state_version !== 0 || $novel->chapters()->exists()) {
+            || (! $rolling && ($novel->chapters_done !== 0 || $novel->state_version !== 0 || $novel->chapters()->exists()))) {
             $this->reject('确认版本不属于该小说、内容已变化，或小说已有正式剧情。');
         }
         $source = (new ConfirmSettingService)->source($novel);

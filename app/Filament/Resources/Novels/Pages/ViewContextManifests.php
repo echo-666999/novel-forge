@@ -36,10 +36,10 @@ class ViewContextManifests extends Page implements HasTable
     protected static ?string $navigationLabel = '上下文检查器';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 13;
+    protected static ?int $navigationSort = 25;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '生产';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 作者可见标题。 */
     protected static ?string $title = '上下文检查器';

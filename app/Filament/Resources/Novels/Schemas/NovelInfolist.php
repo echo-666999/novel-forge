@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Novels\Schemas;
 
 use App\Enums\GenerationMode;
 use App\Enums\NovelStatus;
+use App\Enums\ReviewStrictness;
 use App\Enums\Stage;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\Chapter;
@@ -93,6 +94,12 @@ class NovelInfolist
                         Flex::make([
                             TextEntry::make('genre')->hiddenLabel()->badge()->color('gray')->grow(false)->placeholder('题材未填写'),
                             TextEntry::make('generation_mode')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (GenerationMode $state): string => $state->label()),
+                            // 建书时冻结的文风与生产设置；模型、正文模型和评审严格度可在右上角“更多”里调整。
+                            TextEntry::make('style_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
+                                ->state(fn (Novel $record): ?string => filled(data_get($record->story_profile, 'style.name')) ? '文风：'.data_get($record->story_profile, 'style.name') : null),
+                            TextEntry::make('model_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
+                                ->state(fn (Novel $record): ?string => filled($model = data_get($record->generation_config, 'model')) ? '模型：'.$model.(filled($draft = data_get($record->generation_config, 'draft_model')) && $draft !== $model ? ' · 正文：'.$draft : '') : null),
+                            TextEntry::make('review_strictness')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (ReviewStrictness $state): string => '评审：'.$state->label()),
                         ])->verticallyAlignCenter()->extraAttributes(['style' => 'flex-wrap: wrap']),
                         TextEntry::make('core_conflict_overview')->label('核心矛盾')->weight('bold')
                             ->visible(fn (Novel $record): bool => filled(data_get(self::latestConfirmation($record)?->setting, 'core_conflict')))

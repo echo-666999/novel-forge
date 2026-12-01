@@ -4,6 +4,7 @@ namespace App\Services\Ai;
 
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\FormalRevisionContract;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\SubmissionContract;
 use InvalidArgumentException;
 
@@ -21,7 +22,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null) {}
 
     /** 冻结了扩展人物卡的书：设定与设定决策结构带扩展字段，指令附加字段说明。 */
     public function withCharacterCards(bool $cards): self
@@ -41,6 +42,12 @@ final readonly class TextRequestOptions
     public function withReaderPoints(bool $readerPoints): self
     {
         return new self(...[...get_object_vars($this), 'readerPoints' => $readerPoints]);
+    }
+
+    /** 按卷滚动的章节批次：附分卷要求；有全书大纲时章节批次不输出全书走向。 */
+    public function withVolumePlan(bool $volumePlan, bool $withRoadmap): self
+    {
+        return new self(...[...get_object_vars($this), 'volumePlan' => $volumePlan, 'withRoadmap' => $withRoadmap]);
     }
 
     /** 冻结了多线编排的大纲计划：首批 roadmap 定义线索，每章标线索、视角与短切镜头。 */
@@ -74,7 +81,7 @@ final readonly class TextRequestOptions
             $this->settingDecision => 'decision',
             $this->submissionPurpose !== null => $this->submissionPurpose,
             $this->chapterStep !== null => $this->chapterStep,
-            $this->outlineRange !== null => 'outline',
+            $this->outlineRange !== null, $this->masterOutline !== null => 'outline',
             default => 'setting',
         };
         $instructions = app(PromptTemplateManager::class)->instructions($snapshot, $scope, $variables);
@@ -147,6 +154,18 @@ final readonly class TextRequestOptions
         return new self(128, 30, null, false);
     }
 
+    /** 全书大纲：单次结构化请求，输出总纲与分卷；章数越多分卷越多，输出上限放到16384。
+     */
+    public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180): self
+    {
+        self::setting($temperature);
+        if ($total < 1 || ! in_array($timeoutSeconds, [60, 180], true)) {
+            throw new InvalidArgumentException('全书大纲参数不合法');
+        }
+
+        return new self(16384, $timeoutSeconds, $temperature, false, masterOutline: ['total' => $total, 'threads' => $threads, 'foreshadows' => $foreshadows]);
+    }
+
     /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */
     /** 扩展人物卡每张约多一倍字段，输出上限与等待时间相应放宽，仍小于设定任务的执行时限。 */
     public static function setting(float $temperature, bool $cards = false): self
@@ -172,7 +191,7 @@ final readonly class TextRequestOptions
     /** 区分结构化文本与原有短文本，不改变 B02 的布尔兼容属性。 */
     public function isStructured(): bool
     {
-        return $this->structuredSetting || $this->outlineRange !== null || $this->chapterStep !== null || $this->submissionPurpose !== null || $this->formalRevisionPurpose !== null;
+        return $this->structuredSetting || $this->masterOutline !== null || $this->outlineRange !== null || $this->chapterStep !== null || $this->submissionPurpose !== null || $this->formalRevisionPurpose !== null;
     }
 
     /** 保存实际非敏感参数，默认请求保持原有三字段结构。
@@ -198,6 +217,10 @@ final readonly class TextRequestOptions
 
         if ($this->chapterStep !== null) {
             return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => $this->chapterVersion(), 'strict' => true, 'step' => $this->chapterStep];
+        }
+
+        if ($this->masterOutline !== null) {
+            return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => MasterOutline::VERSION, 'strict' => true, 'total' => $this->masterOutline['total']];
         }
 
         if ($this->outlineRange !== null) {

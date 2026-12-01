@@ -52,13 +52,13 @@ class ViewNovelRun extends Page implements HasTable
     protected static ?string $navigationLabel = '运行与恢复';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 12;
+    protected static ?int $navigationSort = 20;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '生产';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 面向作者的运行入口标题。 */
-    protected static ?string $title = '运行详情与恢复台';
+    protected static ?string $title = '运行与恢复';
 
     /** 每次访问均通过资源权限校验，后续查询固定在该小说范围。 */
     public function mount(int|string $record): void

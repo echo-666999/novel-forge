@@ -38,6 +38,7 @@ final class AnthropicTextProvider implements TextProvider
                 $options->formalRevisionPurpose !== null => new FormalRevisionAgent($options),
                 $options->submissionPurpose !== null => new SubmissionAgent($options),
                 $options->chapterStep !== null => new ChapterGenerationAgent($options),
+                $options->masterOutline !== null => new MasterOutlineAgent($options),
                 $options->outlineRange !== null => new OutlineGenerationAgent($options),
                 $options->structuredSetting => new SettingGenerationAgent($options),
                 default => new TextGenerationAgent,

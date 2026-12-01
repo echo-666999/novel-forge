@@ -126,7 +126,7 @@ class C09NavigationTest extends TestCase
         B04ContentTest::clearFixtures();
     }
 
-    /** 单本小说子导航按“规划、人物与世界、正文、交付、更多”排列；诊断与低频页面收进“更多”，并带默认收起脚本。 */
+    /** 单本小说子导航按“规划、人物与世界、正文、交付、更多”排列，规划按设定 → 分卷 → 章节大纲 → 场景；运行、费用与诊断页收进“更多”，并带默认收起脚本。 */
     public function test_record_sub_navigation_groups_low_frequency_pages_under_more(): void
     {
         $this->actingAs(User::factory()->create());
@@ -134,8 +134,8 @@ class C09NavigationTest extends TestCase
         $page = Livewire::test(ViewNovel::class, ['record' => $novel->id])->instance();
         $groups = collect($page->getCachedSubNavigation())->mapWithKeys(fn ($group): array => [(string) $group->getLabel() => collect($group->getItems())->map(fn ($item): string => (string) $item->getLabel())->all()]);
         $this->assertSame(['', '规划', '人物与世界', '正文', '交付', '更多'], $groups->keys()->all());
-        $this->assertSame(['设定与蓝图', '章节大纲', '场景规划'], $groups['规划']);
-        $this->assertSame(['原始要求与覆盖', '卷与故事弧', '运行与恢复', '上下文检查器', '检索实验室', '费用明细', '提交与基线', '故事状态回放'], $groups['更多']);
+        $this->assertSame(['设定版本', '分卷与故事弧', '章节大纲', '场景规划'], $groups['规划']);
+        $this->assertSame(['运行与恢复', '费用明细', '提交与基线', '故事状态回放', '原始要求与覆盖', '上下文检查器', '检索实验室'], $groups['更多']);
         $this->get(NovelResource::getUrl('view', ['record' => $novel]))->assertOk()->assertSee('data-nf-more', false)->assertSee('novel-forge:sub-nav-more-collapsed', false);
     }
 

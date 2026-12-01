@@ -25,6 +25,9 @@ class CreateNovel extends CreateRecord
 
     protected static string $resource = NovelResource::class;
 
+    /** 页面标题。 */
+    protected static ?string $title = '创建小说';
+
     /** 应用服务自行提交事务后投递，禁止页面再包装外层事务。 */
     protected ?bool $hasDatabaseTransactions = false;
 

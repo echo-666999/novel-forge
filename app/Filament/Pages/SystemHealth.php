@@ -87,7 +87,7 @@ class SystemHealth extends Page implements HasTable
         return $table->query(StoryOutboxEvent::query()->join('canonical_commits', 'canonical_commits.id', '=', 'story_outbox_events.commit_id')->select(['story_outbox_events.*', 'canonical_commits.novel_id']))
             ->defaultSort('id', 'desc')->columns([
                 TextColumn::make('id')->label('通知编号')->prefix('#')->color('gray'), TextColumn::make('novel_id')->label('小说编号')->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('commit_id')->label('正式提交编号')->toggleable(isToggledHiddenByDefault: true), TextColumn::make('event_type')->label('通知类型'),
+                TextColumn::make('commit_id')->label('正式提交编号')->toggleable(isToggledHiddenByDefault: true), TextColumn::make('event_type')->label('通知类型')->formatStateUsing(fn (string $state): string => $state === 'chapter.committed' ? '章节正式提交' : $state),
                 TextColumn::make('created_at')->label('产生时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray'), TextColumn::make('published_at')->label('投递时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray')->placeholder('待投递'),
             ])->filters([
                 TernaryFilter::make('published_at')->label('已投递')->nullable(),

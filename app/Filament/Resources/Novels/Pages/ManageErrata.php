@@ -38,7 +38,7 @@ class ManageErrata extends Page implements HasTable
     protected static string|UnitEnum|null $navigationGroup = '正文';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 12;
+    protected static ?int $navigationSort = 11;
 
     /** 中文页面标题。 */
     protected static ?string $title = '勘误表';

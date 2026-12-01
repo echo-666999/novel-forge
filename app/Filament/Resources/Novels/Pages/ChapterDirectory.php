@@ -42,7 +42,7 @@ class ChapterDirectory extends Page implements HasTable
     protected static ?string $navigationLabel = '章节目录';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 9;
+    protected static ?int $navigationSort = 8;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '正文';

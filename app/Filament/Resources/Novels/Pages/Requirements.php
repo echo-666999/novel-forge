@@ -41,13 +41,13 @@ class Requirements extends Page implements HasTable
     protected static ?string $navigationLabel = '原始要求与覆盖';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 1;
+    protected static ?int $navigationSort = 24;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '规划';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 页面中文名称。 */
-    protected static ?string $title = '原始要求与覆盖矩阵';
+    protected static ?string $title = '原始要求与覆盖';
 
     /** 先检查归属及授权，未找到小说返回404。 */
     public function mount(int|string $record): void

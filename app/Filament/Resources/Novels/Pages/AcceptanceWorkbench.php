@@ -47,13 +47,13 @@ class AcceptanceWorkbench extends Page implements HasTable
     protected static ?string $navigationLabel = '成品验收';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 15;
+    protected static ?int $navigationSort = 12;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '交付';
 
     /** 中文后台标题。 */
-    protected static ?string $title = '验收工作台';
+    protected static ?string $title = '成品验收';
 
     /** 记录归属校验。 */
     public function mount(int|string $record): void

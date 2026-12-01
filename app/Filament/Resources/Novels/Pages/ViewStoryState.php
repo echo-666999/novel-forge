@@ -32,10 +32,10 @@ class ViewStoryState extends Page
     protected static ?string $navigationLabel = '故事状态回放';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 18;
+    protected static ?int $navigationSort = 23;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '交付';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 后台中文标题。 */
     protected static ?string $title = '故事状态回放';

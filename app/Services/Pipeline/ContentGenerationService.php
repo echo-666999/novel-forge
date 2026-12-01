@@ -40,7 +40,7 @@ final class ContentGenerationService
         }
         $run = DB::transaction(function () use ($reference, $author, $maxOutputTokens, $requestLimit, $reason, $executionLimit, $modelOverride, $chapterNumber): ChapterGenerationRun {
             $novel = Novel::lockForUpdate()->findOrFail($reference->id);
-            $plan = $novel->outlinePlans()->where('status', 'completed')->latest('id')->firstOrFail();
+            $plan = $novel->outlinePlans()->usable()->latest('id')->firstOrFail();
             $fine = $plan->config['enable_fine_outline'];
             if (! is_bool($fine) || $novel->generation_mode !== GenerationMode::SettingReal || $novel->status !== NovelStatus::Paused
                 || ($chapterNumber === 1 && $novel->current_stage !== ($fine ? Stage::FineOutline : Stage::Content))

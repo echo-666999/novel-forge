@@ -47,13 +47,13 @@ class ScenePlans extends Page implements HasTable
     protected static ?string $navigationLabel = '场景规划';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 5;
+    protected static ?int $navigationSort = 4;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
     /** 中文页面标题。 */
-    protected static ?string $title = '章节与场景规划';
+    protected static ?string $title = '场景规划';
 
     /** 加载小说并检查访问权限。 */
     public function mount(int|string $record): void

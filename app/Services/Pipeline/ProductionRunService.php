@@ -9,6 +9,7 @@ use App\Jobs\AdvanceProductionRunJob;
 use App\Jobs\RunSettingJob;
 use App\Models\CostLog;
 use App\Models\Novel;
+use App\Models\NovelOutlinePlan;
 use App\Models\ProductionRun;
 use App\Models\User;
 use App\Services\Ai\AiGenerationException;
@@ -82,14 +83,16 @@ final class ProductionRunService
             $novel = Novel::lockForUpdate()->findOrFail($novelId);
             $start = $novel->chapters_done + 1;
             $end = $start + $count - 1;
-            $plan = $novel->outlinePlans()->where('status', 'completed')->latest('id')->first();
+            $plan = $novel->outlinePlans()->usable()->latest('id')->first();
             if ($novel->generation_mode !== GenerationMode::SettingReal || $novel->archived_at !== null) {
                 throw new InvalidArgumentException('仅未归档的真实生成小说可以续写');
             }
             if ($novel->status !== NovelStatus::Paused || $novel->pause_requested || ! app(CanonicalBaselines::class)->writable($novel, $novel->chapters_done + 1)) {
                 throw new InvalidArgumentException('小说当前不在可续写的暂停边界，请先处理在途运行');
             }
-            if ($novel->chapters_done < 1 || $end > $novel->target_chapters || $plan === null || $plan->chapters()->whereBetween('chapter_number', [$start, $end])->count() !== $count) {
+            // 按卷滚动的计划：续写范围超出已生成的章节大纲时，写到那里会先生成下一卷。
+            $outlined = $plan !== null && ($plan->outline_through !== null || $plan->chapters()->whereBetween('chapter_number', [$start, $end])->count() === $count);
+            if ($novel->chapters_done < 1 || $end > $novel->target_chapters || ! $outlined) {
                 throw new InvalidArgumentException('续写范围必须在目标章数和已完成大纲之内，且已至少正式提交一章');
             }
             if (ProductionRun::where('novel_id', $novel->id)->where('status', '!=', 'completed')->exists()) {
@@ -236,7 +239,7 @@ final class ProductionRunService
                     app(OutlineGenerationService::class)->runBatch($plan->id, $plan->invocation_id, app(OutlineExecutor::class));
                     $plan->refresh();
                 }
-                if ($plan->status === 'completed') {
+                if (in_array($plan->status, NovelOutlinePlan::USABLE, true)) {
                     $run->step = 'content';
                 } elseif ($plan->status !== 'pending') {
                     throw new InvalidArgumentException('OUTLINE_STOPPED:'.$plan->stop_reason);

@@ -43,10 +43,10 @@ class ManageBaselines extends Page implements HasTable
     protected static ?string $navigationLabel = '提交与基线';
 
     /** 子导航排序，放在故事状态回放之前。 */
-    protected static ?int $navigationSort = 17;
+    protected static ?int $navigationSort = 22;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '交付';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 中文页面标题。 */
     protected static ?string $title = '提交与基线';

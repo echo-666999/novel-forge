@@ -32,13 +32,13 @@ class ViewCharacterKnowledge extends Page
     protected static ?string $navigationLabel = '角色知识与时序';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 7;
+    protected static ?int $navigationSort = 6;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '人物与世界';
 
     /** 中文页面标题。 */
-    protected static ?string $title = '角色知识与事件时序';
+    protected static ?string $title = '角色知识与时序';
 
     /** 截止正式章号，每次请求均重新核验。 */
     #[Url(as: 'chapter')]

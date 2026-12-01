@@ -69,6 +69,9 @@ enum ProductionFailure: string
         'context_capacity' => '上下文超出容量，已在请求前停止', 'CONTEXT_CAPACITY' => '上下文超出容量，已在请求前停止', 'PROVIDER_FAILED' => '模型服务明确返回失败',
         'REVIEW_INVALID' => '评审结果格式或结论无效', 'EVIDENCE_INVALID' => '评审或提取引用的原文证据无效', 'EVENT_READING_REJECTED' => '作者核对事件提取时未通过', 'OPEN_ITEM_INVALID' => '待核台账结果格式无效', 'CANONICAL_COMMITTED' => '已正式提交',
         'insufficient_balance' => '模型服务账户余额不足（HTTP 402）', 'INSUFFICIENT_BALANCE' => '模型服务账户余额不足（HTTP 402）',
+        'b04_accepted' => '推进检查已通过', 'awaiting_review' => '推进检查已通过，等待评审', 'awaiting_next_stage' => '大纲已完成', 'awaiting_next_volume' => '已生成到下一卷，先写正文',
+        'master_ready' => '全书大纲与分卷已生成，等待审阅', 'dispatch_unconfirmed' => '投递未确认', 'invalid_contract' => '冻结来源或正文摘要变化', 'audit_failed' => '费用审计保存失败，未发送请求',
+        'completed' => '已完成',
     ];
 
     /** 单个停止原因码的中文说明；未登记的码原样返回，空值返回空。 */
@@ -126,11 +129,11 @@ enum ProductionFailure: string
         $advice = match (true) {
             self::isAutomaticallyRecoverable($error, $step) => '系统会针对这类明确失败自动恢复一次；再次失败时请点击“恢复自动生成”。',
             $case === self::UserPaused => '确认后点击“恢复自动生成”从断点继续。',
-            $case === self::OutlineCanonConflict => '评审要求的改法与本章章纲（推进点或钩子）互相否决，继续重试只会消耗请求。请到「大纲规划」修订本章章纲，再点击“恢复自动生成”并选择整章重写。',
+            $case === self::OutlineCanonConflict => '评审要求的改法与本章章纲（推进点或钩子）互相否决，继续重试只会消耗请求。请到“章节大纲”页修订本章章纲，再点击“恢复自动生成”并选择整章重写。',
             in_array($detail, ['insufficient_balance', 'INSUFFICIENT_BALANCE'], true) => '请到模型服务商后台充值，然后点击“恢复自动生成”从当前步骤继续；这次失败不占用自动恢复次数。',
             in_array($detail, ['context_capacity', 'CONTEXT_CAPACITY'], true) => '本次请求在发送前因上下文超限被拦下，未产生费用。点击“恢复自动生成”并选择整章重写，会按当前上下文协议重新冻结前文。',
             $detail === 'REVIEW_NOT_PASSED' => '点击“恢复自动生成”会按评审意见做一次定点修订，再重新评审。',
-            in_array($detail, ['unknown', 'UNKNOWN_RESPONSE'], true) || in_array($case, [self::WorkerInterrupted, self::InterruptedReconciled], true) => '先在成本明细核对未知请求，再勾选“已核查未知响应”后恢复。',
+            in_array($detail, ['unknown', 'UNKNOWN_RESPONSE'], true) || in_array($case, [self::WorkerInterrupted, self::InterruptedReconciled], true) => '先在“费用明细”页核对未知请求，再勾选“已核查未知响应”后恢复。',
             $detail === 'execution_limit' => '在恢复时确认提高本小说执行上限并填写原因。',
             in_array($detail, ['budget_exhausted', 'BUDGET_EXHAUSTED'], true) => '在工作台“调整预算”提高预算，或在“模型单价”登记该模型的单价后，点击“恢复自动生成”。',
             default => '查看正文与评审详情后，点击“恢复自动生成”从断点继续；必要时选择整章重写或更换模型。',

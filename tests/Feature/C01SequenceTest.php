@@ -45,6 +45,7 @@ use App\Services\Pipeline\FormalChapterExport;
 use App\Services\Pipeline\FormalRevisionContract;
 use App\Services\Pipeline\FormalRevisionService;
 use App\Services\Pipeline\LegacyContentSources;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OpenItemLedger;
@@ -134,6 +135,8 @@ class C01SequenceTest extends TestCase
                 $data = B02SettingTest::setting();
             } elseif ($version === 'b10-setting-decision-v1') {
                 $data = ['setting' => [...B02SettingTest::setting(), 'open_questions' => []], 'answers' => ['来信不能改变已经发生的过去。']];
+            } elseif ($version === MasterOutline::VERSION) {
+                $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
             } elseif ($version === 'b03-outline-v1') {
                 if ($this->unknownFirstOutline) {
                     $this->unknownFirstOutline = false;
@@ -346,9 +349,11 @@ class C01SequenceTest extends TestCase
         foreach ($snapshots as $number => $ledger) {
             $this->assertSame(PlanningJson::hash($ledger), PlanningJson::hash(app(OpenItemLedger::class)->context($novel, $number)));
         }
-        $this->assertSame(63, $service->requestCount($run));
+        // 新书多一次全书大纲请求。
+        $this->assertSame(64, $service->requestCount($run));
         $service->advance($run->id);
-        $this->assertSame(63, $service->requestCount($run));
+        // 新书多一次全书大纲请求。
+        $this->assertSame(64, $service->requestCount($run));
         $this->assertSame(10, CanonicalCommit::count());
         // C02从真实提交服务产物回放第五章，不能包含后五章事件。
         $replay = app(StoryStateReplay::class)->atChapter(Novel::findOrFail($run->novel_id), 5);
@@ -565,6 +570,10 @@ class C01SequenceTest extends TestCase
         Livewire::test(ViewNovel::class, ['record' => $novel->id])
             ->callAction('generateOutline', ['confirmation_id' => $novel->settingConfirmations()->max('id'), 'accept_request' => true])->assertHasNoActionErrors();
         $this->runQueuedJobs();
+        // 手动模式：全书大纲与分卷生成后暂停，作者审阅后继续生成章节大纲。
+        $this->assertSame('全书大纲与分卷已生成', $this->progressHeadline($novel));
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('continueOutline', ['max_execution_count' => $novel->fresh()->max_execution_count])->assertHasNoActionErrors();
+        $this->runQueuedJobs();
         $this->assertSame('可以开始写作', $this->progressHeadline($novel));
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('generateFirstChapter', ['accept_request' => true])->assertHasNoActionErrors();
         $this->runQueuedJobs();
@@ -599,7 +608,8 @@ class C01SequenceTest extends TestCase
         app(NovelBudget::class)->set($first->novel_id, $author, '0.000001', 'CNY', '隔离验证预算拦截');
         $logs = CostLog::count();
         $run = $this->drain($service->extend($first->novel_id, $author, 2, null, '预算不足的续写', false));
-        $this->assertSame(['failed', 'CONTENT_STOPPED:budget_exhausted'], [$run->status, $run->error]);
+        // 第11章进入已生成章节的最后一卷，先要生成下一卷的章节大纲：预算在这次请求前就被拦下。
+        $this->assertSame(['failed', 'OUTLINE_STOPPED:budget_exhausted'], [$run->status, $run->error]);
         $this->assertSame($logs, CostLog::count());
         $this->assertStringContainsString('预算不足', ProductionFailure::describe($run->error, $run->step)['label']);
         // 提高预算后显式恢复，从同一断点继续并完成两章。
@@ -997,7 +1007,7 @@ class C01SequenceTest extends TestCase
         $this->assertSame($limit, Novel::findOrFail($run->novel_id)->max_execution_count);
         $this->assertSame(10, CanonicalCommit::count());
         $this->assertSame(1, ChapterSubmissionRun::where('status', 'failed')->count());
-        $this->assertSame(66, $service->requestCount($run));
+        $this->assertSame(67, $service->requestCount($run));
         $this->assertTrue(collect($run->history)->contains('action', 'automatic_recovery'));
     }
 
@@ -1009,7 +1019,12 @@ class C01SequenceTest extends TestCase
         $run = $service->start([...B02SettingTest::input(), 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 10);
         $run = $service->advance($run->id);
         $run = $service->advance($run->id);
-        $plan = app(OutlineGenerationService::class)->start(Novel::findOrFail($run->novel_id), $run->artifacts['confirmation_id'], $author, 'gpt-6.1-terra');
+        // 本测试针对升级前的旧计划：去掉全书大纲标记，按旧流程启动。
+        $novel = Novel::findOrFail($run->novel_id);
+        $legacy = $novel->generation_config;
+        unset($legacy['master_outline']);
+        $novel->update(['generation_config' => $legacy]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $run->artifacts['confirmation_id'], $author, 'gpt-6.1-terra');
         $config = [...$plan->config, 'timeout_seconds' => 60];
         // 仅在内存测试库模拟升级前已冻结的计划，生产历史禁止这样改写。
         DB::table('novel_outline_plans')->where('id', $plan->id)->update(['config' => json_encode($config)]);

@@ -33,6 +33,15 @@ final class ChapterProductionStepper
         $number = $artifacts['chapter_number'] ?? $run->start_chapter;
         switch ($run->step) {
             case 'content':
+                // 按卷滚动：本章进入已生成章节的最后一卷、还没有正文运行时，先生成下一卷的章节大纲。
+                $plan = $novel->outlinePlans()->latest('id')->first();
+                if ($plan !== null && ! ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->exists()
+                    && app(OutlineGenerationService::class)->needsNextVolume($plan, $number)) {
+                    app(OutlineGenerationService::class)->extendVolume($plan->id, $author->id);
+                    $artifacts['outline_plan_id'] = $plan->id;
+                    $run->step = 'outline';
+                    break;
+                }
                 $body = ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->latest('id')->first()
                     ?? app(ContentGenerationService::class)->start($novel, $author, reason: '第'.$number.'章自动授权生成', modelOverride: $run->frozenModel() ?? $novel->generation_config['model'], chapterNumber: $number);
                 $artifacts['body_run_id'] = $body->id;

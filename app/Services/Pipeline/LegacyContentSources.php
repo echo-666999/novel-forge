@@ -12,6 +12,7 @@ use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterVersion;
 use App\Models\NovelOutlineChapter;
+use App\Models\NovelOutlinePlan;
 use App\Models\NovelSettingConfirmation;
 use App\Models\NovelStage;
 use App\Services\Search\ContextRetrieval;
@@ -41,8 +42,12 @@ final class LegacyContentSources
             '确认来源摘要' => $confirmation->source_hash === (new ConfirmSettingService)->sourceHash($settingStage),
             '小说归属' => $confirmation->novel_id === $run->chapter->novel_id && $plan->novel_id === $confirmation->novel_id,
             '确认身份' => $confirmation->content_hash === $snapshot['confirmation_hash'] && $plan->setting_confirmation_id === $confirmation->id,
-            '大纲状态' => $plan->status === 'completed' && $plan->id === $snapshot['outline_plan_id'] && $source->chapter_number === $run->chapter->number,
-            '大纲完整性' => $plan->next_chapter === $plan->target_chapters + 1 && $plan->chapters()->count() === $plan->target_chapters,
+            // 按卷滚动的计划在写作期间只生成到当前卷和下一卷：状态为“已生成到下一卷”时，已生成的章节须连续且包含本章。
+            '大纲状态' => (in_array($plan->status, NovelOutlinePlan::USABLE, true) || ($plan->outline_through !== null && in_array($plan->status, ['pending', 'running', 'paused', 'error'], true) && $plan->roadmap !== null))
+                && $plan->id === $snapshot['outline_plan_id'] && $source->chapter_number === $run->chapter->number,
+            '大纲完整性' => $plan->outline_through === null
+                ? $plan->next_chapter === $plan->target_chapters + 1 && $plan->chapters()->count() === $plan->target_chapters
+                : $plan->chapters()->count() === $plan->next_chapter - 1 && $source->chapter_number < $plan->next_chapter,
             '全书走向' => PlanningJson::hash($plan->roadmap) === PlanningJson::hash($snapshot['roadmap']) && PlanningJson::hash($plan->roadmap) === PlanningJson::hash(data_get($roadmapOrigin?->output, 'data.roadmap')),
             '真实来源' => $run->chapter->novel->generation_mode === GenerationMode::SettingReal && $settingStage->stage === Stage::Setting && $settingStage->status === StageStatus::Completed,
             '章计划归属' => data_get($origin->input, 'outline_plan_id') === $plan->id,

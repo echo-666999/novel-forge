@@ -46,7 +46,7 @@ class FormalRevisions extends Page implements HasTable
     protected static ?string $navigationLabel = '正式稿修订';
 
     /** 子导航排序，放在提交与基线之前。 */
-    protected static ?int $navigationSort = 17;
+    protected static ?int $navigationSort = 14;
 
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '交付';
@@ -102,53 +102,54 @@ class FormalRevisions extends Page implements HasTable
     /** 逐章记录与操作。 */
     public function table(Table $table): Table
     {
-        return $table->query(FormalRevisionChapter::where('formal_revision_id', $this->revision()?->id ?? 0))->defaultSort('chapter_number')->paginated([10, 25, 50, 100])->columns([
-            TextColumn::make('chapter_number')->label('章')->prefix('第')->suffix('章'),
-            TextColumn::make('status')->label('状态')->formatStateUsing(fn (string $state): string => FormalRevisionChapter::statusLabel($state))->badge()
-                ->color(fn (string $state): string => match ($state) {
-                    'verified', 'committed' => 'success', 'failed' => 'danger', 'suggested', 'decided' => 'warning', default => 'gray',
-                })
-                // 错误优先，其次事实核对结论；完整内容在“查看改动”里。
-                ->description(fn (FormalRevisionChapter $record): ?string => filled($record->error) ? '错误：'.Str::limit($record->error, 40)
-                    : (filled($record->equivalence['summary'] ?? null) ? Str::limit($record->equivalence['summary'], 40) : null)),
-            TextColumn::make('suggestion_count')->label('建议（合格 / 全部）')->state(fn (FormalRevisionChapter $record): string => $record->suggestions === null ? '—'
-                : count(array_filter($record->suggestions, fn (array $item): bool => $item['valid'])).' / '.count($record->suggestions)),
-            TextColumn::make('accepted')->label('接受')->state(fn (FormalRevisionChapter $record): int => count(array_filter($record->decisions ?? [], fn (string $choice): bool => $choice === 'accept'))),
-        ])->recordActions([
-            Action::make('suggest')->label('生成建议')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['pending', 'suggested', 'unchanged'], true))
-                ->requiresConfirmation()->modalDescription('发送1次请求，重新生成会清空本章已有取舍。')
-                ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'suggest'), '已排队生成建议')),
-            // 一键采纳本章所有有效建议，之后照常做事实核对。
-            Action::make('acceptAll')->label('全部采纳')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && in_array($record->status, ['suggested', 'decided', 'failed', 'unchanged'], true)
-                && collect($record->suggestions)->contains(fn (array $suggestion): bool => $suggestion['valid']))
-                ->requiresConfirmation()->modalDescription('采纳本章所有可定位的建议，无法定位的建议不采纳；采纳后仍要做事实核对。')
-                ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(),
-                    collect($record->suggestions)->mapWithKeys(fn (array $suggestion): array => [$suggestion['id'] => $suggestion['valid'] ? 'accept' : 'reject'])->all()), '已采纳本章全部有效建议')),
-            Action::make('decide')->label('取舍')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && ! in_array($record->status, ['committed'], true))
-                ->modalWidth('5xl')->schema(fn (FormalRevisionChapter $record): array => $this->decisionFields($record))
-                ->action(fn (FormalRevisionChapter $record, array $data) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(), $data), '已保存取舍')),
-            Action::make('verify')->label('事实核对')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['decided', 'failed'], true) && $record->candidate_version_id !== null)
-                ->requiresConfirmation()->modalDescription('发送1次请求，核对润色前后事实是否等价。')
-                ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'verify'), '已排队事实核对')),
-            Action::make('confirmFactChanges')->label('确认事实变化')->color('warning')
-                ->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->status === 'failed' && ($record->equivalence['failed_events'] ?? null) === []
-                    && ($record->equivalence['unrelocated'] ?? null) === [] && [...($record->equivalence['new_facts'] ?? []), ...($record->equivalence['lost_constraints'] ?? [])] !== [])
-                ->modalDescription(fn (FormalRevisionChapter $record): string => '核对列出的事实变化——新增：'.(implode('；', $record->equivalence['new_facts'] ?? []) ?: '无')
-                    .'。改变或删去的约束：'.(implode('；', $record->equivalence['lost_constraints'] ?? []) ?: '无').'。确认后本章视为核对通过，不重新抽取事件；确认人、理由和每一条会留档。')
-                ->schema([Textarea::make('reason')->label('确认原因')->required(), Checkbox::make('confirm')->label('这些变化都是我有意修改的，不影响已提交的事件与状态')->accepted()])
-                ->action(fn (FormalRevisionChapter $record, array $data) => $this->perform(fn () => app(FormalRevisionService::class)->confirmFactChanges($record->id, auth()->user(), $data['reason']), '已确认事实变化')),
-            Action::make('diff')->label('查看改动')->visible(fn (FormalRevisionChapter $record): bool => $record->candidate_version_id !== null)->modalSubmitAction(false)->modalCancelActionLabel('关闭')->modalWidth('5xl')
-                ->schema(fn (FormalRevisionChapter $record): array => [
-                    // 事实核对分项展示：新增事实与丢失约束是需要处理的问题，单独列出并标红。
-                    TextEntry::make('check')->label('事实核对结论')->state($record->equivalence['summary'] ?? '尚未核对'),
-                    TextEntry::make('new_facts')->label('新增事实')->state($record->equivalence['new_facts'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['new_facts'] ?? []) !== []),
-                    TextEntry::make('lost_constraints')->label('丢失约束')->state($record->equivalence['lost_constraints'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['lost_constraints'] ?? []) !== []),
-                    TextEntry::make('literary_issues')->label('文字问题')->state($record->equivalence['literary_issues'] ?? [])->listWithLineBreaks()->bulleted()->color('warning')->visible(($record->equivalence['literary_issues'] ?? []) !== []),
-                    ViewComponent::make('filament.resources.novels.partials.body-diff')->viewData(fn (): array => [
-                        'diff' => BodyVersionDiff::paragraphs(ChapterVersion::findOrFail($record->source_version_id)->body, ChapterVersion::findOrFail($record->candidate_version_id)->body),
-                        'oldLabel' => '正式稿 #'.$record->source_version_id, 'newLabel' => '润色稿 #'.$record->candidate_version_id]),
-                ]),
-        ]);
+        return $table->query(FormalRevisionChapter::where('formal_revision_id', $this->revision()?->id ?? 0))->defaultSort('chapter_number')->paginated([10, 25, 50, 100])
+            ->emptyStateHeading('尚无修订章节')->emptyStateDescription('点右上角“发起正式稿修订”选择章节范围后，这里逐章列出润色建议。')->columns([
+                TextColumn::make('chapter_number')->label('章')->prefix('第')->suffix('章'),
+                TextColumn::make('status')->label('状态')->formatStateUsing(fn (string $state): string => FormalRevisionChapter::statusLabel($state))->badge()
+                    ->color(fn (string $state): string => match ($state) {
+                        'verified', 'committed' => 'success', 'failed' => 'danger', 'suggested', 'decided' => 'warning', default => 'gray',
+                    })
+                    // 错误优先，其次事实核对结论；完整内容在“查看改动”里。
+                    ->description(fn (FormalRevisionChapter $record): ?string => filled($record->error) ? '错误：'.Str::limit($record->error, 40)
+                        : (filled($record->equivalence['summary'] ?? null) ? Str::limit($record->equivalence['summary'], 40) : null)),
+                TextColumn::make('suggestion_count')->label('建议（合格 / 全部）')->state(fn (FormalRevisionChapter $record): string => $record->suggestions === null ? '—'
+                    : count(array_filter($record->suggestions, fn (array $item): bool => $item['valid'])).' / '.count($record->suggestions)),
+                TextColumn::make('accepted')->label('接受')->state(fn (FormalRevisionChapter $record): int => count(array_filter($record->decisions ?? [], fn (string $choice): bool => $choice === 'accept'))),
+            ])->recordActions([
+                Action::make('suggest')->label('生成建议')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['pending', 'suggested', 'unchanged'], true))
+                    ->requiresConfirmation()->modalDescription('发送1次请求，重新生成会清空本章已有取舍。')
+                    ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'suggest'), '已排队生成建议')),
+                // 一键采纳本章所有有效建议，之后照常做事实核对。
+                Action::make('acceptAll')->label('全部采纳')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && in_array($record->status, ['suggested', 'decided', 'failed', 'unchanged'], true)
+                    && collect($record->suggestions)->contains(fn (array $suggestion): bool => $suggestion['valid']))
+                    ->requiresConfirmation()->modalDescription('采纳本章所有可定位的建议，无法定位的建议不采纳；采纳后仍要做事实核对。')
+                    ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(),
+                        collect($record->suggestions)->mapWithKeys(fn (array $suggestion): array => [$suggestion['id'] => $suggestion['valid'] ? 'accept' : 'reject'])->all()), '已采纳本章全部有效建议')),
+                Action::make('decide')->label('取舍')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && ! in_array($record->status, ['committed'], true))
+                    ->modalWidth('5xl')->schema(fn (FormalRevisionChapter $record): array => $this->decisionFields($record))
+                    ->action(fn (FormalRevisionChapter $record, array $data) => $this->perform(fn () => app(FormalRevisionService::class)->decide($record->id, auth()->user(), $data), '已保存取舍')),
+                Action::make('verify')->label('事实核对')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['decided', 'failed'], true) && $record->candidate_version_id !== null)
+                    ->requiresConfirmation()->modalDescription('发送1次请求，核对润色前后事实是否等价。')
+                    ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'verify'), '已排队事实核对')),
+                Action::make('confirmFactChanges')->label('确认事实变化')->color('warning')
+                    ->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->status === 'failed' && ($record->equivalence['failed_events'] ?? null) === []
+                        && ($record->equivalence['unrelocated'] ?? null) === [] && [...($record->equivalence['new_facts'] ?? []), ...($record->equivalence['lost_constraints'] ?? [])] !== [])
+                    ->modalDescription(fn (FormalRevisionChapter $record): string => '核对列出的事实变化——新增：'.(implode('；', $record->equivalence['new_facts'] ?? []) ?: '无')
+                        .'。改变或删去的约束：'.(implode('；', $record->equivalence['lost_constraints'] ?? []) ?: '无').'。确认后本章视为核对通过，不重新抽取事件；确认人、理由和每一条会留档。')
+                    ->schema([Textarea::make('reason')->label('确认原因')->required(), Checkbox::make('confirm')->label('这些变化都是我有意修改的，不影响已提交的事件与状态')->accepted()])
+                    ->action(fn (FormalRevisionChapter $record, array $data) => $this->perform(fn () => app(FormalRevisionService::class)->confirmFactChanges($record->id, auth()->user(), $data['reason']), '已确认事实变化')),
+                Action::make('diff')->label('查看改动')->visible(fn (FormalRevisionChapter $record): bool => $record->candidate_version_id !== null)->modalSubmitAction(false)->modalCancelActionLabel('关闭')->modalWidth('5xl')
+                    ->schema(fn (FormalRevisionChapter $record): array => [
+                        // 事实核对分项展示：新增事实与丢失约束是需要处理的问题，单独列出并标红。
+                        TextEntry::make('check')->label('事实核对结论')->state($record->equivalence['summary'] ?? '尚未核对'),
+                        TextEntry::make('new_facts')->label('新增事实')->state($record->equivalence['new_facts'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['new_facts'] ?? []) !== []),
+                        TextEntry::make('lost_constraints')->label('丢失约束')->state($record->equivalence['lost_constraints'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['lost_constraints'] ?? []) !== []),
+                        TextEntry::make('literary_issues')->label('文字问题')->state($record->equivalence['literary_issues'] ?? [])->listWithLineBreaks()->bulleted()->color('warning')->visible(($record->equivalence['literary_issues'] ?? []) !== []),
+                        ViewComponent::make('filament.resources.novels.partials.body-diff')->viewData(fn (): array => [
+                            'diff' => BodyVersionDiff::paragraphs(ChapterVersion::findOrFail($record->source_version_id)->body, ChapterVersion::findOrFail($record->candidate_version_id)->body),
+                            'oldLabel' => '正式稿 #'.$record->source_version_id, 'newLabel' => '润色稿 #'.$record->candidate_version_id]),
+                    ]),
+            ]);
     }
 
     /** 发起、批量执行、提交候选、切换与放弃。

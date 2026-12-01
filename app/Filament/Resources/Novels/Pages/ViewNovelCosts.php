@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Novels\Pages;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\CostLog;
+use App\Models\NovelStage;
 use App\Services\Ai\CostLedgerExport;
 use App\Services\Ai\NovelCostSummary;
 use Filament\Actions\Action;
@@ -26,7 +27,7 @@ use Livewire\Attributes\Url;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use UnitEnum;
 
-/** 逐次成本明细只读页面，不重发请求、不修订账单、不影响流水线。 */
+/** 费用明细：逐次调用的只读记录，不重发请求、不修订账单、不影响流水线。 */
 class ViewNovelCosts extends Page implements HasTable
 {
     /** 筛选写入地址栏，概览页“金额未知”标签可直接带筛选进入。 */
@@ -43,13 +44,13 @@ class ViewNovelCosts extends Page implements HasTable
     protected static ?string $navigationLabel = '费用明细';
 
     /** 子导航排序。 */
-    protected static ?int $navigationSort = 17;
+    protected static ?int $navigationSort = 21;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '交付';
+    protected static string|UnitEnum|null $navigationGroup = '更多';
 
     /** 作者可见的页面名称。 */
-    protected static ?string $title = '调用成本明细';
+    protected static ?string $title = '费用明细';
 
     /** 查询固定在当前小说，并沿用私有后台查看权限。 */
     public function mount(int|string $record): void
@@ -94,13 +95,14 @@ class ViewNovelCosts extends Page implements HasTable
                 : ($record->estimated_cost !== null ? '约 '.self::amount($record->estimated_cost, $record) : '未知')),
             TextColumn::make('id')->label('调用编号')->sortable()->color('gray')->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('mode')->label('模式')->formatStateUsing(fn (string $state): string => $state === 'fake' ? '模拟' : '真实')->toggleable(isToggledHiddenByDefault: true),
-            TextColumn::make('novel_stage_id')->label('步骤')->prefix('#')->placeholder('独立调用')->color('gray')->toggleable(isToggledHiddenByDefault: true),
+            TextColumn::make('novel_stage_id')->label('步骤')->placeholder('独立调用')->formatStateUsing(fn (int $state, CostLog $record): string => '#'.$state.' '.($record->novelStage?->stage->label() ?? ''))->color('gray')->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('actual_cost')->label('实际费用')->placeholder('未知')->formatStateUsing(fn (string $state, CostLog $record): string => self::amount($state, $record))->toggleable(isToggledHiddenByDefault: true),
             TextColumn::make('estimated_cost')->label('估算费用')->placeholder('未知')->formatStateUsing(fn (string $state, CostLog $record): string => self::amount($state, $record))->toggleable(isToggledHiddenByDefault: true),
         ])->filters([
             SelectFilter::make('requested_model')->label('请求模型')->options(fn (): array => CostLog::where('novel_id', $this->getRecord()->id)->distinct()->pluck('requested_model', 'requested_model')->all())->searchable(),
             SelectFilter::make('billing_status')->label('计费状态')->options(['unknown' => '未知', 'estimated' => '估算', 'simulated' => '模拟']),
-            SelectFilter::make('novel_stage_id')->label('步骤')->options(fn (): array => CostLog::where('novel_id', $this->getRecord()->id)->whereNotNull('novel_stage_id')->distinct()->pluck('novel_stage_id', 'novel_stage_id')->all()),
+            SelectFilter::make('novel_stage_id')->label('步骤')->options(fn (): array => NovelStage::whereIn('id', CostLog::where('novel_id', $this->getRecord()->id)->whereNotNull('novel_stage_id')->distinct()->select('novel_stage_id'))
+                ->orderBy('id')->get(['id', 'stage'])->mapWithKeys(fn (NovelStage $stage): array => [$stage->id => '#'.$stage->id.' '.$stage->stage->label()])->all()),
             Filter::make('date')->label('请求日期')->schema([DatePicker::make('from')->label('起始日期'), DatePicker::make('to')->label('截至日期')->afterOrEqual('from')])
                 ->query(fn (Builder $query, array $data): Builder => $query->when($data['from'] ?? null, fn (Builder $q, $date): Builder => $q->whereDate('started_at', '>=', $date))->when($data['to'] ?? null, fn (Builder $q, $date): Builder => $q->whereDate('started_at', '<=', $date))),
             SelectFilter::make('mode')->label('模式')->options(['real' => '真实', 'fake' => '模拟']),

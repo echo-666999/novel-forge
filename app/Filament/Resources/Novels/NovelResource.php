@@ -25,7 +25,7 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
 use UnitEnum;
 
-/** 私有工作台的小说入口，仅允许创建和只读查看，通过独立运行台控制恢复。 */
+/** 私有工作台的小说入口，仅允许创建和只读查看，通过“运行与恢复”页控制恢复。 */
 class NovelResource extends Resource
 {
     protected static ?string $model = Novel::class;
@@ -102,34 +102,32 @@ class NovelResource extends Resource
     /** 单本小说页面的子导航放在左侧，按规划、人物与世界、正文、交付分组。 */
     protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Start;
 
-    /** 诊断与低频页面，统一收进默认收起的“更多”分组。
+    /** 子导航页面，按创作流程排列：规划（设定 → 分卷 → 章节大纲 → 场景）、人物与世界、正文、交付；
+     * 运行、费用、基线与诊断页收进默认收起的“更多”。分组与次序取各页面的 navigationGroup 与 navigationSort。
+     *
      * @var list<class-string<Page>>
      */
-    public const MORE_PAGES = [
-        Pages\Requirements::class, Pages\StoryStructurePlan::class, Pages\ViewNovelRun::class, Pages\ViewContextManifests::class,
-        Pages\SearchLab::class, Pages\ViewNovelCosts::class, Pages\ManageBaselines::class, Pages\ViewStoryState::class,
+    public const SUB_NAVIGATION_PAGES = [
+        ViewNovel::class,
+        Pages\BlueprintVersions::class, Pages\StoryStructurePlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
+        Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class,
+        Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class, Pages\ManageErrata::class,
+        Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class,
+        Pages\ViewNovelRun::class, Pages\ViewNovelCosts::class, Pages\ManageBaselines::class, Pages\ViewStoryState::class,
+        Pages\Requirements::class, Pages\ViewContextManifests::class, Pages\SearchLab::class,
     ];
 
     /** 进入任意一本书后显示的子导航；需要额外参数的页面（编辑草稿、验收阅读）从对应页面进入。
-     * 显式传入的分组排在前面，按此顺序固定分组次序，“更多”放在最后。
+     * 显式传入的分组固定分组次序，“更多”放在最后。
      *
      * @return array<NavigationItem|NavigationGroup>
      */
     public static function getRecordSubNavigation(Page $page): array
     {
-        $more = array_map(fn (NavigationItem $item): NavigationItem => $item->group('更多'), $page->generateNavigationItems(self::MORE_PAGES));
-
         return [
             ...array_map(fn (string $label): NavigationGroup => NavigationGroup::make($label), ['规划', '人物与世界', '正文', '交付']),
             NavigationGroup::make('更多')->extraSidebarAttributes(['data-nf-more' => 'true']),
-            ...$page->generateNavigationItems([
-                ViewNovel::class,
-                Pages\BlueprintVersions::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
-                Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class,
-                Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class,
-                Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class, Pages\ManageErrata::class,
-            ]),
-            ...$more,
+            ...$page->generateNavigationItems(self::SUB_NAVIGATION_PAGES),
         ];
     }
 
