@@ -2,6 +2,7 @@
 
 namespace App\Services\Ai;
 
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineRhythm;
@@ -33,8 +34,9 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->outlineRhythm === null ? '' : OutlineRhythm::instructions($this->options->outlineRhythm))
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
-            .($this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1 ? OutlineForeshadows::instructions() : '')
-            .($this->options->outlineThreads ? OutlineThreads::instructions($this->options->outlineRange['start'] === 1) : '')
+            .($this->options->outlineForeshadows && $this->firstWithRoadmap() ? OutlineForeshadows::instructions() : '')
+            .($this->options->outlineThreads ? OutlineThreads::instructions($this->firstWithRoadmap()) : '')
+            .($this->options->volumePlan ? MasterOutline::batchInstructions() : '')
             .($this->options->readerPoints ? "\n推进点口径：change_type另可用payoff（兑现：爽到了、讨回来了）和emotion（情绪立场变化：和好了、心寒了、决定站到谁那边）；verification写读者能感受到的变化，人物的反应和后果就是证据，不要求出现某一句原话。" : '');
     }
 
@@ -54,7 +56,13 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->options->outlineRange['start'] === 1, $this->options->outlineThreads, $this->options->readerPoints]);
+        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->firstWithRoadmap(), $this->options->outlineThreads, $this->options->readerPoints, $this->firstWithRoadmap()]);
+    }
+
+    /** 本批是否输出全书走向：有全书大纲的计划不输出，旧计划只有首批输出。 */
+    private function firstWithRoadmap(): bool
+    {
+        return $this->options->withRoadmap ?? $this->options->outlineRange['start'] === 1;
     }
 
     /** 固定单批输出上限。 */

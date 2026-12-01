@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Models\Concerns\PreservesJsonFloats;
 use Database\Factories\NovelOutlinePlanFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -12,7 +13,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use LogicException;
 
 /** 一个确认版本对应一个有游标的大纲计划，失败批次不覆盖成功章节。 */
-#[Fillable(['novel_id', 'setting_confirmation_id', 'target_chapters', 'snapshot', 'config', 'roadmap', 'handoff', 'next_chapter', 'status', 'invocation_id', 'stop_reason', 'control_history'])]
+#[Fillable(['novel_id', 'setting_confirmation_id', 'target_chapters', 'snapshot', 'config', 'roadmap', 'handoff', 'next_chapter', 'status', 'invocation_id', 'stop_reason', 'control_history', 'outline_through'])]
 class NovelOutlinePlan extends Model
 {
     /** @use HasFactory<NovelOutlinePlanFactory> */
@@ -30,12 +31,24 @@ class NovelOutlinePlan extends Model
         });
     }
 
+    /** 正文可以使用的大纲状态：全部完成，或按卷滚动时已生成到当前卷和下一卷。 */
+    public const USABLE = ['completed', 'volume_ready'];
+
+    /** 可供正文使用的计划。
+     * @param  Builder<self>  $query
+     * @return Builder<self>
+     */
+    public function scopeUsable(Builder $query): Builder
+    {
+        return $query->whereIn('status', self::USABLE);
+    }
+
     /** 统一 JSONB、章序及时间转换。
      * @return array<string, string>
      */
     protected function casts(): array
     {
-        return ['snapshot' => 'array', 'config' => 'array', 'roadmap' => 'array', 'handoff' => 'array', 'control_history' => 'array', 'target_chapters' => 'integer', 'next_chapter' => 'integer', 'created_at' => 'immutable_datetime', 'updated_at' => 'immutable_datetime'];
+        return ['snapshot' => 'array', 'config' => 'array', 'roadmap' => 'array', 'handoff' => 'array', 'control_history' => 'array', 'target_chapters' => 'integer', 'next_chapter' => 'integer', 'outline_through' => 'integer', 'created_at' => 'immutable_datetime', 'updated_at' => 'immutable_datetime'];
     }
 
     /** 所属小说。
@@ -66,7 +79,7 @@ class NovelOutlinePlan extends Model
     public function statusLabel(): string
     {
         return match ($this->status) {
-            'pending' => '待处理', 'running' => '生成中', 'paused' => '已暂停', 'error' => '执行失败', 'completed' => '大纲候选已完成', default => '未知状态',
+            'pending' => '待处理', 'running' => '生成中', 'paused' => '已暂停', 'error' => '执行失败', 'completed' => '大纲候选已完成', 'volume_ready' => '已生成到下一卷', default => '未知状态',
         };
     }
 }

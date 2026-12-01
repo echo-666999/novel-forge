@@ -22,8 +22,10 @@ final class OutlineSchema
     /** 首批带全书走向，后续批次只返回章节和延续摘要，不能悄悄重写走向。
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false, bool $readerPoints = false): array
+    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false, bool $readerPoints = false, ?bool $withRoadmap = null): array
     {
+        // 有全书大纲的计划，首批章节也不再输出全书走向；旧计划按首批是否从第1章开始判断。
+        $withRoadmap ??= $start === 1;
         $point = $schema->object(self::strings($schema, ['subject', 'before', 'action', 'after', 'verification']) + [
             'change_type' => $schema->string()->enum($readerPoints ? self::READER_CHANGE_TYPES : self::CHANGE_TYPES)->required(),
         ])->withoutAdditionalProperties();
@@ -41,7 +43,7 @@ final class OutlineSchema
                 'open_threads' => $schema->array()->items($schema->string())->required(),
             ])->withoutAdditionalProperties()->required(),
         ];
-        if ($start === 1) {
+        if ($withRoadmap) {
             $fields['roadmap'] = $schema->object(self::strings($schema, ['whole_story_summary', 'ending_direction']) + [
                 'major_turning_points' => $schema->array()->items($schema->object([
                     'chapter_number' => $schema->integer()->min(1)->max($total)->required(),
@@ -60,15 +62,16 @@ final class OutlineSchema
      * @return array<string, mixed>
      */
     /** @param  array{threads: list<array<string, string>>|null, protagonist: string}|null  $threads  多线编排：后续批次给出首批定义的线索，首批为 null 时从本批 roadmap 取 */
-    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null, bool $readerPoints = false): array
+    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null, bool $readerPoints = false, ?bool $withRoadmap = null): array
     {
+        $withRoadmap ??= $start === 1;
         try {
             $data = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException) {
             throw new InvalidArgumentException('大纲不是完整有效的 JSON');
         }
         // 模型偶尔在顶层多给说明字段（如 chapters_note）：不进入任何结果，直接丢掉，必需字段仍严格校验。
-        $allowed = $start === 1 ? ['chapters', 'handoff', 'roadmap'] : ['chapters', 'handoff'];
+        $allowed = $withRoadmap ? ['chapters', 'handoff', 'roadmap'] : ['chapters', 'handoff'];
         if (is_array($data) && ! array_is_list($data)) {
             $data = array_intersect_key($data, array_flip($allowed));
         }
@@ -81,7 +84,7 @@ final class OutlineSchema
         $threadList = null;
         if ($threads !== null) {
             $threadList = $threads['threads'] ?? OutlineThreads::parseThreads(is_array($data['roadmap'] ?? null) ? ($data['roadmap']['threads'] ?? null) : null);
-            if ($start === 1 && is_array($data['roadmap'] ?? null)) {
+            if ($withRoadmap && is_array($data['roadmap'] ?? null)) {
                 unset($data['roadmap']['threads']);
             }
         }
@@ -119,12 +122,12 @@ final class OutlineSchema
         self::texts($data['handoff']['open_threads']);
         // 伏笔只是建议：单独宽松整理，不合格的条目丢弃，不让整批失败。
         $foreshadowDropped = null;
-        if ($start === 1 && $foreshadows && is_array($data['roadmap'])) {
+        if ($withRoadmap && $foreshadows && is_array($data['roadmap'])) {
             $parsedForeshadows = OutlineForeshadows::parse($data['roadmap']['foreshadows'] ?? null, $total);
             unset($data['roadmap']['foreshadows']);
             $foreshadowDropped = $parsedForeshadows['dropped'];
         }
-        if ($start === 1) {
+        if ($withRoadmap) {
             self::stringObject($data['roadmap'], ['whole_story_summary', 'ending_direction'], ['major_turning_points']);
             self::list($data['roadmap']['major_turning_points']);
             if ($data['roadmap']['major_turning_points'] === []) {
@@ -137,7 +140,7 @@ final class OutlineSchema
                 }
             }
         }
-        if ($threadList !== null && $start === 1) {
+        if ($threadList !== null && $withRoadmap) {
             $data['roadmap']['threads'] = $threadList;
         }
         if ($foreshadowDropped !== null) {

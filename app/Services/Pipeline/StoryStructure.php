@@ -35,13 +35,15 @@ final class StoryStructure
             }
             $rules['volumes.*.arcs'] = 'required|array|min:1|max:100';
             // 多线编排：弧上可选标出本弧在走的线索编号。
-            $rules['volumes.*.arcs.*.threads_in_play'] = 'nullable|array|max:'.count(OutlineThreads::KEYS);
-            $rules['volumes.*.arcs.*.threads_in_play.*'] = 'string|in:'.implode(',', OutlineThreads::KEYS);
+            foreach (['volumes.*', 'volumes.*.arcs.*'] as $prefix) {
+                $rules[$prefix.'.threads_in_play'] = 'nullable|array|max:'.count(OutlineThreads::KEYS);
+                $rules[$prefix.'.threads_in_play.*'] = 'string|in:'.implode(',', OutlineThreads::KEYS);
+            }
             Validator::make(['volumes' => $volumes, 'reason' => $reason], $rules)->validate();
             // 按作者顺序保存列表，并剔除未声明字段；JSONB对象排序不能改变卷弧顺序。
             $volumes = array_values(array_map(function (array $volume): array {
                 $node = $this->node($volume);
-                $node['arcs'] = array_values(array_map(fn (array $arc): array => $this->node($arc, true), $volume['arcs']));
+                $node['arcs'] = array_values(array_map(fn (array $arc): array => $this->node($arc), $volume['arcs']));
 
                 return $node;
             }, $volumes));
@@ -85,17 +87,63 @@ final class StoryStructure
         throw ValidationException::withMessages(['structure' => '冻结卷弧未覆盖当前章节。']);
     }
 
-    /** 冻结结构只接受白名单字段，章号统一转成整数；弧上标了在走的线索时按编号排序保存，没标就不出现该字段。 */
-    private function node(array $value, bool $arc = false): array
+    /** 冻结结构只接受白名单字段，章号统一转成整数；卷或弧上标了在走的线索时按编号排序保存，没标就不出现该字段。 */
+    private function node(array $value): array
     {
         $node = ['title' => $value['title'], 'start' => (int) $value['start'], 'end' => (int) $value['end'],
             'goal' => $value['goal'], 'turning_point' => $value['turning_point'], 'climax' => $value['climax'], 'ending_state' => $value['ending_state']];
-        $threads = $arc ? array_values(array_intersect(OutlineThreads::KEYS, (array) ($value['threads_in_play'] ?? []))) : [];
+        $threads = array_values(array_intersect(OutlineThreads::KEYS, (array) ($value['threads_in_play'] ?? [])));
         if ($threads !== []) {
             $node['threads_in_play'] = $threads;
         }
 
         return $node;
+    }
+
+    /** 全书大纲生成的分卷存为冻结的卷弧规划：卷的"主要对手与矛盾"记在转折一栏；作者之后可在卷弧规划页修改。
+     * @param  list<array<string, mixed>>  $volumes
+     */
+    public function saveGenerated(Novel $novel, User $actor, array $volumes): StoryStructureVersion
+    {
+        $tree = array_map(fn (array $volume): array => ['title' => $volume['title'], 'start' => $volume['start'], 'end' => $volume['end'], 'goal' => $volume['goal'],
+            'turning_point' => '主要对手与矛盾：'.$volume['opponent'], 'climax' => $volume['climax'], 'ending_state' => $volume['ending_state'],
+            ...(($volume['threads_in_play'] ?? []) === [] ? [] : ['threads_in_play' => $volume['threads_in_play']]), 'arcs' => $volume['arcs']], $volumes);
+
+        return $this->save($novel->id, $actor, $tree, true, '全书大纲自动生成的分卷', StoryStructureVersion::where('novel_id', $novel->id)->latest('id')->value('id'));
+    }
+
+    /** 冻结卷弧里包含某章的卷；没有冻结规划时为 null。
+     * @return array<string, mixed>|null
+     */
+    public function volumeAt(Novel $novel, int $chapter): ?array
+    {
+        foreach (StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [] as $volume) {
+            if ($chapter >= $volume['start'] && $chapter <= $volume['end']) {
+                return $volume;
+            }
+        }
+
+        return null;
+    }
+
+    /** 章节大纲批次的分卷要求：本批所在卷（含与本批重叠的弧）和下一卷的方向。
+     * @return array<string, mixed>
+     */
+    public function volumePlan(Novel $novel, int $from, int $to): array
+    {
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        foreach ($structure as $index => $volume) {
+            if ($from >= $volume['start'] && $from <= $volume['end']) {
+                $current = $volume;
+                $current['arcs'] = array_values(array_filter($volume['arcs'], fn (array $arc): bool => $arc['start'] <= $to && $arc['end'] >= $from));
+                $next = $structure[$index + 1] ?? null;
+
+                return ['volume_number' => $index + 1, 'volume_count' => count($structure), 'current_volume' => $current,
+                    'next_volume' => $next === null ? null : array_intersect_key($next, array_flip(['title', 'start', 'end', 'goal']))];
+            }
+        }
+
+        return [];
     }
 
     /** 冻结卷弧里与给定章节范围重叠的弧（只取标了在走线索的），供大纲批次参考；没有冻结规划时为空。

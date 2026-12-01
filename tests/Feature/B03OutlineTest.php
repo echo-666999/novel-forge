@@ -19,9 +19,11 @@ use App\Models\Novel;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelSettingConfirmation;
 use App\Models\NovelStage;
+use App\Models\StoryStructureVersion;
 use App\Models\User;
 use App\Services\Pipeline\ConfirmSettingService;
 use App\Services\Pipeline\ForeshadowLedger;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineExecutor;
 use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineGenerationService;
@@ -81,7 +83,7 @@ class B03OutlineTest extends TestCase
         $this->assertSame('sqlite', DB::connection()->getDriverName());
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
         $this->assertSame(0, Chapter::query()->count());
-        foreach (['foreshadow_evidence', 'foreshadows', 'novel_outline_chapters', 'novel_outline_plans', 'novel_setting_confirmations'] as $table) {
+        foreach (['story_structure_versions', 'foreshadow_evidence', 'foreshadows', 'novel_outline_chapters', 'novel_outline_plans', 'novel_setting_confirmations'] as $table) {
             DB::table($table)->delete();
         }
         DB::table('novels')->update(['generation_mode' => 'simulation']);
@@ -109,6 +111,25 @@ class B03OutlineTest extends TestCase
         }
 
         return $result;
+    }
+
+    /** 全书大纲夹具：不足二十章一卷，二十章及以上分成多卷，每卷一弧；自动生产测试用它走完全书大纲和按卷滚动。
+     * @return array<string, mixed>
+     */
+    public static function masterOutline(int $total): array
+    {
+        // 二十章及以上按每卷至少五章、最多八卷分卷，自动生产测试会走到“写到最后一卷时生成下一卷”。
+        $size = $total < 20 ? $total : max(5, (int) ceil($total / MasterOutline::MAX_VOLUMES));
+        $volumes = [];
+        for ($start = 1; $start <= $total; $start += $size) {
+            $node = ['title' => '第'.(count($volumes) + 1).'卷', 'start' => $start, 'end' => min($total, $start + $size - 1), 'goal' => '找到师父', 'climax' => '师徒重逢', 'ending_state' => '真相公开'];
+            $volumes[] = [...$node, 'opponent' => '篡改者', 'threads_in_play' => ['A'], 'arcs' => [[...$node, 'turning_point' => '找到原档']]];
+        }
+
+        return ['whole_story_summary' => '主角沿证据链寻找失踪师父并揭开篡改旧案的动机。', 'ending_direction' => '师徒重逢并公开证据。', 'protagonist_arc' => '从怕事到担当。',
+            'major_turning_points' => [['chapter_number' => $total, 'change' => '查明篡改者']],
+            'threads' => [['key' => 'A', 'name' => '追查旧航线', 'type' => 'main', 'owner' => '林澈', 'goal' => '找到师父']], 'foreshadows' => [],
+            'volumes' => $volumes];
     }
 
     /** 按 SDK 真实 HTTP 协议返回批次，回调可检查请求前已提交的意图。 */
@@ -638,6 +659,79 @@ class B03OutlineTest extends TestCase
         $this->assertArrayHasKey('threads', $stages[1]->input['previous_chapters'][0]);
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['roadmap']['properties']['threads']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '多线编排'));
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('多线提醒')->assertSee('篡改者的布局')->assertSee('B + A · 工头')->assertSee('短切：B 工头连夜改了出港记录');
+    }
+
+    /** 新书先生成全书大纲：总纲与分卷单独一次请求，分卷存为冻结卷弧；手动模式审阅后继续，章节大纲按卷滚动到第二卷末，
+     * 计划停在“已生成到下一卷”可写正文；写到最后一卷时生成下一卷，最后全部完成。 */
+    public function test_master_outline_and_rolling_volumes(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 70, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config, 'master_outline' => MasterOutline::VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $this->assertTrue(MasterOutline::frozen($plan->config));
+        $this->assertTrue($plan->config['pause_after_master']);
+        $this->assertSame(180, $plan->config['timeout_seconds']);
+        Queue::assertPushed(RunOutlineBatchJob::class, fn (RunOutlineBatchJob $job): bool => $job->connection === 'redis_content_acceptance');
+        $arc = fn (string $title, int $start, int $end): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'turning_point' => $title.'转折', 'climax' => $title.'高潮', 'ending_state' => $title.'结束'];
+        $volume = fn (string $title, int $start, int $end, array $arcs): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'opponent' => '篡改者', 'climax' => $title.'高潮', 'ending_state' => $title.'卷末', 'threads_in_play' => ['A'], 'arcs' => $arcs];
+        $master = ['whole_story_summary' => '林澈沿证据链找师父。', 'ending_direction' => '师徒重逢。', 'protagonist_arc' => '从怕事到担当。',
+            'major_turning_points' => [['chapter_number' => 20, 'change' => '找到原档'], ['chapter_number' => 45, 'change' => '揭穿工头'], ['chapter_number' => 70, 'change' => '重逢']],
+            'threads' => [['key' => 'A', 'name' => '追查', 'type' => 'main', 'owner' => '林澈', 'goal' => '找到师父']],
+            'foreshadows' => [['title' => '褪色签名', 'surface_clue' => '签名褪色', 'hidden_meaning' => '师父的暗号', 'payoff_effect' => '改道', 'plant_chapter' => 2, 'payoff_from' => 30, 'payoff_to' => 40]],
+            // 第二卷写成从第22章开始、末卷没到最后一章：按顺序衔接，末卷补到第70章。
+            'volumes' => [$volume('灯塔卷', 1, 20, [$arc('来信', 1, 10), $arc('原档', 11, 20)]), $volume('港口卷', 22, 45, [$arc('工头', 22, 45)]), $volume('重逢卷', 46, 60, [])]];
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 70);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode($master)))
+            ->push(B02SettingTest::response($batch(1, 10)))->push(B02SettingTest::response($batch(11, 20)))->push(B02SettingTest::response($batch(21, 30)))
+            ->push(B02SettingTest::response($batch(31, 40)))->push(B02SettingTest::response($batch(41, 45)))
+            ->push(B02SettingTest::response($batch(46, 55)))->push(B02SettingTest::response($batch(56, 65)))->push(B02SettingTest::response($batch(66, 70)));
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['paused', 'master_ready'], [$plan->status, $plan->stop_reason]);
+        $this->assertSame('从怕事到担当。', $plan->roadmap['protagonist_arc']);
+        $this->assertSame(45, $plan->outline_through);
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->sole();
+        $this->assertSame('frozen', $structure->status);
+        $this->assertSame([[1, 20], [21, 45], [46, 70]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure->structure));
+        $this->assertSame('主要对手与矛盾：篡改者', $structure->structure[0]['turning_point']);
+        $this->assertSame([[46, 70]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure->structure[2]['arcs']));
+        $this->assertSame(1, Foreshadow::where('novel_id', $novel->id)->count());
+        Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['volumes']));
+
+        // 作者审阅后继续：按卷生成到第二卷末（第45章），批次不跨卷。
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['volume_ready', 'awaiting_next_volume'], [$plan->status, $plan->stop_reason]);
+        $this->assertSame(46, $plan->next_chapter);
+        $ranges = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->orderBy('id')->get()->map(fn ($stage): array => [$stage->input['range']['start'], $stage->input['range']['end']])->all();
+        $this->assertSame([[0, 0], [1, 10], [11, 20], [21, 30], [31, 40], [41, 45]], $ranges);
+        $batch21 = $novel->stages()->where('stage', 'outline')->where('input->range->start', 21)->sole();
+        $this->assertSame('港口卷', $batch21->input['volume_plan']['current_volume']['title']);
+        $this->assertSame('重逢卷', $batch21->input['volume_plan']['next_volume']['title']);
+        Http::assertSent(fn (Request $request): bool => ($request['text']['format']['schema']['properties']['chapters']['items']['properties']['chapter_number']['minimum'] ?? null) === 1
+            && ! isset($request['text']['format']['schema']['properties']['roadmap']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '分卷要求'));
+        $this->assertSame(Stage::Content->value, $novel->fresh()->current_stage->value === Stage::FineOutline->value ? Stage::Content->value : $novel->fresh()->current_stage->value);
+        $this->assertSame([$plan->id], $novel->outlinePlans()->usable()->pluck('id')->all());
+        $service = app(OutlineGenerationService::class);
+        $this->assertFalse($service->needsNextVolume($plan, 20));
+        $this->assertTrue($service->needsNextVolume($plan, 21));
+
+        // 写到第二卷时生成第三卷，生成完即全部完成。
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionVisible('extendVolume')->callAction('extendVolume')->assertNotified('已开始生成下一卷章节大纲');
+        $this->assertSame(70, $plan->refresh()->outline_through);
+        $this->drain();
+        $this->assertSame('completed', $plan->refresh()->status);
+        $this->assertSame(70, $plan->chapters()->count());
+        Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('港口卷（第21–45章）');
+        $this->expectException(ValidationException::class);
+        $service->extendVolume($plan->id);
     }
 
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */

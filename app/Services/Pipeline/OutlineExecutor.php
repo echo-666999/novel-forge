@@ -33,6 +33,12 @@ final class OutlineExecutor implements StageExecutorInterface
             }
             $config = $stage->input['generation_config'];
             $range = $stage->input['range'];
+            // 全书大纲：总纲与分卷单独一次请求。
+            if (($stage->input['mode'] ?? null) === 'master') {
+                return $this->master($novel, $stage, $config, $range['total']);
+            }
+            // 有全书大纲的计划，章节批次不再输出全书走向。
+            $withRoadmap = $range['start'] === 1 && ! MasterOutline::frozen($config);
             $options = TextRequestOptions::outline($config['temperature'], $range['start'], $range['end'], $range['total'], $config['timeout_seconds'] ?? 60);
             if (($config['max_output_tokens'] ?? null) !== $options->maxOutputTokens || ($config['timeout_seconds'] ?? null) !== $options->timeoutSeconds || ($config['schema_version'] ?? null) !== OutlineSchema::VERSION || ($config['prompt_version'] ?? null) !== 'b03-outline-prompt-v1') {
                 throw new InvalidArgumentException('冻结的请求配置与当前大纲版本不一致');
@@ -43,21 +49,21 @@ final class OutlineExecutor implements StageExecutorInterface
             // 设定带故事根基时：每批按主线目标阶梯安排，本批包含前三章时另按开篇交代清单安排前三章。
             $options = $options->withStoryFoundation(isset($stage->input['confirmed_setting']['opening_brief']));
             // 冻结了自动登记伏笔的计划：首批另列长程伏笔。
-            $foreshadows = OutlineForeshadows::frozen($config) && $range['start'] === 1;
+            $foreshadows = OutlineForeshadows::frozen($config) && $withRoadmap;
             $options = $options->withOutlineForeshadows($foreshadows);
             // 冻结了多线编排的计划：首批定义线索，后续批次沿用首批线索。
-            $threads = OutlineThreads::frozen($config) ? ['threads' => $range['start'] === 1 ? null : ($stage->input['roadmap']['threads'] ?? null), 'protagonist' => OutlineThreads::protagonist($stage->input['confirmed_setting'] ?? [])] : null;
+            $threads = OutlineThreads::frozen($config) ? ['threads' => $withRoadmap ? null : ($stage->input['roadmap']['threads'] ?? null), 'protagonist' => OutlineThreads::protagonist($stage->input['confirmed_setting'] ?? [])] : null;
             $options = $options->withOutlineThreads($threads !== null);
             // 冻结了推进点口径第二版的计划：变化类型多两种，核对方式按读者感受写。
             $readerPoints = ($config['reader_points'] ?? null) === OutlineSchema::READER_POINTS;
-            $options = $options->withReaderPoints($readerPoints);
-            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs'])->all());
+            $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap);
+            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
-            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints);
+            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints, $withRoadmap);
             // 节奏只记录提醒，不让本批失败。
             $issues = $rhythm === null ? [] : ['rhythm_issues' => OutlineRhythm::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $range['start'])];
             // 首批另查全书走向的转折间隔，同样只记提醒。
-            if ($rhythm !== null && $range['start'] === 1 && isset($batch['roadmap'])) {
+            if ($rhythm !== null && $withRoadmap && isset($batch['roadmap'])) {
                 $issues['rhythm_issues'] = [...OutlineRhythm::turningPointIssues($batch['roadmap'], $range['total']), ...$issues['rhythm_issues']];
             }
             // 多线编排同样只记提醒。
@@ -87,6 +93,22 @@ final class OutlineExecutor implements StageExecutorInterface
                 'outcome' => $schemaFailure ? 'failed' : 'unknown',
             ], self::cost($log));
         }
+    }
+
+    /** 全书大纲：一次请求得到总纲与分卷；分卷整理后交给结算存为卷弧规划，转折间隔照常记提醒。
+     * @param  array<string, mixed>  $config
+     */
+    private function master(Novel $novel, NovelStage $stage, array $config, int $total): StageResult
+    {
+        $threads = OutlineThreads::frozen($config);
+        $foreshadows = OutlineForeshadows::frozen($config);
+        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows);
+        $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
+        $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
+        $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows);
+
+        return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,
+            ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]), 'cost_log_id' => $log->id], self::cost($log));
     }
 
     /** 将持久化计费可信度带回阶段，不把真实未知金额改为模拟零费用。

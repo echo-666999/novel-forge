@@ -7,7 +7,9 @@ use App\Models\CostLog;
 use App\Models\NovelOutlineChapter;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
+use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\FieldDiff;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineThreads;
@@ -89,16 +91,22 @@ class ViewOutlinePlan extends Page implements HasTable
                     TextEntry::make('completed')->hiddenLabel()->badge()->grow(false)->color('primary')
                         ->state(fn (): string => '已接纳 '.($this->plan() === null ? 0 : $this->plan()->next_chapter - 1).' / '.($this->plan()?->target_chapters ?? $this->getRecord()->target_chapters).' 章'),
                     TextEntry::make('next_chapter')->hiddenLabel()->badge()->grow(false)->color('gray')
-                        ->state(fn (): string => $this->plan()?->status === 'completed' ? '全部完成' : ($this->plan()?->next_chapter === null ? '尚未开始' : '下批从第'.$this->plan()->next_chapter.'章起')),
+                        ->state(fn (): string => $this->plan()?->status === 'completed' ? '全部完成' : ($this->plan()?->status === 'volume_ready' ? '已生成到第'.($this->plan()->next_chapter - 1).'章（按卷滚动）' : ($this->plan()?->next_chapter === null ? '尚未开始' : '下批从第'.$this->plan()->next_chapter.'章起'))),
                 ])->extraAttributes(['style' => 'flex-wrap: wrap']),
                 TextEntry::make('stop_reason')->hiddenLabel()->weight('medium')->color('warning')
                     // 大纲已完成时停止码只是流程交接标记，状态标签已说明“全部完成”，不再作为停止原因提示。
                     ->visible(fn (): bool => filled($this->plan()?->stop_reason) && $this->plan()?->status !== 'completed')
                     ->state(fn (): string => '停止原因：'.match ($this->plan()?->stop_reason) {
-                        'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', default => (string) $this->plan()?->stop_reason
+                        'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到卷弧规划页审阅或修改分卷，然后点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '已生成到下一卷，先写正文；写到最后一卷时在小说页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
                     }),
                 TextEntry::make('roadmap')->label('全书走向候选')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'whole_story_summary'))->extraAttributes(['style' => 'line-height: 1.8']),
                 TextEntry::make('ending')->label('终局方向候选')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'ending_direction'))->extraAttributes(['style' => 'line-height: 1.8']),
+                // 全书大纲（新书）：主角成长线与分卷，分卷可在卷弧规划页修改。
+                TextEntry::make('protagonist_arc')->label('主角成长线')->state(fn (): ?string => data_get($this->plan()?->roadmap, 'protagonist_arc'))->visible(fn (): bool => filled(data_get($this->plan()?->roadmap, 'protagonist_arc'))),
+                TextEntry::make('volumes')->label('分卷（可在“卷弧规划”页修改）')->listWithLineBreaks()->bulleted()
+                    ->state(fn (): array => array_map(fn (array $volume): string => $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）：'.$volume['goal'].'；高潮：'.$volume['climax'].'；卷末：'.$volume['ending_state'],
+                        StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? []))
+                    ->visible(fn (): bool => MasterOutline::frozen($this->plan()?->config) && StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->exists()),
                 // 节奏提醒只供参考，不阻断大纲；后一批已收到同样的提醒。
                 TextEntry::make('rhythm_issues')->label('节奏提醒')->listWithLineBreaks()->bulleted()->color('warning')
                     ->state(fn (): array => $this->rhythmIssues())->visible(fn (): bool => $this->rhythmIssues() !== []),

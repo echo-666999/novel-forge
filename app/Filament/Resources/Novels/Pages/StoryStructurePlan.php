@@ -91,7 +91,7 @@ class StoryStructurePlan extends Page implements HasTable
         })->schema([
             Hidden::make('expected_id'),
             Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->schema([
-                ...$this->editFields(),
+                ...$this->editFields(), $this->threadsField(),
                 Repeater::make('arcs')->label('故事弧')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
             ])->columns(2),
             Textarea::make('reason')->label('修订原因')->required()->maxLength(2000),

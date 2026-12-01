@@ -23,6 +23,7 @@ use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\ProductionRunService;
+use App\Services\Pipeline\StoryStructure;
 use App\Settings\GeneralSettings;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -73,7 +74,7 @@ class ViewNovel extends ViewRecord
 
     private function contentRequestCap(): int
     {
-        $plan = $this->getRecord()->outlinePlans()->where('status', 'completed')->latest('id')->first();
+        $plan = $this->getRecord()->outlinePlans()->usable()->latest('id')->first();
 
         return (data_get($plan?->config, 'enable_fine_outline', true) ? 3 : 2) + (app(GeneralSettings::class)->auto_revise_on_check_failure ? 2 : 0);
     }
@@ -108,7 +109,7 @@ class ViewNovel extends ViewRecord
             Action::make('viewRun')->label('查看运行进度')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()]))
                 ->visible(fn (): bool => ProductionRun::activeFor($this->getRecord()->id) !== null),
             Action::make('generateFirstChapter')->label('生成第1章')->modalHeading('生成首章候选并独立检查推进')
-                ->visible(fn (): bool => $this->getRecord()->outlinePlans()->where('status', 'completed')->exists() && ! $this->getRecord()->chapters()->exists())
+                ->visible(fn (): bool => $this->getRecord()->outlinePlans()->usable()->exists() && ! $this->getRecord()->chapters()->exists())
                 ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。模型'.app(GeneralSettings::class)->default_model.'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token、正文默认8192。请求总上限以下方数值为准，默认开启细纲最多5次、关闭最多4次，最多修订一次；全局设置为0时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
                     TextInput::make('tokens')->label('本次正文输出Token上限')->integer()->minValue(1)->maxValue(8192)->default(fn (): int => min(8192, app(GeneralSettings::class)->max_tokens_per_chapter))->required(),
@@ -248,6 +249,27 @@ class ViewNovel extends ViewRecord
                     Notification::make()->title('计划状态：'.$plan->statusLabel())->body('每批最多10章；投递未确认时请检查状态，不要重复创建。')->send();
                     $this->redirect(NovelResource::getUrl('outline', ['record' => $this->getRecord()]));
                 }),
+            // 按卷滚动：当前卷和下一卷的章节大纲已生成，写到最后一卷时再生成后面一卷。
+            Action::make('extendVolume')->label('生成下一卷章节大纲')->modalHeading('生成下一卷的章节大纲')
+                ->visible(fn (): bool => $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->exists())
+                ->modalDescription(function (): string {
+                    $plan = $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->first();
+                    $volume = $plan === null ? null : app(StoryStructure::class)->volumeAt($this->getRecord(), $plan->next_chapter);
+
+                    return '章节大纲已生成到第'.(($plan?->next_chapter ?? 1) - 1).'章。将生成'.($volume === null ? '后面' : '「'.$volume['title'].'」第'.$volume['start'].'至'.$volume['end'].'章').'的章节大纲，约每10章一次请求；按卷弧规划页当前冻结的分卷安排。';
+                })
+                ->action(function (): void {
+                    $plan = $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->firstOrFail();
+                    try {
+                        app(OutlineGenerationService::class)->extendVolume($plan->id, Filament::auth()->id());
+                    } catch (ValidationException $exception) {
+                        Notification::make()->danger()->title(collect($exception->errors())->flatten()->first() ?? '不能生成')->send();
+
+                        return;
+                    }
+                    Notification::make()->success()->title('已开始生成下一卷章节大纲')->send();
+                    $this->getRecord()->refresh();
+                }),
             Action::make('continueOutline')->label('继续大纲')->modalHeading('显式继续现有大纲')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->whereIn('status', ['paused', 'error'])->exists())
                 ->modalDescription('已成功章节不会重跑。未知结果须先核查费用；提高上限仅作用于本小说并记录原因。')
@@ -304,7 +326,7 @@ class ViewNovel extends ViewRecord
     /** 单章正文最少请求数：细纲（如启用）、正文、推进检查。 */
     private function chapterRequestFloor(): int
     {
-        $plan = $this->getRecord()->outlinePlans()->where('status', 'completed')->latest('id')->first();
+        $plan = $this->getRecord()->outlinePlans()->usable()->latest('id')->first();
 
         return data_get($plan?->config, 'enable_fine_outline', true) ? 3 : 2;
     }
@@ -331,7 +353,7 @@ class ViewNovel extends ViewRecord
         return $novel->generation_mode === GenerationMode::SettingReal && $novel->archived_at === null && $novel->status === NovelStatus::Paused
             && $novel->chapters_done >= 1 && $novel->chapters_done < $novel->target_chapters && app(CanonicalBaselines::class)->writable($novel, $novel->chapters_done + 1)
             && ! $novel->chapters()->where('number', '>', $novel->chapters_done)->exists()
-            && $novel->outlinePlans()->where('status', 'completed')->exists() && ProductionRun::activeFor($novel->id) === null;
+            && $novel->outlinePlans()->usable()->exists() && ProductionRun::activeFor($novel->id) === null;
     }
 
     /** 续写授权章数上限：单次上限与剩余目标章数取小。 */

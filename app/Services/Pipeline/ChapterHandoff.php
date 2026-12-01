@@ -26,6 +26,9 @@ final class ChapterHandoff
 
     public const GESTURE_WINDOW = 3;
 
+    /** 下一章最多列出的小动作条数。 */
+    public const GESTURE_LIMIT = 10;
+
     /** 每章最多记录的约定数。 */
     public const MAX_PROMISES = 5;
 
@@ -107,7 +110,11 @@ final class ChapterHandoff
             }
         }
 
-        return array_values($merged);
+        // 只列最常重复的若干条：先按出现章数多少，再按最近出现；列表太长会冲淡提醒。
+        $rows = array_values($merged);
+        usort($rows, fn (array $a, array $b): int => [count($b['chapters']), max($b['chapters'])] <=> [count($a['chapters']), max($a['chapters'])]);
+
+        return array_slice($rows, 0, self::GESTURE_LIMIT);
     }
 
     /** 细纲与首稿：近几章用过的小动作和口头禅，本章换别的。
