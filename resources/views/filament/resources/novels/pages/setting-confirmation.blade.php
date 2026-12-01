@@ -1,4 +1,4 @@
-{{-- “查看完整设定”弹窗：重点（核心矛盾、待决定问题、作者决定）在前，人物、世界、基调、保留细节分区展示。后台未编译自定义主题，使用本组件局部样式。 --}}
+{{-- 完整设定（设定版本页顶部与“查看完整设定”弹窗共用）：重点（核心矛盾、待决定问题、作者决定）在前，主角处境与目标阶梯、开篇交代、人物、世界、基调、保留细节分区展示。后台未编译自定义主题，使用本组件局部样式。 --}}
 <div class="nf-setting">
     <style>
         .nf-setting { display: grid; gap: 1.5rem; font-size: .875rem; line-height: 1.7; color: var(--gray-700); }
@@ -93,6 +93,47 @@
             </ol>
         @endif
     </section>
+
+    @if (($setting['situation'] ?? null) !== null || ($setting['ladder'] ?? []) !== [])
+        <section aria-label="主角处境与主线目标">
+            <h3>主角处境与主线目标</h3>
+            @if ($setting['situation'] !== null)
+                <p style="margin: 0 0 .75rem">{{ $setting['situation'] }}</p>
+            @endif
+            @if ($setting['ladder'] !== [])
+                <ol class="nf-setting-decisions">
+                    @foreach ($setting['ladder'] as $step)
+                        <li class="nf-setting-decision">
+                            <div class="nf-setting-answer" style="margin-top: 0">{{ $step['goal'] }}</div>
+                            @if ($step['done_when'])<div class="nf-setting-impact">做成的标志：{{ $step['done_when'] }}</div>@endif
+                            @if ($step['tradeoff'])<div class="nf-setting-impact">代价：{{ $step['tradeoff'] }}</div>@endif
+                        </li>
+                    @endforeach
+                </ol>
+            @endif
+        </section>
+    @endif
+
+    @if (($setting['premise_hook'] ?? null) !== null || ($setting['opening'] ?? []) !== [])
+        <section aria-label="开篇交代">
+            <h3>开篇交代（前三章）</h3>
+            @if ($setting['premise_hook'] !== null)
+                <p style="margin: 0 0 .75rem">本书立足的设定：{{ $setting['premise_hook'] }}</p>
+            @endif
+            <div class="nf-setting-grid">
+                @foreach ($setting['opening'] as $item)
+                    <div class="nf-setting-card">
+                        <div class="nf-setting-card-title">
+                            <strong>{{ $item['topic'] }}</strong>
+                            @if ($item['chapter'])<span>第{{ $item['chapter'] }}章</span>@endif
+                        </div>
+                        @if ($item['content'])<div>{{ $item['content'] }}</div>@endif
+                        @if ($item['technique'])<div class="nf-setting-impact">写法：{{ $item['technique'] }}</div>@endif
+                    </div>
+                @endforeach
+            </div>
+        </section>
+    @endif
 
     @if ($setting['characters'] !== [])
         <section aria-label="人物">

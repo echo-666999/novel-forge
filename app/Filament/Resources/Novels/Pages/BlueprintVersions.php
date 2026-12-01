@@ -29,7 +29,7 @@ use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Locked;
 use UnitEnum;
 
-/** 已确认蓝图的来源、完整内容与版本对照，所有批准沿用既有确认契约。 */
+/** 设定版本：顶部展示最新确认版本的完整设定，底部是默认收起的历史版本列表（可查看、对照），所有批准沿用既有确认契约。 */
 class BlueprintVersions extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -65,8 +65,16 @@ class BlueprintVersions extends Page implements HasTable
     public function content(Schema $schema): Schema
     {
         return $schema->components([
-            Section::make('确认版本')->compact()->description('每次确认设定另存一版；大纲用生成时选定的版本。')->headerActions([HelpHint::action('确认设定是候选规划来源，不是正式剧情。新增确认版本不会替换既有大纲及章节冻结来源；原始生成结果始终保留。')])->schema([]),
-            EmbeddedTable::make(),
+            // 顶部直接展示最新确认版本的完整设定；历史版本列表收进底部默认收起的区块。
+            Section::make('当前设定')->compact()
+                ->description(fn (): string => ($latest = $this->latest()) === null ? '尚无确认版本。' : '确认版本 #'.$latest->id.' · '.$latest->confirmed_at?->format('Y-m-d H:i').' · '.(User::find($latest->confirmed_by)?->name ?? '账号 #'.$latest->confirmed_by))
+                ->headerActions([HelpHint::action('确认设定是规划来源，不是正式剧情。每次确认另存一版，大纲用生成时选定的版本；新增确认版本不会替换既有大纲及章节冻结来源，原始生成结果始终保留。')])
+                ->schema([
+                    ViewComponent::make('filament.resources.novels.pages.setting-confirmation')->visible(fn (): bool => $this->latest() !== null)
+                        ->viewData(fn (): array => $this->confirmationViewData($this->latest())),
+                    TextEntry::make('no_setting')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->latest() === null)
+                        ->state('先在概览页生成设定候选，审阅修订后点“确认设定”。'),
+                ]),
             Section::make(fn (): string => count($this->comparison) === 2 ? '版本对照：确认记录 #'.$this->comparison[0].' → #'.$this->comparison[1] : '版本对照')
                 ->description('按字段对照两个确认版本。')->headerActions([HelpHint::action('人物按姓名、作者决定按问题匹配，规则与保留细节按条目比较。', 'compareHelp')])
                 ->visible(fn (): bool => count($this->comparison) === 2)
@@ -80,7 +88,28 @@ class BlueprintVersions extends Page implements HasTable
                             'sameMessage' => '两个版本的设定与作者决定完全相同，没有需要关注的变化。'];
                     }),
                 ]),
+            Section::make('历史版本')->compact()->collapsible()->collapsed()
+                ->description(fn (): string => '共 '.$this->getRecord()->settingConfirmations()->count().' 个确认版本；可查看任一版本的完整设定，或两版对照。')
+                ->schema([EmbeddedTable::make()]),
         ]);
+    }
+
+    /** 最新的确认版本。 */
+    private function latest(): ?NovelSettingConfirmation
+    {
+        return $this->getRecord()->settingConfirmations()->latest('id')->first();
+    }
+
+    /** 完整设定视图数据，页面与“查看完整设定”弹窗共用。
+     * @return array<string, mixed>
+     */
+    private function confirmationViewData(NovelSettingConfirmation $record): array
+    {
+        return [
+            'setting' => self::presentation($record),
+            'confirmation' => $record,
+            'plans' => $this->getRecord()->outlinePlans()->where('setting_confirmation_id', $record->id)->orderByDesc('id')->pluck('id')->all(),
+        ];
     }
 
     /** 版本列表展示摘要检查，来源损坏不会被显示为有效批准。 */
@@ -95,11 +124,7 @@ class BlueprintVersions extends Page implements HasTable
         ])->recordActions([
             Action::make('inspect')->label('查看完整设定')->modalHeading(fn (NovelSettingConfirmation $record): string => '完整设定 · 确认记录 #'.$record->id)
                 ->modalWidth('5xl')->modalAutofocus(false)->modalSubmitAction(false)->modalCancelActionLabel('关闭')
-                ->modalContent(fn (NovelSettingConfirmation $record): View => view('filament.resources.novels.pages.setting-confirmation', [
-                    'setting' => self::presentation($record),
-                    'confirmation' => $record,
-                    'plans' => $this->getRecord()->outlinePlans()->where('setting_confirmation_id', $record->id)->orderByDesc('id')->pluck('id')->all(),
-                ])),
+                ->modalContent(fn (NovelSettingConfirmation $record): View => view('filament.resources.novels.pages.setting-confirmation', $this->confirmationViewData($record))),
             Action::make('compare')->label('与另一版本对照')->modalHeading('选择要对照的版本')
                 ->visible(fn (): bool => $this->getRecord()->settingConfirmations()->count() > 1)
                 ->schema(fn (NovelSettingConfirmation $record): array => [Select::make('other')->label('对照版本')->helperText('编号较小的一方作为旧版显示在左侧。')->options($this->getRecord()->settingConfirmations()->whereKeyNot($record->id)->orderByDesc('id')->get()
@@ -135,12 +160,11 @@ class BlueprintVersions extends Page implements HasTable
                 }),
             // 覆盖待办只服务于确认版本；大纲建立后确认入口已禁用，矩阵改从左侧导航“原始要求与覆盖”进入。
             Action::make('requirements')->label('覆盖矩阵')->visible(fn (): bool => ! $this->getRecord()->outlinePlans()->exists())->url(fn (): string => NovelResource::getUrl('requirements', ['record' => $this->getRecord()])),
-            Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()])),
         ];
     }
 
     /** “查看完整设定”的分区数据：重点内容单独列出，未识别的字段归入“其他”，不丢失任何内容。
-     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, other: list<string>}
+     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, other: list<string>}
      */
     private static function presentation(NovelSettingConfirmation $version): array
     {
@@ -171,7 +195,13 @@ class BlueprintVersions extends Page implements HasTable
                 $tone[] = ['label' => SettingVersionDiff::LABELS[$key], 'value' => $value];
             }
         }
-        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details'];
+        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details', 'protagonist_situation', 'goal_ladder', 'opening_brief'];
+        // 故事根基（新书才有）：主角处境、主线目标阶梯、开篇交代；结构不完整的条目丢掉，不影响其他分区。
+        $ladder = array_values(array_filter(array_map(fn (mixed $step): ?array => is_array($step) && $text($step['goal'] ?? null) !== null
+            ? ['goal' => $text($step['goal']), 'done_when' => $text($step['done_when'] ?? null), 'tradeoff' => $text($step['tradeoff'] ?? null)] : null, is_array($setting['goal_ladder'] ?? null) ? $setting['goal_ladder'] : [])));
+        $opening = array_values(array_filter(array_map(fn (mixed $item): ?array => is_array($item) && $text($item['topic'] ?? null) !== null
+            ? ['topic' => $text($item['topic']), 'chapter' => is_numeric($item['chapter'] ?? null) ? (int) $item['chapter'] : null, 'content' => $text($item['content'] ?? null), 'technique' => $text($item['technique'] ?? null)] : null,
+            is_array($setting['opening_brief']['items'] ?? null) ? $setting['opening_brief']['items'] : [])));
         $other = SettingVersionDiff::lines(array_diff_key($setting, array_flip($known)));
         $other = [...$other, ...SettingVersionDiff::lines(array_diff_key($world, array_flip(['era', 'background', 'rules'])), '世界 / '),
             ...SettingVersionDiff::lines(array_diff_key((array) ($setting['tone'] ?? []), array_flip(['pov', 'pacing', 'narrative_style'])), '基调 / ')];
@@ -184,6 +214,10 @@ class BlueprintVersions extends Page implements HasTable
             'world' => ['era' => $text($world['era'] ?? null), 'background' => $text($world['background'] ?? null), 'rules' => $list($world['rules'] ?? null)],
             'tone' => $tone,
             'preserved' => $list($setting['preserved_details'] ?? null),
+            'situation' => $text($setting['protagonist_situation'] ?? null),
+            'ladder' => $ladder,
+            'premise_hook' => $text($setting['opening_brief']['premise_hook'] ?? null),
+            'opening' => $opening,
             'other' => $other,
         ];
     }
