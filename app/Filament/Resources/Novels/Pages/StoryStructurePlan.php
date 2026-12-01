@@ -21,6 +21,7 @@ use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\View as ViewComponent;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
@@ -57,36 +58,30 @@ class StoryStructurePlan extends Page implements HasTable
         abort_unless(NovelResource::canView($this->getRecord()), 403);
     }
 
-    /** 顶部直接列出当前生效的分卷与故事弧，下方是历史版本。 */
+    /** 顶部按卷分卡片展示当前生效的分卷（正在写的卷默认展开），历史版本收进默认收起的区块。 */
     public function content(Schema $schema): Schema
     {
         return $schema->components([
             Section::make('当前分卷')->compact()
-                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。')
+                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。点卷名展开目标、高潮和卷内的弧。')
                 ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，弧的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
-                ->schema([
-                    TextEntry::make('current_volumes')->hiddenLabel()->listWithLineBreaks()->bulleted()->placeholder('尚无冻结的分卷；旧书可点“编辑并保存新版本”手动建立。')
-                        ->state(fn (): array => $this->currentLines()),
-                ]),
-            EmbeddedTable::make(),
+                ->schema([ViewComponent::make('filament.resources.novels.partials.volume-plan')->viewData(fn (): array => $this->volumeViewData())]),
+            Section::make('版本记录')->compact()->collapsible()->collapsed()
+                ->description(fn (): string => '共 '.StoryStructureVersion::where('novel_id', $this->getRecord()->id)->count().' 个版本，含草稿和已冻结版本。')
+                ->schema([EmbeddedTable::make()]),
         ]);
     }
 
-    /** 当前冻结版本：每卷一行，弧缩进在卷后。
-     * @return list<string>
+    /** 分卷卡片数据：当前冻结结构、下一章所在卷的序号与线索名称。
+     * @return array{volumes: list<array<string, mixed>>, current: int|null, threads: array<string, string>}
      */
-    private function currentLines(): array
+    private function volumeViewData(): array
     {
-        $structure = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
-        $lines = [];
-        foreach ($structure as $volume) {
-            $lines[] = $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）：'.$volume['goal'].'；高潮：'.$volume['climax'].'；卷末：'.$volume['ending_state'];
-            foreach ($volume['arcs'] ?? [] as $arc) {
-                $lines[] = '　└ '.$arc['title'].'（第'.$arc['start'].'–'.$arc['end'].'章）：'.$arc['goal'];
-            }
-        }
+        $volumes = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        $next = $this->getRecord()->chapters_done + 1;
+        $current = collect($volumes)->search(fn (array $volume): bool => $next >= $volume['start'] && $next <= $volume['end']);
 
-        return $lines;
+        return ['volumes' => array_values($volumes), 'current' => $current === false ? null : $current, 'threads' => $this->threadOptions()];
     }
 
     /** 版本和层级可展开核对，历史记录没有原地编辑或删除按钮。 */
@@ -104,7 +99,7 @@ class StoryStructurePlan extends Page implements HasTable
                         ->formatStateUsing(fn (string $state): string => ($this->threadOptions()[$state] ?? $state))->badge()])->columnSpanFull(),
                 ]),
             ]),
-        ])->heading('版本记录')->emptyStateHeading('尚无分卷版本')->emptyStateDescription('草稿只保存不生效；勾选冻结且通过范围校验的版本才用于之后的生成。');
+        ])->emptyStateHeading('尚无分卷版本')->emptyStateDescription('草稿只保存不生效；勾选冻结且通过范围校验的版本才用于之后的生成。');
     }
 
     /** 表单支持增加、细化、拖动顺序；服务端最终校验章范围和并发版本。 */
