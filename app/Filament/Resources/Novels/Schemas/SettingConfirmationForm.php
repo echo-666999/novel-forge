@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Novels\Schemas;
 
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\SettingSchema;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Hidden;
@@ -69,6 +70,24 @@ final class SettingConfirmationForm
                         Textarea::make('content')->label('具体内容')->required()->rows(3)->columnSpanFull(),
                         Textarea::make('technique')->label('建议写法')->required()->rows(2)->columnSpanFull(),
                     ])->columns(2)->minItems(OpeningBrief::MIN_ITEMS)->maxItems(OpeningBrief::MAX_ITEMS),
+                ]),
+            // 冻结了社会秩序的书才有这一节；旧设定没有这个字段，不显示也不保存。
+            Section::make('社会秩序（时代常理与职权）')->description('故事所在年代和地方的常理、各机构和身份管得了什么管不了什么，以及当时的口语称谓。大纲和正文按它安排人物能做什么、怎么说话；检查发现越权或违背常理而正文没交代原因的，会送修订。')
+                ->visible(fn (Get $get): bool => filled($get('setting.social_order.era_norms')))->schema([
+                    Repeater::make('setting.social_order.era_norms')->label('时代常理（'.SocialOrder::MIN_NORMS.'–'.SocialOrder::MAX_NORMS.'条）')->simple(Textarea::make('norm')->label('常理')->required()->rows(2))
+                        ->minItems(SocialOrder::MIN_NORMS)->maxItems(SocialOrder::MAX_NORMS),
+                    Repeater::make('setting.social_order.institutions')->label('机构与身份的职权（'.SocialOrder::MIN_INSTITUTIONS.'–'.SocialOrder::MAX_INSTITUTIONS.'个）')->schema([
+                        TextInput::make('who')->label('机构或身份')->required()->maxLength(255),
+                        Textarea::make('can')->label('管得了什么')->required()->rows(2),
+                        Textarea::make('cannot')->label('管不了什么')->required()->rows(2),
+                        Textarea::make('channel')->label('想对主角施压只能走的渠道')->required()->rows(2),
+                    ])->columns(2)->minItems(SocialOrder::MIN_INSTITUTIONS)->maxItems(SocialOrder::MAX_INSTITUTIONS),
+                    Repeater::make('setting.social_order.language.address')->label('口语称谓')->schema([
+                        TextInput::make('say')->label('口语里怎么叫')->required()->maxLength(255),
+                        TextInput::make('avoid')->label('不要用的叫法')->required()->maxLength(255),
+                    ])->columns(2)->defaultItems(0),
+                    Repeater::make('setting.social_order.language.avoid_words')->label('不用的词')->simple(TextInput::make('word')->label('词')->required()->maxLength(255))->defaultItems(0),
+                    TextInput::make('setting.social_order.language.money_measure')->label('钱和度量的说法')->maxLength(500),
                 ]),
             Repeater::make('answers')->label('来源待确认问题')->addable(false)->deletable(false)->reorderable(false)->schema([
                 Textarea::make('question')->label('问题')->disabled()->dehydrated(false)->rows(2),

@@ -208,7 +208,8 @@ final class ProductionRunService
                             $log = app(AiTextGenerationService::class)->generate(PlanningJson::encode(['idea' => $novel->premise_raw, 'candidate' => $draft['setting'], 'policy' => $run->policy]),
                                 'real', StageModels::model($novel->generation_config, 'setting'), $novel->id, promptVersion: 'b10-setting-decision-v1',
                                 options: TextRequestOptions::decision()->withCharacterCards(($novel->generation_config['character_cards'] ?? null) === SettingSchema::CARD_VERSION)
-                                    ->withStoryFoundation(($novel->generation_config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($novel->story_profile)));
+                                    ->withStoryFoundation(($novel->generation_config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($novel->story_profile))
+                                    ->withSocialOrder(SocialOrder::frozen($novel->generation_config)));
                         } catch (AiGenerationException $exception) {
                             // 明确失败（如响应不是有效JSON）归入可自动恢复一次的决策失败；结果未知时保留原错误，等待人工核对。
                             throw $exception->status === 'failed' ? new InvalidArgumentException('SETTING_DECISION_FAILED') : $exception;

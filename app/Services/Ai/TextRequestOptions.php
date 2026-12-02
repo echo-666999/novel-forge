@@ -22,7 +22,13 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false) {}
+
+    /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
+    public function withSocialOrder(bool $socialOrder): self
+    {
+        return new self(...[...get_object_vars($this), 'socialOrder' => $socialOrder]);
+    }
 
     /** 冻结了扩展人物卡的书：设定与设定决策结构带扩展字段，指令附加字段说明。 */
     public function withCharacterCards(bool $cards): self

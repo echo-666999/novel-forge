@@ -29,7 +29,7 @@ final class SettingSchema
     /** 为 SDK 构造严格字段结构，不把仅能解析 JSON 等同于契约通过。
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, bool $cards = false, bool $storyFoundation = false): array
+    public static function schema(JsonSchema $schema, bool $cards = false, bool $storyFoundation = false, bool $socialOrder = false): array
     {
         $character = self::strings($schema, self::CHARACTER_FIELDS);
         // 冻结了扩展人物卡的书：每张卡另有层级、欲望、恐惧、毛病、秘密、与主角关系、人物弧线、小习惯和代表台词。
@@ -56,6 +56,10 @@ final class SettingSchema
         if ($storyFoundation) {
             $fields += StoryFoundation::schema($schema);
         }
+        // 冻结了社会秩序的书：另有时代常理、职权边界与口语用词。
+        if ($socialOrder) {
+            $fields['social_order'] = SocialOrder::schema($schema);
+        }
 
         return $fields;
     }
@@ -71,7 +75,7 @@ final class SettingSchema
             throw new InvalidArgumentException('设定响应不是完整有效的 JSON');
         }
         // 故事根基字段可选：有哪一项就校验哪一项，旧书没有这些字段。
-        $optional = is_array($data) ? array_values(array_intersect(['opening_brief', 'protagonist_situation', 'goal_ladder'], array_keys($data))) : [];
+        $optional = is_array($data) ? array_values(array_intersect(['opening_brief', 'protagonist_situation', 'goal_ladder', 'social_order'], array_keys($data))) : [];
         self::keys($data, ['world', 'characters', 'tone', 'core_conflict', 'preserved_details', 'open_questions', ...$optional]);
         self::stringObject($data['world'], ['era', 'background'], ['rules']);
         self::stringList($data['world']['rules']);
@@ -117,6 +121,9 @@ final class SettingSchema
         }
         if (in_array('goal_ladder', $optional, true)) {
             $data['goal_ladder'] = StoryFoundation::parseLadder($data['goal_ladder']);
+        }
+        if (in_array('social_order', $optional, true)) {
+            $data['social_order'] = SocialOrder::parse($data['social_order']);
         }
 
         return $data;

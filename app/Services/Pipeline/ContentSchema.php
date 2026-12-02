@@ -284,6 +284,10 @@ final class ContentSchema
             }
             // 冻结场景状态的运行另带结束时在场人物与物件持有。
             $state = is_array($scene) && array_key_exists('present', $scene) ? ['present', 'props'] : [];
+            // 冻结场景承接的运行另带每场的承接说明。
+            if (is_array($scene) && array_key_exists('transition', $scene)) {
+                $fields[] = 'transition';
+            }
             self::keys($scene, [...$fields, ...$state, 'point_ids']);
             foreach ($fields as $key) {
                 self::text($scene[$key]);

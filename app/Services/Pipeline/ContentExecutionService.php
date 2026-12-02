@@ -35,7 +35,7 @@ final class ContentExecutionService
     /** 首稿章名取章纲章名：新运行冻结 config.chapter_title。 */
     public const OUTLINE_TITLE = 'c-outline-title-v1';
 
-    private const LOCAL_FINDING_TYPES = ['plan_copy', 'echoed_dialogue', 'meta_text', 'length', 'readability_dialogue', 'readability_process', 'repeated_text', 'possible_time_order', 'time_opening'];
+    private const LOCAL_FINDING_TYPES = ['plan_copy', 'echoed_dialogue', 'meta_text', 'length', 'readability_dialogue', 'readability_process', 'repeated_text', 'possible_time_order', 'time_opening', 'banned_word'];
 
     /** 每次领用和回写均核对规划、版本、预算、细纲及受检正文。 */
     public function validate(ChapterGenerationRun $run): void
@@ -165,10 +165,27 @@ final class ContentExecutionService
         if (($run->config['version'] ?? null) === ContentExecutionContract::VERSION) {
             $issues = [...$issues, ...ContentQualityContract::planCopies($body, $run->plan_data), ...ContentQualityContract::echoedDialogue($body, ContentQualityContract::characterNames($run->snapshot)),
                 ...ContentReadabilityMetrics::issues(ContentReadabilityMetrics::measure($body)),
-                ...($openingRules && self::styleRules($run) ? ContentStyleRules::openingIssues($body) : [])];
+                ...($openingRules && self::styleRules($run) ? ContentStyleRules::openingIssues($body) : []),
+                // 禁用词与对白称谓同样只在首稿闸口列出：送一次修订，修不掉也不让运行停下。
+                ...($openingRules && ($run->config['word_check'] ?? null) === ContentStyleRules::WORD_CHECK ? self::wordIssues($run, $body) : [])];
         }
 
         return $issues;
+    }
+
+    /** 本书的禁用词：文风禁用词与社会秩序里不用的词全文检查，不合口语的称谓只查对白。
+     * @return list<array<string, mixed>>
+     */
+    private static function wordIssues(ChapterGenerationRun $run, string $body): array
+    {
+        $language = $run->snapshot['confirmed_setting']['social_order']['language'] ?? [];
+        $anywhere = array_values(array_unique([...($run->snapshot['novel']['story_profile']['style']['content']['banned_words'] ?? []), ...($language['avoid_words'] ?? [])]));
+        $dialogue = [];
+        foreach ($language['address'] ?? [] as $address) {
+            $dialogue[$address['avoid']] = $address['say'];
+        }
+
+        return ContentStyleRules::wordIssues($body, $anywhere, $dialogue);
     }
 
     /** 合并当前风险和已保存意见；规则提示不直接裁定语义错误。章首问题只在送修订时列出，检查步骤不据此判定。
@@ -289,13 +306,16 @@ final class ContentExecutionService
         // 冻结了章末交接的运行：细纲与首稿先接住上一章的约定、章末不另起约定；检查记下本章的交接。
         if (ChapterHandoff::frozen($run->config) && in_array($step, ['fine', 'draft'], true)) {
             $context['chapter_handoff'] = $run->snapshot['previous_handoff'] ?? [];
+            if (ChapterHandoff::whereabouts($run->config)) {
+                $context['handoff_whereabouts'] = true;
+            }
             // 第二版另带近几章用过的小动作，本章避开；单场景修复不重复。
             if (($run->snapshot['recent_gestures'] ?? []) !== []) {
                 $context['recent_gestures'] = $run->snapshot['recent_gestures'];
             }
         }
         if (ChapterHandoff::frozen($run->config) && $step === 'check') {
-            $context['handoff_review'] = ChapterHandoff::gestures($run->config) ? 'gestures' : true;
+            $context['handoff_review'] = ChapterHandoff::whereabouts($run->config) ? 'whereabouts' : (ChapterHandoff::gestures($run->config) ? 'gestures' : true);
         }
         // 冻结了提示词重排的运行：首稿写法要求放在系统指令最前面。
         if ($step === 'draft' && ($run->config['prompt_order'] ?? null) === ContentExecutionContract::WRITING_FIRST) {
@@ -304,6 +324,14 @@ final class ContentExecutionService
         // 章纲有兑现或情绪立场类推进点时，检查以人物反应和后果判断是否完成。
         if ($step === 'check' && collect($run->snapshot['source_chapter']['progression_points'] ?? [])->contains(fn (array $point): bool => in_array($point['change_type'] ?? null, ['payoff', 'emotion'], true))) {
             $context['reader_points'] = true;
+        }
+        // 冻结了场景承接的运行：细纲每场写承接，首稿每场开头写出过渡。
+        if (self::sceneTransition($run) && in_array($step, ['fine', 'draft'], true)) {
+            $context['scene_transition'] = true;
+        }
+        // 确认设定里有社会秩序：细纲、首稿、修订与检查按职权边界、时代常理与口语用词。
+        if (SocialOrder::present($run->snapshot['confirmed_setting'] ?? null)) {
+            $context['social_order'] = true;
         }
         // 作者勘误：细纲、首稿、修订与检查都按勘误为准。
         if (($run->snapshot['errata'] ?? []) !== []) {
@@ -867,7 +895,7 @@ final class ContentExecutionService
         $handoff = null;
         if (isset($context['handoff_review'])) {
             try {
-                $handoff = ChapterHandoff::parse($response['handoff'] ?? null, $context['handoff_review'] === 'gestures');
+                $handoff = ChapterHandoff::parse($response['handoff'] ?? null, in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts');
             } catch (InvalidArgumentException $exception) {
                 $handoff = ['unchecked' => true, 'reason' => $exception->getMessage()];
             }
@@ -895,6 +923,12 @@ final class ContentExecutionService
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);
 
         return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
+    }
+
+    /** 运行是否冻结了场景承接。 */
+    public static function sceneTransition(ChapterGenerationRun $run): bool
+    {
+        return ($run->config['scene_transition'] ?? null) === ContentExecutionContract::SCENE_TRANSITION;
     }
 
     /** 运行是否冻结了当前文风规则；旧运行没有该值，保持原协议。 */
@@ -1076,7 +1110,7 @@ final class ContentExecutionService
                 $response = $repairedDraft;
             }
             $data = match ($step) {
-                'fine' => ContentExecutionContract::fine($response, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $run->snapshot['novel']['chapter_length_policy'], ($run->config['scene_state'] ?? false) === true, self::styleRules($run)),
+                'fine' => ContentExecutionContract::fine($response, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $run->snapshot['novel']['chapter_length_policy'], ($run->config['scene_state'] ?? false) === true, self::styleRules($run), self::sceneTransition($run)),
                 // 章首以时间起句只拦首稿一次：修复响应不再据此判定，没有修复额度时直接接受。
                 'draft' => $this->draftBody($run, $response, $request['context']['full_draft_budget'] ?? $request['context']['budget'],
                     self::styleRules($run) && ! isset($request['context']['draft_repair_slot']) && $this->hasRepairQuota($run, $novel)),

@@ -22,6 +22,8 @@ final class ContentQualityContract
         foreach ($snapshot['decisions'] as $index => $decision) {
             $rules['decision-'.($index + 1)] = $decision['answer'];
         }
+        // 确认设定里有社会秩序的书：职权边界与时代常理并入规则目录，越权或违背常理按设定冲突报。
+        $rules += SocialOrder::rules($snapshot['confirmed_setting']);
 
         // 只纳入当前运行冻结且作者批准的规则，旧快照没有此字段时完全保持旧协议。
         foreach ($snapshot['author_entity_definitions'] ?? [] as $entry) {
@@ -38,7 +40,7 @@ final class ContentQualityContract
     public const PLAN_COPY_CHARACTERS = 14;
 
     /** 细纲中用叙述者口吻写成的字段；key_dialogue是台词要点，允许原样写成对白。 */
-    public const PLAN_PROSE_FIELDS = ['action', 'goal', 'obstacle', 'emotional_beat', 'change'];
+    public const PLAN_PROSE_FIELDS = ['action', 'goal', 'obstacle', 'emotional_beat', 'change', 'transition'];
 
     /** 检测正文逐字照搬细纲句子，按段给出原文片段，交由模型改写而非程序删除。
      * @return list<array<string, mixed>>

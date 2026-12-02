@@ -33,6 +33,7 @@ use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
 use App\Services\Pipeline\RunControlService;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StoryStructure;
 use App\Services\Pipeline\VolumeMilestones;
@@ -50,6 +51,7 @@ use Livewire\Livewire;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+use Tests\Unit\SocialOrderTest;
 
 /** 真实应用入口与SDK HTTP夹具覆盖当前正文协议边界，合成正文不冒充文学或真实模型验收。 */
 class B04ExecutionTest extends TestCase
@@ -142,6 +144,9 @@ class B04ExecutionTest extends TestCase
                     if ($this->scenario === 'copy' && $i === 0) {
                         $items[0]['text'] = self::COPIED_PLAN.mb_substr($items[0]['text'], mb_strlen(self::COPIED_PLAN));
                     }
+                    if ($this->scenario === 'banned' && $i === 0) {
+                        $items[0]['text'] = '她指尖一颤。'.mb_substr($items[0]['text'], 6);
+                    }
                     if ($this->scenario === 'time_open' && $i === 0) {
                         $items[0]['text'] = self::TIME_OPENING.mb_substr($items[0]['text'], mb_strlen(self::TIME_OPENING));
                     }
@@ -186,7 +191,8 @@ class B04ExecutionTest extends TestCase
                 // 冻结了章末交接的检查记下故事时间与留下的约定：一条章纲钩子、一条章纲外的约定。
                 if (isset($request['text']['format']['schema']['properties']['handoff'])) {
                     $data['handoff'] = ['story_time' => '第一天傍晚', 'location' => '灯塔', 'open_promises' => [['who' => '守塔人', 'when' => '明早', 'what' => '去档案室', 'planned' => true], ['who' => '工头', 'when' => '明天中午', 'what' => '来港口见面', 'planned' => false]],
-                        ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['gestures']) ? ['gestures' => [['who' => '工头', 'gesture' => '捻茶盖刮浮沫'], ['who' => '', 'gesture' => '丢掉']]] : [])];
+                        ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['gestures']) ? ['gestures' => [['who' => '工头', 'gesture' => '捻茶盖刮浮沫'], ['who' => '', 'gesture' => '丢掉']]] : []),
+                        ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['whereabouts']) ? ['whereabouts' => [['who' => '林澈', 'lives_at' => '灯塔宿舍', 'now_at' => '港口'], ['who' => '工头', 'lives_at' => '', 'now_at' => '丢掉']]] : [])];
                 }
                 if (isset($request['text']['format']['schema']['properties']['reading_quality'])) {
                     $data['reading_quality'] = ['payoff' => 2, 'emotion' => 4, 'voice' => 3, 'pacing' => 3, 'style_fit' => 4, 'ai_tone' => 9, 'top_fix' => '第3段对峙太快收场，让工头再顶一句'];
@@ -366,6 +372,21 @@ class B04ExecutionTest extends TestCase
         $this->assertStringStartsWith('门一推开，', ChapterVersion::latest('id')->firstOrFail()->body);
     }
 
+    /** 首稿用了文风禁用词时，本地检查列出问题并送一次修订；修订后照常检查，不让运行停下。 */
+    public function test_banned_words_are_sent_to_revision(): void
+    {
+        $this->scenario = 'banned';
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500], 'story_profile' => StoryProfile::freeze('era', 'colloquial')]);
+        $this->assertContains('指尖', $novel->fresh()->story_profile['style']['content']['banned_words']);
+        $run = app(ContentGenerationService::class)->start($novel->fresh(), User::firstOrFail());
+        $this->drain();
+        $draft = NovelStage::where('input->run_id', $run->id)->where('input->step', 'draft')->sole();
+        $this->assertContains('banned_word', array_column($draft->output['data']['quality_issues'], 'type'));
+        $this->assertStringContainsString('用了不该用的词：「指尖」', CostLog::where('request_parameters->step', 'revise')->sole()->request_parameters['prompt_audit']['user_prompt']);
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+    }
+
     /** 建书时选了题材包和文风：冻结进正文快照，首稿与修订带写法要求和示范段落，独立检查不带。 */
     public function test_story_profile_reaches_draft_and_revise_but_not_check(): void
     {
@@ -389,19 +410,28 @@ class B04ExecutionTest extends TestCase
     public function test_chapter_handoff_is_recorded(): void
     {
         $run = $this->start();
-        $this->assertSame(ChapterHandoff::GESTURE_VERSION, $run->config['chapter_handoff']);
+        $this->assertSame(ChapterHandoff::WHEREABOUTS_VERSION, $run->config['chapter_handoff']);
+        $this->assertSame(ContentExecutionContract::SCENE_TRANSITION, $run->config['scene_transition']);
+        $this->assertSame(ContentStyleRules::WORD_CHECK, $run->config['word_check']);
         $this->assertArrayNotHasKey('previous_handoff', $run->snapshot);
         $this->drain();
         foreach (['fine', 'draft'] as $step) {
             $system = CostLog::where('request_parameters->step', $step)->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
             $this->assertStringContainsString('章间衔接：本章结尾只按章纲hook收束', $system);
             $this->assertStringNotContainsString('上一章（第', $system);
+            // 第三版交接：时间说法以本章当天为准；场景承接：细纲写transition，首稿每场开头写过渡。
+            $this->assertStringContainsString('"今天""明天""昨晚"这类说法以本章正在写的这一天为准', $system);
+            $this->assertStringContainsString($step === 'fine' ? '每个场景填写transition' : '场景衔接：每个场景开头按slot_plan里的transition', $system);
         }
+        $this->assertSame('天刚亮，林澈守完夜班在灯塔里拆信', $run->fresh()->plan_data['scenes'][0]['transition']);
         $this->assertStringContainsString('章末交接（只记录', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->latest('id')->firstOrFail();
         $this->assertSame(['第一天傍晚', '灯塔', [true, false]], [$check->result['handoff']['story_time'], $check->result['handoff']['location'], array_column($check->result['handoff']['open_promises'], 'planned')]);
         // 第二版另记小动作：不合格的条目丢掉，不影响交接。
         $this->assertSame([['who' => '工头', 'gesture' => '捻茶盖刮浮沫']], $check->result['handoff']['gestures']);
+        // 第三版另记人物住处与所在：不合格的条目丢掉。
+        $this->assertSame([['who' => '林澈', 'lives_at' => '灯塔宿舍', 'now_at' => '港口']], $check->result['handoff']['whereabouts']);
+        $this->assertStringContainsString('人物住处与所在（只记录）', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         // 情绪调色：检查另记本章人物情绪，只记录。
         $this->assertSame(EmotionPalette::VERSION, $run->config['emotion_palette']);
         $this->assertSame(['anger', 'fear'], array_column($check->result['emotions'], 'emotion'));
@@ -416,7 +446,7 @@ class B04ExecutionTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('章末交接：第一天傍晚 · 灯塔')->assertSee('人物情绪：林澈怒（外放）、工头惧')->assertSee('阅读体验（模型）：爽感 2 · 情绪 4')->assertSee('最该改：第3段对峙太快收场')
             ->callAction('scoreReading', ['scores' => ['payoff' => 4, 'emotion' => 4, 'voice' => 3, 'pacing' => 2, 'style_fit' => 5, 'ai_tone' => 3], 'note' => '节奏偏慢'])->assertHasNoActionErrors()
-            ->assertSee('阅读体验（作者）：爽感 4')->assertSee('节奏偏慢')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）');
+            ->assertSee('阅读体验（作者）：爽感 4')->assertSee('节奏偏慢')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）')->assertSee('人物所在：林澈住灯塔宿舍，在港口');
     }
 
     /** 设定带开篇交代清单时，第1章细纲与首稿写明本章要交代的背景，检查逐项记录且不影响结论；第4章起不再附加。 */
@@ -537,6 +567,27 @@ class B04ExecutionTest extends TestCase
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('兑现点：小兑现·揭秘')->assertSee('部分兑现');
+    }
+
+    /** 确认设定带社会秩序的书：职权边界与常理并入检查规则目录，细纲、首稿、检查各带对应要求；首稿另带口语称谓。 */
+    public function test_social_order_reaches_rules_and_prompts(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $confirmation = $novel->outlinePlans()->sole()->confirmation;
+        $setting = [...$confirmation->setting, 'social_order' => SocialOrder::parse(SocialOrderTest::order())];
+        DB::table('novel_setting_confirmations')->where('id', $confirmation->id)->update(['setting' => json_encode($setting, JSON_UNESCAPED_UNICODE),
+            'content_hash' => PlanningJson::hash(['source_hash' => $confirmation->source_hash, 'setting' => $setting, 'decisions' => $confirmation->decisions])]);
+        $run = app(ContentGenerationService::class)->start($novel->fresh(), User::firstOrFail());
+        $this->drain();
+        $system = fn (string $step): string => CostLog::where('request_parameters->step', $step)->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+        $this->assertStringContainsString('细纲要安排一个场景交代原因', $system('fine'));
+        $this->assertStringContainsString('对白里的称谓按social_order.language.address说口语', $system('draft'));
+        $this->assertStringContainsString('rule_catalog里social-开头的是各机构和身份的职权边界', $system('check'));
+        $check = self::promptPayload(CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['user_prompt'], '冻结输入：');
+        $this->assertStringStartsWith('罐头厂后勤科长——职权内', $check['rule_catalog']['social-1']);
+        $this->assertArrayHasKey('norm-3', $check['rule_catalog']);
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
     }
 
     /** 弧的最后一章：细纲与首稿写明要落地的结束状态，检查顺带记下写到没有，只记录、不影响检查结论；不是弧末的章节不带。 */

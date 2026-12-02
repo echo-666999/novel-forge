@@ -19,6 +19,7 @@ use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\SettingExecutor;
 use App\Services\Pipeline\SettingSchema;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use App\Settings\GeneralSettings;
 use Filament\Facades\Filament;
@@ -32,6 +33,7 @@ use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
+use Tests\Unit\SocialOrderTest;
 
 /** 沿真实 SDK 协议离线验证设定契约、记账及后台路径，绝不访问外网。 */
 class B02SettingTest extends TestCase
@@ -138,6 +140,20 @@ class B02SettingTest extends TestCase
         $this->assertSame(80, CostLog::query()->sole()->request_parameters['timeout_seconds']);
         $this->expectException(InvalidArgumentException::class);
         TextRequestOptions::setting(0.7, true, 120);
+    }
+
+    /** 新书冻结社会秩序：设定请求带社会秩序结构与要求，返回的时代常理、职权和口语用词整理后存进设定。 */
+    public function test_new_books_request_social_order(): void
+    {
+        $result = app(CreateNovelService::class)->createAndStart(self::input());
+        $this->assertSame(SocialOrder::VERSION, $result->novel->generation_config['social_order']);
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(self::response(json_encode([...self::setting(), 'social_order' => SocialOrderTest::order()])))]);
+        Queue::pushed(RunSettingJob::class)->sole()->handle(app(SettingExecutor::class));
+        Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['social_order']['properties']['institutions'])
+            && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '社会秩序（social_order'));
+        $setting = $result->novel->stages()->sole()->output['data']['setting'];
+        $this->assertSame('罐头厂后勤科长', $setting['social_order']['institutions'][0]['who']);
+        $this->assertSame([['say' => '后妈', 'avoid' => '继母']], $setting['social_order']['language']['address']);
     }
 
     /** 冻结设置后经表单入队，真实执行只成功一次并停在大纲边界。 */

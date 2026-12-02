@@ -91,6 +91,8 @@ final class CreateNovelService
             'character_cards' => SettingSchema::CARD_VERSION,
             // 新书冻结开篇交代：设定列出前三章必须交代的背景，大纲、正文和检查据此安排与记录。
             'story_foundation' => StoryFoundation::VERSION,
+            // 新书冻结社会秩序：设定写清时代常理、职权边界与口语用词，各步骤据此安排，检查据此送修订。
+            'social_order' => SocialOrder::VERSION,
             // 新书先生成全书大纲（总纲与分卷），章节大纲按卷滚动生成。
             'master_outline' => MasterOutline::VERSION,
             ...TextRequestOptions::setting($settings->temperature, cards: true, timeoutSeconds: TextRequestOptions::SETTING_LONG_TIMEOUT)->toArray(),

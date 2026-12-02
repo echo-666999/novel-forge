@@ -34,6 +34,7 @@ use App\Services\Pipeline\OutlineThreads;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\RunControlService;
 use App\Services\Pipeline\SettingExecutor;
+use App\Services\Pipeline\SocialOrder;
 use Database\Factories\NovelSettingConfirmationFactory;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
@@ -53,6 +54,7 @@ use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
 use Tests\TestCase;
+use Tests\Unit\SocialOrderTest;
 
 /** 在隔离内存库通过真实 SDK 协议验证长篇分批、作者确认和重试边界。 */
 class B03OutlineTest extends TestCase
@@ -758,6 +760,18 @@ class B03OutlineTest extends TestCase
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('港口卷')->assertSee('第21–45章')->assertSee('章纲 25/25');
         $this->expectException(ValidationException::class);
         $service->extendVolume($plan->id);
+    }
+
+    /** 确认设定带社会秩序时，章节大纲请求附上职权与常理要求；没有时不附。 */
+    public function test_social_order_reaches_outline_instructions(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['setting' => [...NovelSettingConfirmationFactory::setting(), 'social_order' => SocialOrder::parse(SocialOrderTest::order())]]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 10]);
+        app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode(self::batch(1, 10, 10))));
+        $this->drain();
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '社会秩序：情节要符合confirmed_setting.social_order'));
     }
 
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */

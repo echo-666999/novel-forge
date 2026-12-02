@@ -79,6 +79,37 @@ final class ContentStyleRules
             'reason' => '章首「'.$sentence.'」以时间起句，近章大多这样开头：换成本章指定的开场方式，时间变化融进后文叙述']];
     }
 
+    /** 禁用词本地检查：新运行冻结 config.word_check，首稿时命中就送一次修订。 */
+    public const WORD_CHECK = 'c-word-check-v1';
+
+    /** 禁用词与不合口语的称谓：$anywhere 全文都不用（文风禁用词、时代不用的词），$dialogue 只在对白引号里不用（称谓，键为不用的叫法、值为口语叫法）。
+     * 按段列出命中的词和改法；同一段只报一次。
+     *
+     * @param  list<string>  $anywhere
+     * @param  array<string, string>  $dialogue
+     * @return list<array<string, mixed>>
+     */
+    public static function wordIssues(string $body, array $anywhere, array $dialogue): array
+    {
+        $issues = [];
+        foreach (ContentSchema::anchors($body) as $id => $paragraph) {
+            $text = $paragraph['text'];
+            $hits = array_values(array_filter($anywhere, fn (string $word): bool => $word !== '' && str_contains($text, $word)));
+            preg_match_all('/“[^”]*”/u', $text, $quotes);
+            $spoken = implode('', $quotes[0]);
+            $calls = array_filter(array_keys($dialogue), fn (string $word): bool => $word !== '' && str_contains($spoken, $word));
+            if ($hits === [] && $calls === []) {
+                continue;
+            }
+            $issues[] = ['type' => 'banned_word', 'paragraph' => $paragraph['paragraph'], 'anchor_id' => $id, 'quotes' => [...$hits, ...$calls],
+                'reason' => '用了不该用的词：'.implode('、', array_map(fn (string $word): string => '「'.$word.'」', $hits))
+                    .($calls === [] ? '' : ($hits === [] ? '' : '；').'对白里的称谓'.implode('、', array_map(fn (string $word): string => '「'.$word.'」应说「'.$dialogue[$word].'」', $calls)))
+                    .'。换成当时口语里的说法，意思不变'];
+        }
+
+        return $issues;
+    }
+
     /** 整章超过上限的高频套话及次数；只供作者阅读，不触发修复。
      * @return array<string, int>
      */

@@ -7,6 +7,7 @@ use App\Services\Pipeline\ContentExecutionService;
 use App\Services\Pipeline\ContentQualityContract;
 use App\Services\Pipeline\ContentReadabilityMetrics;
 use App\Services\Pipeline\ContentSchema;
+use App\Services\Pipeline\ContentStyleRules;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -332,6 +333,18 @@ class ContentDraftBudgetTest extends TestCase
         $plan['hook_transition']['point_ids'] = ['chapter-1-cutscene-C'];
         $this->expectException(InvalidArgumentException::class);
         ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true);
+    }
+
+    /** 禁用词全文检查、称谓只查对白：按段列出命中的词和改法，叙述里的“继母”不算。 */
+    public function test_word_issues_check_banned_words_and_spoken_address(): void
+    {
+        $body = "她指尖一颤，把账本合上。\n“继母昨晚翻你箱子了。”小穗压低声音。\n继母站在门口，没说话。";
+        $issues = ContentStyleRules::wordIssues($body, ['指尖', '几文'], ['继母' => '后妈']);
+        $this->assertSame([1, 2], array_column($issues, 'paragraph'));
+        $this->assertSame('用了不该用的词：「指尖」。换成当时口语里的说法，意思不变', $issues[0]['reason']);
+        $this->assertSame('用了不该用的词：对白里的称谓「继母」应说「后妈」。换成当时口语里的说法，意思不变', $issues[1]['reason']);
+        $this->assertSame('banned_word', $issues[1]['type']);
+        $this->assertSame([], ContentStyleRules::wordIssues('一切正常。', ['指尖'], ['继母' => '后妈']));
     }
 
     /** 章末钩子位置：最后一场写的是别的戏时报出，写到钩子那一幕时通过；钩子太短不判断。 */

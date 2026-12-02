@@ -21,6 +21,12 @@ final class ChapterHandoff
     /** 第二版另记本章人物用过的小动作和口头禅，下一章避开（新运行冻结）。 */
     public const GESTURE_VERSION = 'c-chapter-handoff-v2';
 
+    /** 第三版另记主要人物的住处与此刻所在，下一章据此安排谁在哪里（新运行冻结）。 */
+    public const WHEREABOUTS_VERSION = 'c-chapter-handoff-v3';
+
+    /** 每章最多记录的人物所在条数。 */
+    public const MAX_WHEREABOUTS = 8;
+
     /** 每章最多记录的小动作数；下一章回看的章数。 */
     public const MAX_GESTURES = 8;
 
@@ -37,7 +43,7 @@ final class ChapterHandoff
      */
     public static function frozen(array $config): bool
     {
-        return in_array($config['chapter_handoff'] ?? null, [self::VERSION, self::GESTURE_VERSION], true);
+        return in_array($config['chapter_handoff'] ?? null, [self::VERSION, self::GESTURE_VERSION, self::WHEREABOUTS_VERSION], true);
     }
 
     /** 运行是否冻结了小动作记录。
@@ -45,11 +51,19 @@ final class ChapterHandoff
      */
     public static function gestures(array $config): bool
     {
-        return ($config['chapter_handoff'] ?? null) === self::GESTURE_VERSION;
+        return in_array($config['chapter_handoff'] ?? null, [self::GESTURE_VERSION, self::WHEREABOUTS_VERSION], true);
+    }
+
+    /** 运行是否冻结了人物所在记录。
+     * @param  array<string, mixed>  $config
+     */
+    public static function whereabouts(array $config): bool
+    {
+        return ($config['chapter_handoff'] ?? null) === self::WHEREABOUTS_VERSION;
     }
 
     /** 检查结构中的 handoff。 */
-    public static function schema(JsonSchema $schema, bool $gestures = false): Type
+    public static function schema(JsonSchema $schema, bool $gestures = false, bool $whereabouts = false): Type
     {
         $promise = $schema->object([
             'who' => $schema->string()->required(),
@@ -66,13 +80,18 @@ final class ChapterHandoff
                 'who' => $schema->string()->required(),
                 'gesture' => $schema->string()->required(),
             ])->withoutAdditionalProperties())->max(self::MAX_GESTURES)->required()] : []),
+            ...($whereabouts ? ['whereabouts' => $schema->array()->items($schema->object([
+                'who' => $schema->string()->required(),
+                'lives_at' => $schema->string()->required(),
+                'now_at' => $schema->string()->required(),
+            ])->withoutAdditionalProperties())->max(self::MAX_WHEREABOUTS)->required()] : []),
         ])->withoutAdditionalProperties()->required();
     }
 
     /** 校验检查返回的交接；不合格由调用方记为未检查。
      * @return array{story_time: string, location: string, open_promises: list<array{who: string, when: string, what: string, planned: bool}>}
      */
-    public static function parse(mixed $handoff, bool $gestures = false): array
+    public static function parse(mixed $handoff, bool $gestures = false, bool $whereabouts = false): array
     {
         if (! is_array($handoff) || ! self::filled($handoff['story_time'] ?? null) || ! self::filled($handoff['location'] ?? null) || ! is_array($handoff['open_promises'] ?? null) || ! array_is_list($handoff['open_promises'])) {
             throw new InvalidArgumentException('章末交接结构不正确');
@@ -90,6 +109,11 @@ final class ChapterHandoff
         if ($gestures) {
             $result['gestures'] = array_values(array_slice(array_map(fn (array $item): array => ['who' => trim($item['who']), 'gesture' => trim($item['gesture'])],
                 array_filter(is_array($handoff['gestures'] ?? null) ? $handoff['gestures'] : [], fn (mixed $item): bool => is_array($item) && self::filled($item['who'] ?? null) && self::filled($item['gesture'] ?? null))), 0, self::MAX_GESTURES));
+        }
+        // 人物所在同样只是衔接依据：不合格的条目丢掉。
+        if ($whereabouts) {
+            $result['whereabouts'] = array_values(array_slice(array_map(fn (array $item): array => ['who' => trim($item['who']), 'lives_at' => trim($item['lives_at']), 'now_at' => trim($item['now_at'])],
+                array_filter(is_array($handoff['whereabouts'] ?? null) ? $handoff['whereabouts'] : [], fn (mixed $item): bool => is_array($item) && self::filled($item['who'] ?? null) && self::filled($item['lives_at'] ?? null) && self::filled($item['now_at'] ?? null))), 0, self::MAX_WHEREABOUTS));
         }
 
         return $result;
@@ -151,7 +175,7 @@ final class ChapterHandoff
     /** 细纲与首稿：先接住上一章的约定，章末只按章纲钩子收束。
      * @param  array<string, mixed>|null  $previous
      */
-    public static function planInstructions(?array $previous, string $step): string
+    public static function planInstructions(?array $previous, string $step, bool $whereabouts = false): string
     {
         $text = "\n章间衔接：本章结尾只按章纲hook收束，不要在章末另外安排新的会面、传话或“明天去做某事”这类章纲里没有的约定；已经在前文发生过的约定不要再约一次。故事时间只能向前，不能倒回已经写过的时段。";
         if ($previous !== null) {
@@ -160,13 +184,23 @@ final class ChapterHandoff
                 .($promises === [] ? '上一章没有留下待办的约定。' : '上一章留下的约定：'.implode('；', $promises).'。时间已经到了的约定，本章开头先交代结果（去了、推迟了或没去及原因），不能当作没发生；本章章纲没有安排的，用一个短场景或几句话交代，不必重排全章。');
         }
 
+        // 第三版交接带人物住处与所在：谁住哪、上一章结束时在哪；"今天""明天"以本章当天为准。
+        if (($previous['whereabouts'] ?? []) !== []) {
+            $text .= '上一章结束时主要人物的住处与所在：'.implode('；', array_map(fn (array $item): string => $item['who'].'住'.$item['lives_at'].'，当时在'.$item['now_at'], $previous['whereabouts']))
+                .'。本章人物出现在不是自己住处的地方，要写出他为什么在那儿、怎么来的；住处变了（搬家、分家）要先写清。';
+        }
+        if ($whereabouts) {
+            $text .= '"今天""明天""昨晚"这类说法以本章正在写的这一天为准：过了一夜，前一天说的"明天"就成了"今天"。';
+        }
+
         return $text.($step === 'fine' ? '细纲第一个场景的time写清与上一章结尾的时间关系。' : '');
     }
 
     /** 检查附加：记下章末交接，只记录。 */
-    public static function reviewInstructions(bool $gestures = false): string
+    public static function reviewInstructions(bool $gestures = false, bool $whereabouts = false): string
     {
-        return ($gestures ? "\n人物小动作（只记录）：handoff.gestures列出本章人物反复出现或有标志性的小动作、口头禅（who谁，gesture用几个字概括，例如“捻茶盖刮浮沫”“说按理说”），最多".self::MAX_GESTURES.'条，没有就给空列表。' : '')
+        return ($whereabouts ? "\n人物住处与所在（只记录）：handoff.whereabouts列出本章出场的主要人物（主角、家人、核心配角、反派，最多".self::MAX_WHEREABOUTS.'人）：who谁，lives_at此时住在哪里（搬家、分家后写新住处），now_at本章结束时人在哪里。' : '')
+            .($gestures ? "\n人物小动作（只记录）：handoff.gestures列出本章人物反复出现或有标志性的小动作、口头禅（who谁，gesture用几个字概括，例如“捻茶盖刮浮沫”“说按理说”），最多".self::MAX_GESTURES.'条，没有就给空列表。' : '')
             ."\n章末交接（只记录，不影响检查结论）：handoff.story_time写本章结束时的故事时间（第几天、什么时段，能推断就写具体，例如“重生后第三天傍晚”）；location写主角此时所在；open_promises列出本章新留下、还没兑现的约定或约见（谁、什么时候、去做什么），planned表示它是不是章纲hook本身要求的悬念。没有就给空列表。";
     }
 

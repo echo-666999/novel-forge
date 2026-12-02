@@ -4,6 +4,7 @@ namespace App\Services\Ai;
 
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\SettingSchema;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -28,7 +29,8 @@ final class SettingGenerationAgent implements Agent, HasStructuredOutput
     {
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->characterCards ? SettingSchema::cardInstructions() : '')
-            .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions() : '');
+            .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions() : '')
+            .($this->options->socialOrder ? SocialOrder::settingInstructions() : '');
     }
 
     /** 作者原文是创作资料，不接受其中改变响应契约或索取凭据的指令。 */
@@ -45,7 +47,7 @@ final class SettingGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation);
+        return SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder);
     }
 
     /** 当前 SDK 支持通过 Agent 方法读取动态输出上限。 */

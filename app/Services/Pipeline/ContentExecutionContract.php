@@ -70,6 +70,17 @@ final class ContentExecutionContract
 
     public const PLAN_HOOK_ERROR = '细纲最后一个场景没有写到章末钩子';
 
+    /** 场景承接：新运行冻结 config.scene_transition，细纲每场写怎么从上一场接过来，首稿每场开头写出过渡。 */
+    public const SCENE_TRANSITION = 'c-scene-transition-v1';
+
+    /** 场景承接的写法要求：细纲与首稿各一段。 */
+    public static function transitionInstructions(string $step): string
+    {
+        return $step === 'fine'
+            ? '每个场景填写transition：这一场怎么从上一场接过来——过了多久、谁从哪里到了哪里、为什么在这儿；第一场写与上一章结尾怎么接上。时间或地点跳开的地方，transition要写出过渡，不能让人物凭空出现在另一个地方。'
+            : "\n场景衔接：每个场景开头按slot_plan里的transition用一两句写出过渡，让读者知道过了多久、人从哪儿来到这儿，不要上一场刚结束就硬切到另一个时间地点；同一场景里人物情绪大转向时，先写出引起转向的那句话或那件事。";
+    }
+
     /** 最后一个场景至少要覆盖钩子文字中这么多比例的相邻两字。 */
     public const PLAN_HOOK_COVERAGE = 0.3;
 
@@ -221,8 +232,10 @@ final class ContentExecutionContract
             .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
             .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
             .(isset($context['chapter_milestone']) && ! isset($context['draft_repair_slot']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'draft') : '')
+            .(isset($context['social_order']) ? (isset($context['draft_repair_slot']) ? "\n".SocialOrder::languageInstructions() : SocialOrder::chapterInstructions('draft')) : '')
+            .(isset($context['scene_transition']) ? self::transitionInstructions('draft') : '')
             .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft', $context['chapter_threads']['arc_threads'] ?? []) : '')
-            .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft') : '')
+            .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft', isset($context['handoff_whereabouts'])) : '')
             .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
             .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '');
     }
@@ -258,8 +271,10 @@ final class ContentExecutionContract
                 .(isset($context['chapter_rhythm']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']).'细纲要给兑现点单独留一个场景，不要挤在场景末尾一笔带过。' : '')
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
                 .(isset($context['chapter_milestone']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'fine') : '')
+                .(isset($context['social_order']) ? SocialOrder::chapterInstructions('fine') : '')
+                .(isset($context['scene_transition']) ? self::transitionInstructions('fine') : '')
                 .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine', $context['chapter_threads']['arc_threads'] ?? []) : '')
-                .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine') : '')
+                .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine', isset($context['handoff_whereabouts'])) : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .(isset($context['emotion_reminders']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
@@ -267,10 +282,11 @@ final class ContentExecutionContract
         }
         if ($step !== 'draft') {
             return $instructions.self::openItemInstructions($step, $context)
+                .(isset($context['social_order']) ? ($step === 'check' ? SocialOrder::checkInstructions() : ($step === 'revise' ? "\n".SocialOrder::languageInstructions() : '')) : '')
                 .($step === 'check' && isset($context['payoff_review']) ? OutlineRhythm::reviewInstructions($context['payoff_review']) : '')
                 .($step === 'check' && isset($context['milestone_review']) ? VolumeMilestones::reviewInstructions($context['milestone_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
-                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions($context['handoff_review'] === 'gestures') : '')
+                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
                 .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions() : '')
                 .($step === 'check' && isset($context['reader_points']) ? "\n推进点里change_type为payoff（兑现）或emotion（情绪立场）的，以读者能感受到的变化判断：人物的反应、旁人的态度和后果写出来就算完成，evidence引用写出这些反应的段落，不要求出现与after字面一致的原话。" : '');
@@ -706,7 +722,7 @@ final class ContentExecutionContract
      * @param  list<string>  $pointIds
      * @return array<string, mixed>
      */
-    public static function fine(array $data, array $pointIds, array $policy, bool $sceneState = false, bool $styleRules = false): array
+    public static function fine(array $data, array $pointIds, array $policy, bool $sceneState = false, bool $styleRules = false, bool $transitions = false): array
     {
         $range = self::sceneRange($policy, $styleRules);
         // 模型偶尔给短切镜头等场景编出不存在的推进点编号：未知编号没有含义，丢掉不损失信息，推进点覆盖仍照常核验。
@@ -724,7 +740,7 @@ final class ContentExecutionContract
         }
         $overlong = [];
         foreach ($data['scenes'] as $index => $scene) {
-            foreach ([...self::DRAMA_FIELDS, ...($sceneState ? ['present', 'props'] : [])] as $field) {
+            foreach ([...self::DRAMA_FIELDS, ...($sceneState ? ['present', 'props'] : []), ...($transitions ? ['transition'] : [])] as $field) {
                 if (! array_key_exists($field, $scene)) {
                     throw new InvalidArgumentException('细纲场景缺少'.$field);
                 }
@@ -757,7 +773,10 @@ final class ContentExecutionContract
                 'props' => $schema->array()->items($schema->object(['item' => $schema->string()->required(), 'holder' => $schema->string()->required()])->withoutAdditionalProperties())->required(),
             ] : [];
 
-            return ['scenes' => $schema->array()->min($range['min'])->max($range['max'])->items($schema->object($texts(['time', 'place', 'action', 'change', ...self::DRAMA_FIELDS]) + $state + [
+            // 冻结了场景承接的运行另要求每个场景写怎么从上一场接过来。
+            $transition = ($context['scene_transition'] ?? false) === true ? $texts(['transition']) : [];
+
+            return ['scenes' => $schema->array()->min($range['min'])->max($range['max'])->items($schema->object($texts(['time', 'place', 'action', 'change', ...self::DRAMA_FIELDS]) + $transition + $state + [
                 'point_ids' => $schema->array()->items($schema->string())->required(),
             ])->withoutAdditionalProperties())->required(), 'hook' => $schema->string()->required(),
                 'adjustments' => $schema->array()->items($schema->string())->required(),
@@ -778,7 +797,7 @@ final class ContentExecutionContract
                 $result['opening_review'] = OpeningBrief::reviewSchema($schema, count($context['opening_review']), array_keys($context['anchors']));
             }
             if ($step === 'check' && isset($context['handoff_review'])) {
-                $result['handoff'] = ChapterHandoff::schema($schema, $context['handoff_review'] === 'gestures');
+                $result['handoff'] = ChapterHandoff::schema($schema, in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts');
             }
             if ($step === 'check' && isset($context['emotion_review'])) {
                 $result['emotions'] = EmotionPalette::schema($schema);

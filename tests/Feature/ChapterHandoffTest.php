@@ -90,6 +90,20 @@ class ChapterHandoffTest extends TestCase
         $this->assertSame(['上一章情绪单一（只有惧），本章换一种情绪色彩，至少写出两种情绪的起伏'], EmotionPalette::reminders($novel, 2));
     }
 
+    /** 第三版交接：上一章记了人物住处与所在时，本章指令写出谁住哪、在哪，出现在别人住处要写来由；时间说法以本章当天为准。 */
+    public function test_whereabouts_are_fed_forward(): void
+    {
+        $previous = ['chapter_number' => 10, 'story_time' => '分家当天傍晚', 'location' => '新屋', 'open_promises' => [],
+            'whereabouts' => [['who' => '周老实', 'lives_at' => '周家老宅', 'now_at' => '周家老宅'], ['who' => '周小麦', 'lives_at' => '镇口新屋', 'now_at' => '镇口新屋']]];
+        $text = ChapterHandoff::planInstructions($previous, 'draft', true);
+        $this->assertStringContainsString('周老实住周家老宅，当时在周家老宅；周小麦住镇口新屋', $text);
+        $this->assertStringContainsString('要写出他为什么在那儿、怎么来的', $text);
+        $this->assertStringContainsString('过了一夜，前一天说的"明天"就成了"今天"', $text);
+        $this->assertStringNotContainsString('过了一夜', ChapterHandoff::planInstructions($previous, 'draft'));
+        $parsed = ChapterHandoff::parse([...$previous, 'whereabouts' => [...$previous['whereabouts'], ['who' => '', 'lives_at' => 'x', 'now_at' => 'y']]], true, true);
+        $this->assertCount(2, $parsed['whereabouts']);
+    }
+
     /** 交接结构不合格时抛出，由检查记为未检查；约定最多保留五条。 */
     public function test_parse(): void
     {

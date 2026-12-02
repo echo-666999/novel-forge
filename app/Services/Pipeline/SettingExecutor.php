@@ -34,7 +34,8 @@ final class SettingExecutor implements StageExecutorInterface
             $config = $stage->input['generation_config'];
             $cards = ($config['character_cards'] ?? null) === SettingSchema::CARD_VERSION;
             $options = TextRequestOptions::setting($config['temperature'], $cards, $cards ? ($config['timeout_seconds'] ?? null) : null)->withCharacterCards($cards)
-                ->withStoryFoundation(($config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($stage->input['novel']['story_profile'] ?? null));
+                ->withStoryFoundation(($config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($stage->input['novel']['story_profile'] ?? null))
+                ->withSocialOrder(SocialOrder::frozen($config));
             if (($config['max_output_tokens'] ?? null) !== $options->maxOutputTokens || ($config['timeout_seconds'] ?? null) !== $options->timeoutSeconds || ($config['schema_version'] ?? null) !== SettingSchema::VERSION || ($config['prompt_version'] ?? null) !== 'b02-setting-prompt-v1') {
                 throw new InvalidArgumentException('冻结的请求配置与当前设定版本不一致');
             }

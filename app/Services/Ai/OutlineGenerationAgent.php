@@ -8,6 +8,7 @@ use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineSchema;
 use App\Services\Pipeline\OutlineThreads;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -34,6 +35,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->outlineRhythm === null ? '' : OutlineRhythm::instructions($this->options->outlineRhythm))
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
+            .($this->options->socialOrder ? SocialOrder::planInstructions() : '')
             .($this->options->outlineForeshadows && $this->firstWithRoadmap() ? OutlineForeshadows::instructions() : '')
             .($this->options->outlineThreads ? OutlineThreads::instructions($this->firstWithRoadmap()) : '')
             .($this->options->volumePlan ? MasterOutline::batchInstructions() : '')

@@ -159,7 +159,8 @@ class ViewOutlinePlan extends Page implements HasTable
                 TextColumn::make('payoff')->label('兑现点')->placeholder('—')->wrap()->limit(60)
                     ->state(fn (NovelOutlineChapter $record): ?string => $record->rhythm === null ? null : ($record->rhythm['payoff']['type'] === OutlineRhythm::NONE ? '无'
                         : OutlineRhythm::SIZES[$record->rhythm['payoff']['size']].'·'.$record->rhythm['payoff']['type'].'：'.$record->rhythm['payoff']['description']))
-                    ->description(fn (NovelOutlineChapter $record): ?string => $record->rhythm === null ? null : '钩子：'.OutlineRhythm::HOOK_TYPES[$record->rhythm['hook_type']]),
+                    ->description(fn (NovelOutlineChapter $record): ?string => $record->rhythm === null ? null : '钩子：'.OutlineRhythm::HOOK_TYPES[$record->rhythm['hook_type']]
+                        .(($record->rhythm['device'] ?? '') === '' ? '' : ' · 手段：'.$record->rhythm['device'])),
                 TextColumn::make('chapter_threads')->label('线索 · 视角')->placeholder('—')->wrap()
                     ->state(fn (NovelOutlineChapter $record): ?string => $record->threads === null ? null : implode(' + ', $record->threads['focus']).' · '.$record->threads['pov'])
                     ->description(fn (NovelOutlineChapter $record): ?string => ($record->threads['cutaways'] ?? []) === [] ? null : '短切：'.implode('；', array_map(fn (array $cut): string => $cut['thread'].' '.$cut['content'], $record->threads['cutaways']))),

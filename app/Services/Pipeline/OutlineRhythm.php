@@ -18,6 +18,14 @@ final class OutlineRhythm
 
     public const NONE = 'none';
 
+    /** 主角解决本章冲突的手段（新计划冻结在 payoff_rhythm.devices；旧计划没有这一项）。 */
+    public const DEFAULT_DEVICES = ['手艺', '口才', '人情', '借势', '计谋', '算账', '胆量', '真心', '意外帮手', '对手失误'];
+
+    /** 连续多少章内看同一手段的次数，以及最多允许几章。 */
+    public const DEVICE_WINDOW = 10;
+
+    public const DEVICE_LIMIT = 3;
+
     public const SIZES = ['small' => '小', 'medium' => '中', 'large' => '大'];
 
     public const HOOK_TYPES = ['suspense' => '悬念', 'crisis' => '危机', 'twist' => '反转', 'emotion' => '情感', 'anticipation' => '期待'];
@@ -39,7 +47,7 @@ final class OutlineRhythm
     {
         $names = array_column($planningInput['story_profile']['genre']['content']['payoff_types'] ?? [], 'name');
 
-        return ['version' => self::VERSION, 'payoff_types' => $names === [] ? self::DEFAULT_TYPES : array_values(array_unique([...$names, '笑点', '危机解除']))];
+        return ['version' => self::VERSION, 'payoff_types' => $names === [] ? self::DEFAULT_TYPES : array_values(array_unique([...$names, '笑点', '危机解除'])), 'devices' => self::DEFAULT_DEVICES];
     }
 
     /** 冻结的节奏配置；版本不符或未冻结时返回 null。
@@ -66,6 +74,7 @@ final class OutlineRhythm
             ])->withoutAdditionalProperties()->required(),
             'emotional_peak' => $schema->string()->required(),
             'hook_type' => $schema->string()->enum(array_keys(self::HOOK_TYPES))->required(),
+            ...(isset($rhythm['devices']) ? ['device' => $schema->string()->enum($rhythm['devices'])->required()] : []),
         ])->withoutAdditionalProperties()->required();
     }
 
@@ -84,8 +93,14 @@ final class OutlineRhythm
             throw new InvalidArgumentException('第'.$chapterNumber.'章的rhythm字段不完整或取值不在允许范围内');
         }
 
-        return ['payoff' => ['type' => $payoff['type'], 'size' => $payoff['size'], 'description' => trim($payoff['description'])],
+        $parsed = ['payoff' => ['type' => $payoff['type'], 'size' => $payoff['size'], 'description' => trim($payoff['description'])],
             'emotional_peak' => trim($value['emotional_peak']), 'hook_type' => $value['hook_type']];
+        // 手段只用于多样化提醒：不在列表里时记为空，不让整批不合格。
+        if (isset($rhythm['devices'])) {
+            $parsed['device'] = in_array($value['device'] ?? null, $rhythm['devices'], true) ? $value['device'] : '';
+        }
+
+        return $parsed;
     }
 
     /** 两次主要转折之间最多隔多少章（含开篇到第一次、最后一次到结尾）。 */
@@ -119,7 +134,8 @@ final class OutlineRhythm
         return "\n爽点节奏（本书是网络小说，读者追更靠兑现）：每章填写rhythm。payoff是本章给读者的兑现：type从".implode('、', $rhythm['payoff_types']).'中选，size为small（小兑现：一次小胜、一个笑点、一次怼回去）、medium（中兑现：一次完整的先压后扬）或large（大兑现：一段剧情的高潮收尾）；description一句话写清谁对谁、怎么兑现、旁人什么反应。'
             .'每章都要有兑现，实在没有才填none，一批里none不超过三成；每连续'.self::MEDIUM_WINDOW.'章至少一次medium或large。'
             .'emotional_peak写本章情绪最高点：谁、什么情绪、因为什么。hook_type为章末钩子类型：'.implode('、', array_map(fn (string $key, string $label): string => $key.'（'.$label.'）', array_keys(self::HOOK_TYPES), self::HOOK_TYPES)).'，不要连续三章相同。'
-            .'宏观目标不能一拖几十章：每个大段落内主角的阶段目标要达成或明确改变。';
+            .'宏观目标不能一拖几十章：每个大段落内主角的阶段目标要达成或明确改变。'
+            .(isset($rhythm['devices']) ? 'device写本章主角主要靠什么解决冲突，从'.implode('、', $rhythm['devices']).'中选；连续'.self::DEVICE_WINDOW.'章里同一手段最多'.self::DEVICE_LIMIT.'章。作者创意里主角的口头禅和特长（例如会算账）是人物特征，不是每章推进剧情的手段，不要每章都靠它，也不要拿它当章名。' : '');
     }
 
     /** 本地节奏检查：只返回提醒，不让大纲停下。章节按章序排列，可包含前批章节以检查跨批窗口。
@@ -140,6 +156,20 @@ final class OutlineRhythm
         }
         if ($batch !== [] && count($none) / count($batch) > self::NONE_SHARE) {
             $issues[] = '本批'.count($batch).'章里有'.count($none).'章没有兑现点，超过三成';
+        }
+        // 同一手段在连续若干章里用得太多：每种手段每批只报一次。
+        $reported = [];
+        foreach ($rated as $position => $chapter) {
+            $device = $chapter['rhythm']['device'] ?? '';
+            if ($device === '' || $chapter['chapter_number'] < $from || isset($reported[$device])) {
+                continue;
+            }
+            $window = array_slice($rated, max(0, $position - self::DEVICE_WINDOW + 1), min(self::DEVICE_WINDOW, $position + 1));
+            $count = count(array_filter($window, fn (array $item): bool => ($item['rhythm']['device'] ?? '') === $device));
+            if ($count > self::DEVICE_LIMIT) {
+                $issues[] = '第'.$window[0]['chapter_number'].'至'.$chapter['chapter_number'].'章有'.$count.'章靠「'.$device.'」解决冲突，超过'.self::DEVICE_LIMIT.'章，换别的手段';
+                $reported[$device] = true;
+            }
         }
         $sinceMedium = 0;
         $sameHook = 0;
@@ -227,7 +257,8 @@ final class OutlineRhythm
         $text = $payoff['type'] === self::NONE ? '' : "\n本章兑现点（".self::SIZES[$payoff['size']].'兑现·'.$payoff['type'].'）：'.preg_replace('/。+$/u', '', $payoff['description'])
             .'。这是读者读这一章的理由，要写成完整的场面：先让压力或对手的气焰立起来，再让主角出手，写出对手和旁人当场的反应，不要一句话交代结果。';
 
-        return $text.($rhythm['emotional_peak'] === '' ? '' : "\n本章情绪最高点：".preg_replace('/。+$/u', '', $rhythm['emotional_peak']).'。用人物的言行和身体反应写出来，不要只用旁白点明。')
+        return $text.(($rhythm['device'] ?? '') === '' ? '' : "\n本章主角主要靠「".$rhythm['device'].'」解决冲突，其他手段和道具（账本、算账等）不是本章重点时只作背景，一笔带过。')
+            .($rhythm['emotional_peak'] === '' ? '' : "\n本章情绪最高点：".preg_replace('/。+$/u', '', $rhythm['emotional_peak']).'。用人物的言行和身体反应写出来，不要只用旁白点明。')
             ."\n章末钩子类型：".self::HOOK_TYPES[$rhythm['hook_type']].'。';
     }
 }

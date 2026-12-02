@@ -94,4 +94,21 @@ class OutlineRhythmTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         OutlineSchema::parse(json_encode($batch), 1, 10, 10);
     }
+
+    /** 新计划带手段列表：不在列表里的手段记为空；连续十章同一手段超过三章时提醒一次；正文要求写明本章手段。 */
+    public function test_devices_are_parsed_checked_and_fed_to_chapters(): void
+    {
+        $rhythm = OutlineRhythm::config([]);
+        $this->assertSame(OutlineRhythm::DEFAULT_DEVICES, $rhythm['devices']);
+        $valid = ['payoff' => ['type' => '打脸', 'size' => 'medium', 'description' => '当众打脸'], 'emotional_peak' => '她笑了', 'hook_type' => 'crisis'];
+        $this->assertSame('算账', OutlineRhythm::parse([...$valid, 'device' => '算账'], $rhythm, 1)['device']);
+        $this->assertSame('', OutlineRhythm::parse([...$valid, 'device' => '修仙'], $rhythm, 1)['device']);
+        $this->assertArrayNotHasKey('device', OutlineRhythm::parse($valid, ['version' => OutlineRhythm::VERSION, 'payoff_types' => OutlineRhythm::DEFAULT_TYPES], 1));
+        $hooks = array_keys(OutlineRhythm::HOOK_TYPES);
+        $chapters = array_map(fn (int $number): array => ['chapter_number' => $number, 'rhythm' => [...$valid, 'hook_type' => $hooks[$number % 5], 'device' => $number % 2 === 0 ? '算账' : '人情']], range(1, 10));
+        $issues = array_values(array_filter(OutlineRhythm::issues($chapters, 1), fn (string $issue): bool => str_contains($issue, '手段')));
+        $this->assertSame(['第1至7章有4章靠「人情」解决冲突，超过3章，换别的手段', '第1至8章有4章靠「算账」解决冲突，超过3章，换别的手段'], $issues);
+        $this->assertStringContainsString('本章主角主要靠「算账」解决冲突', OutlineRhythm::chapterInstructions([...$valid, 'device' => '算账']));
+        $this->assertStringContainsString('device写本章主角主要靠什么解决冲突', OutlineRhythm::instructions($rhythm));
+    }
 }

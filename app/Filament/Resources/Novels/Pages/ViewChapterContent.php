@@ -926,6 +926,7 @@ class ViewChapterContent extends Page implements HasTable
                 ? ['title' => '章末交接', 'verdict' => '未检查', 'note' => $handoff['reason'].'。只作记录。']
                 : ['title' => '章末交接：'.$handoff['story_time'].' · '.$handoff['location'], 'verdict' => $unplanned === [] ? '正常' : '章纲外约定'.count($unplanned).'条',
                     'note' => ($handoff['open_promises'] === [] ? '本章没有留下待办约定' : '留下的约定：'.implode('；', array_map(fn (array $promise): string => $promise['who'].'·'.$promise['when'].'·'.$promise['what'].($promise['planned'] ? '' : '（章纲外）'), $handoff['open_promises'])))
+                        .(($handoff['whereabouts'] ?? []) === [] ? '' : '。人物所在：'.implode('；', array_map(fn (array $item): string => $item['who'].'住'.$item['lives_at'].'，在'.$item['now_at'], $handoff['whereabouts'])))
                         .'。下一章生成时会先接住这些约定；只作记录，不影响检查结论。']]),
             ...array_map(fn (array $item): array => ['title' => '开篇交代：'.$item['topic'], 'verdict' => OpeningBrief::COVERAGE_LABELS[$item['coverage']] ?? $item['coverage'],
                 'note' => ($item['reason'] === '' ? '' : preg_replace('/。+$/u', '', $item['reason']).'。').'只作记录，不影响检查结论；没交代清楚时可在正文里手改或按批注重写。'], $opening),

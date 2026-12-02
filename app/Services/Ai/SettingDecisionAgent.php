@@ -4,6 +4,7 @@ namespace App\Services\Ai;
 
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\SettingSchema;
+use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -28,7 +29,8 @@ final class SettingDecisionAgent implements Agent, HasStructuredOutput
     {
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->characterCards ? SettingSchema::cardInstructions() : '')
-            .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions(decision: true) : '');
+            .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions(decision: true) : '')
+            .($this->options->socialOrder ? SocialOrder::settingInstructions() : '');
     }
 
     /** 自动创作决策不能违背作者原文，也不能伪称人工确认。 */
@@ -42,7 +44,7 @@ final class SettingDecisionAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return ['setting' => $schema->object(SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation))->withoutAdditionalProperties()->required(),
+        return ['setting' => $schema->object(SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder))->withoutAdditionalProperties()->required(),
             'answers' => $schema->array()->items($schema->string())->required()];
     }
 

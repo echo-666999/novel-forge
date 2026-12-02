@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Services\Pipeline\MasterOutline;
+use App\Services\Pipeline\SocialOrder;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 use Laravel\Ai\Attributes\MaxSteps;
@@ -26,7 +27,8 @@ final class MasterOutlineAgent implements Agent, HasStructuredOutput
     {
         $plan = $this->options->masterOutline;
 
-        return MasterOutline::instructions($plan['total'], $plan['threads'], $plan['foreshadows']).$this->options->templateInstructions;
+        return MasterOutline::instructions($plan['total'], $plan['threads'], $plan['foreshadows']).$this->options->templateInstructions
+            .($this->options->socialOrder ? SocialOrder::planInstructions() : '');
     }
 
     /** 总纲与分卷结构。

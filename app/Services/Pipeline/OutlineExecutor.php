@@ -49,6 +49,8 @@ final class OutlineExecutor implements StageExecutorInterface
             $options = $options->withOutlineRhythm($rhythm);
             // 设定带故事根基时：每批按主线目标阶梯安排，本批包含前三章时另按开篇交代清单安排前三章。
             $options = $options->withStoryFoundation(isset($stage->input['confirmed_setting']['opening_brief']));
+            // 确认设定里有社会秩序时：章纲按职权边界与时代常理安排。
+            $options = $options->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
             // 冻结了自动登记伏笔的计划：首批另列长程伏笔。
             $foreshadows = OutlineForeshadows::frozen($config) && $withRoadmap;
             $options = $options->withOutlineForeshadows($foreshadows);
@@ -107,7 +109,7 @@ final class OutlineExecutor implements StageExecutorInterface
     {
         $threads = OutlineThreads::frozen($config);
         $foreshadows = OutlineForeshadows::frozen($config);
-        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows);
+        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
         $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
         // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
