@@ -14,6 +14,7 @@ use App\Models\Chapter;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\User;
+use App\Services\Ai\TextRequestOptions;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\SettingExecutor;
@@ -26,6 +27,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use InvalidArgumentException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
@@ -119,6 +121,25 @@ class B02SettingTest extends TestCase
         $this->assertArrayNotHasKey('stage_models', $novel->fresh()->generation_config);
     }
 
+    /** 新书的设定请求冻结180秒等待，任务投到长超时队列且任务时限小于重投间隔；旧书冻结的80秒仍可执行。 */
+    public function test_new_books_freeze_long_setting_timeout(): void
+    {
+        $result = app(CreateNovelService::class)->createAndStart(self::input());
+        $this->assertSame(TextRequestOptions::SETTING_LONG_TIMEOUT, $result->novel->generation_config['timeout_seconds']);
+        $job = Queue::pushed(RunSettingJob::class)->sole();
+        $this->assertSame('redis_content_acceptance', $job->connection);
+        $this->assertGreaterThan(TextRequestOptions::SETTING_LONG_TIMEOUT, $job->timeout);
+        $this->assertLessThan(config('queue.connections.redis_content_acceptance.retry_after'), $job->timeout);
+        $this->assertSame(['redis', 85], [(new RunSettingJob(1, 'old'))->connection, (new RunSettingJob(1, 'old'))->timeout]);
+
+        $result->novel->update(['generation_config' => [...$result->novel->generation_config, 'timeout_seconds' => 80]]);
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(self::response(json_encode(self::setting())))]);
+        $job->handle(app(SettingExecutor::class));
+        $this->assertSame(80, CostLog::query()->sole()->request_parameters['timeout_seconds']);
+        $this->expectException(InvalidArgumentException::class);
+        TextRequestOptions::setting(0.7, true, 120);
+    }
+
     /** 冻结设置后经表单入队，真实执行只成功一次并停在大纲边界。 */
     public function test_creation_job_and_view_use_frozen_real_setting_without_simulated_followups(): void
     {
@@ -182,7 +203,7 @@ class B02SettingTest extends TestCase
         $this->assertSame(CostLog::query()->sole()->id, $stage->output['data']['cost_log_id']);
         $this->assertSame('unknown', $stage->cost['billing_status']);
         $this->assertNull($stage->cost['actual_cost']);
-        $this->assertSame(80, CostLog::query()->sole()->request_parameters['timeout_seconds']);
+        $this->assertSame(TextRequestOptions::SETTING_LONG_TIMEOUT, CostLog::query()->sole()->request_parameters['timeout_seconds']);
         $before = $stage->getRawOriginal();
         $job->handle(app(SettingExecutor::class));
         (new RunNovelPipelineJob($novel->id, true))->handle();

@@ -78,7 +78,7 @@ final class ChapterSubmissionService
             match ($run->step) {
                 'review' => SubmissionContract::review($data, $body, ReviewTiers::frozen($run)),
                 'ledger' => app(SubmissionValidator::class)->normalizeOpenItems($data, $body),
-                default => app(SubmissionValidator::class)->normalize($data, $body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run)),
+                default => self::repairedExtraction($run, app(SubmissionValidator::class)->normalize($data, $body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run))),
             };
         } catch (SubmissionRejection $exception) {
             return $exception->detail;
@@ -178,6 +178,8 @@ final class ChapterSubmissionService
                 $config['review_tier'] = $tier;
                 // 宽松与标准书同时冻结提取纠正：人物陈述被标成客观确认时改记为人物所信，不整章拦下。
                 $config['extraction_repair'] = SubmissionValidator::CATEGORY_REPAIR;
+                // 重复报埋设的伏笔改记为强化，同样只在宽松与标准书上冻结。
+                $config['foreshadow_repair'] = SubmissionValidator::FORESHADOW_REPAIR;
             }
             // 评审推理强度来自模型配置并冻结在本次准备中，避免将文本提示直接复制成阻塞结论。
             $reasoning = ModelProfiles::profile($model)['review_reasoning'];
@@ -405,7 +407,7 @@ final class ChapterSubmissionService
             $result = match ($purpose) {
                 'review' => SubmissionContract::review($data, $version->body, ReviewTiers::frozen($run)),
                 'ledger' => app(SubmissionValidator::class)->normalizeOpenItems($data, $version->body),
-                default => app(SubmissionValidator::class)->normalize($data, $version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run)),
+                default => self::repairedExtraction($run, app(SubmissionValidator::class)->normalize($data, $version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run))),
             };
         } catch (AiGenerationException $exception) {
             $log = $exception->costLogId === null ? null : CostLog::find($exception->costLogId);
@@ -640,7 +642,7 @@ final class ChapterSubmissionService
             $normalized = match ($purpose) {
                 'review' => SubmissionContract::review($raw, $run->version->body, ReviewTiers::frozen($run)),
                 'ledger' => app(SubmissionValidator::class)->normalizeOpenItems($raw, $run->version->body),
-                default => app(SubmissionValidator::class)->normalize($raw, $run->version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run)),
+                default => self::repairedExtraction($run, app(SubmissionValidator::class)->normalize($raw, $run->version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run))),
             };
             if (PlanningJson::hash($normalized) !== $artifact->result_hash) {
                 throw new InvalidArgumentException('ARTIFACT_RESPONSE_CHANGED');
@@ -733,11 +735,26 @@ final class ChapterSubmissionService
         return array_key_exists('open_items', $run->snapshot['content_sources']) ? OpenItemLedger::pendingIds($run->snapshot['content_sources']['open_items']) : null;
     }
 
+    /** 冻结了伏笔纠正的运行，提取结果整理后再把重复的埋设改记为强化；旧运行原样返回。
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private static function repairedExtraction(ChapterSubmissionRun $run, array $data): array
+    {
+        return SubmissionValidator::repairsForeshadows($run) ? SubmissionValidator::repairForeshadows($data, self::longRangeForeshadowContext($run)) : $data;
+    }
+
     /** 有长程伏笔时返回冻结上下文供确定性门禁使用，否则为空，旧验证结果保持不变。
      * @return array<string, mixed>|null
      */
     public static function longRangeForeshadowContext(ChapterSubmissionRun $run): ?array
     {
-        return self::longRangeForeshadowIds($run) === [] ? null : $run->snapshot['content_sources']['foreshadow_context'];
+        if (self::longRangeForeshadowIds($run) === []) {
+            return null;
+        }
+        $context = $run->snapshot['content_sources']['foreshadow_context'];
+
+        // 冻结了伏笔纠正的运行允许晚埋（还没到回收窗口时）；旧运行的门禁不变。
+        return SubmissionValidator::repairsForeshadows($run) ? [...$context, 'late_plant' => true] : $context;
     }
 }

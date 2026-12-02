@@ -25,14 +25,25 @@ class RunSettingJob implements ShouldQueue
     /** 重试必须由显式命令创建新尝试。 */
     public int $tries = 1;
 
-    /** 留出请求（扩展人物卡最长80秒）以外的记账时间，并小于 Redis 的90秒投递间隔。 */
+    /** 留出请求（扩展人物卡最长80秒）以外的记账时间，并小于 Redis 的90秒投递间隔；冻结了180秒等待的新书改投长超时队列。 */
     public int $timeout = 85;
 
     /** 请求令牌限制迟到消息及失败回调的归属，不携带创意或凭据。 */
-    public function __construct(public int $novelId, public string $invocationId)
+    public function __construct(public int $novelId, public string $invocationId, bool $extendedTimeout = false)
     {
-        $this->onConnection('redis');
+        $this->onConnection($extendedTimeout ? 'redis_content_acceptance' : 'redis');
+        if ($extendedTimeout) {
+            $this->timeout = 200;
+        }
         $this->afterCommit();
+    }
+
+    /** 本书设定请求是否冻结了长等待时间。
+     * @param  array<string, mixed>|null  $config
+     */
+    public static function extended(?array $config): bool
+    {
+        return (int) ($config['timeout_seconds'] ?? 0) > 80;
     }
 
     /** 显式选取真实设定执行器，不改变全局模拟绑定。 */

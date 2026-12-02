@@ -134,14 +134,15 @@ final class ChapterProductionStepper
     }
 
     /** 为当前章的失败步骤建立后继子运行，旧证据全部保留；评审驳回转为绑定原评审的定点修订。 */
-    public function prepareRetry(ProductionRun $run, Novel $novel, User $author, int $recoveryLimit, bool $confirmUnknown, bool $rewrite, ?string $model): void
+    public function prepareRetry(ProductionRun $run, Novel $novel, User $author, int $recoveryLimit, bool $confirmUnknown, bool $rewrite, ?string $model, bool $replan = false): void
     {
         $number = $run->artifacts['chapter_number'] ?? $run->start_chapter;
         if ($run->step === 'content') {
             $body = ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->latest('id')->first();
             // 已通过推进检查、待核对的候选由步骤机直接接手验收，不能再建修订运行改写已通过的正文。
             if ($body !== null && ! in_array($body->stop_reason, ['b04_accepted', 'awaiting_review'], true) && $body->status !== 'pending') {
-                app(ContentGenerationService::class)->recover($body->id, $author, '恢复自动生成，保留前序失败证据', executionLimit: $recoveryLimit, confirmUnknown: $confirmUnknown, rewrite: $rewrite, model: $model);
+                // 作者要求重新规划时，整章重写一并丢弃旧细纲（细纲本身漏排了章末钩子等问题时用）。
+                app(ContentGenerationService::class)->recover($body->id, $author, $replan ? '恢复自动生成，重新规划细纲并整章重写' : '恢复自动生成，保留前序失败证据', executionLimit: $recoveryLimit, confirmUnknown: $confirmUnknown, rewrite: $rewrite || $replan, model: $model, replan: $replan && (bool) ($body->config['enable_fine_outline'] ?? false));
             }
         } elseif ($run->step === 'submission') {
             $submission = ChapterSubmissionRun::where('novel_id', $novel->id)->whereHas('chapter', fn ($query) => $query->where('number', $number))->latest('id')->first();

@@ -168,14 +168,21 @@ final readonly class TextRequestOptions
 
     /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */
     /** 扩展人物卡每张约多一倍字段，输出上限与等待时间相应放宽，仍小于设定任务的执行时限。 */
-    public static function setting(float $temperature, bool $cards = false): self
+    public static function setting(float $temperature, bool $cards = false, ?int $timeoutSeconds = null): self
     {
         if (! is_finite($temperature) || $temperature < 0 || $temperature > 2) {
             throw new InvalidArgumentException('设定生成温度必须在0至2之间');
         }
+        // 扩展人物卡的设定输出约六千Token，DeepSeek约一分钟，GPT等模型常超过80秒；新书冻结180秒，旧书仍按80秒核对。
+        if ($cards && $timeoutSeconds !== null && ! in_array($timeoutSeconds, [80, self::SETTING_LONG_TIMEOUT], true)) {
+            throw new InvalidArgumentException('设定请求等待时间不合法');
+        }
 
-        return new self($cards ? 8192 : 4096, $cards ? 80 : 45, $temperature, true);
+        return new self($cards ? 8192 : 4096, $cards ? ($timeoutSeconds ?? 80) : 45, $temperature, true);
     }
+
+    /** 新书设定请求的等待时间（扩展人物卡）。 */
+    public const SETTING_LONG_TIMEOUT = 180;
 
     /** 冻结大纲单批范围和调用边界，不允许任意扩展 Schema 或批次大小。 */
     public static function outline(float $temperature, int $start, int $end, int $total, int $timeoutSeconds = 60): self

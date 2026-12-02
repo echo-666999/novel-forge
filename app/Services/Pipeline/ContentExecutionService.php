@@ -370,7 +370,9 @@ final class ContentExecutionService
             // 细纲action过长后的补发：给出实测字数，要求压缩为事件节拍。
             if (($fineError = $this->inRunRetry($run, 'fine')) !== null) {
                 $payload['previous_response_failure'] = $fineError;
-                $payload['retry_instruction'] = '上次细纲未通过，按previous_response_failure把每个场景的action压缩为'.ContentExecutionContract::PLAN_ACTION_CHARACTERS.'字以内的事件节拍，保留全部推进点与情节事实，其余字段要求不变。';
+                $payload['retry_instruction'] = str_starts_with($fineError, ContentExecutionContract::PLAN_HOOK_ERROR)
+                    ? '上次细纲未通过，按previous_response_failure调整场景顺序：最后一个场景写出章末钩子那一幕，保留全部推进点与情节事实，其余字段要求不变。'
+                    : '上次细纲未通过，按previous_response_failure把每个场景的action压缩为'.ContentExecutionContract::PLAN_ACTION_CHARACTERS.'字以内的事件节拍，保留全部推进点与情节事实，其余字段要求不变。';
             }
         }
         if ($step === 'check') {
@@ -618,7 +620,30 @@ final class ContentExecutionService
         // 替换文本与正文同样按段落列表校验分段规则，避免修订把对白重新塞回叙述段。
         $response = ContentExecutionContract::revisionText($response, $request['context']['budget']['complete_paragraphs'] ?? false);
 
-        return ContentSchema::body(['title' => $source->title, 'body' => ContentContinuationContract::revise($response, $source->body, $request['context']['findings'])]);
+        $revised = ContentSchema::body(['title' => $source->title, 'body' => ContentContinuationContract::revise($response, $source->body, $request['context']['findings'])]);
+        // 替换文字复述了范围外相邻段已写过的动作或对白时，带着位置补发一次，不让重复流到检查再被判不合格。
+        $repeats = self::introducedRepeats($source->body, $revised['body']);
+        if ($repeats !== []) {
+            throw new InvalidArgumentException('修订引入了重复原文：'.implode('；', $repeats).'。替换文字要接着前一段往下写，不要复述前后段已经写过的动作或对白');
+        }
+
+        return $revised;
+    }
+
+    /** 修订后新出现的连续相同原文（原稿里没有重复过的片段），按段对列出位置与片段，最多三处。
+     * @return list<string>
+     */
+    public static function introducedRepeats(string $before, string $after): array
+    {
+        $found = [];
+        foreach (ContentReadingAudit::inspect($after)['issues'] as $issue) {
+            if ($issue['type'] !== 'repeated_text' || mb_substr_count($before, $issue['evidence'][0]['quote']) > 1) {
+                continue;
+            }
+            $found[] = 'p'.$issue['evidence'][0]['paragraph'].'与p'.$issue['evidence'][1]['paragraph'].'都有「'.$issue['evidence'][0]['quote'].'」';
+        }
+
+        return array_slice($found, 0, 3);
     }
 
     /** 本运行内可按当前规则重新采用的已保存修订响应：从新到旧逐个复验，返回第一个通过的登记信息；都未通过时返回最近的失败原因。
@@ -896,7 +921,7 @@ final class ContentExecutionService
             // 修订的范围、问题编号、改动与格式规则未通过时都可补发一次；模型不一致不是修订内容问题。
             'revise' => ! str_starts_with($error, '响应模型') && $this->inRunRetry($run, 'revise', true) === null,
             // 细纲把正文写进action时补发一次，正文阶段就不必为照搬细纲反复修复。
-            'fine' => str_starts_with($error, ContentExecutionContract::PLAN_ACTION_ERROR) && $this->inRunRetry($run, 'fine', true) === null,
+            'fine' => (str_starts_with($error, ContentExecutionContract::PLAN_ACTION_ERROR) || str_starts_with($error, ContentExecutionContract::PLAN_HOOK_ERROR)) && $this->inRunRetry($run, 'fine', true) === null,
             default => false,
         };
     }
@@ -1060,6 +1085,11 @@ final class ContentExecutionService
             };
             if ($step === 'fine') {
                 ContentExecutionContract::budget($run->snapshot['novel']['chapter_length_policy'], $data, true);
+                // 章末钩子没排进最后一场时，在运行内重排一次细纲；已重排过或额度不够就照常接受，不让生产停下。
+                $hookProblem = ContentExecutionContract::hookPlacementProblem($data);
+                if ($hookProblem !== null && $this->inRunRetry($run, 'fine', true) === null && $this->hasRepairQuota($run, $novel)) {
+                    throw new InvalidArgumentException($hookProblem);
+                }
             }
         } catch (AiGenerationException $exception) {
             $log = $exception->costLogId === null ? null : CostLog::find($exception->costLogId);

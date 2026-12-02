@@ -5,6 +5,7 @@ namespace App\Services\Ai;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Log;
 use Laravel\Ai\AiManager;
 use Laravel\Ai\Exceptions\ProviderConnectionException;
 use Throwable;
@@ -49,6 +50,11 @@ final class OpenAiTextProvider implements TextProvider
             $http = $requestException?->response;
             $status = $http?->status();
             $unknown = $exception instanceof ProviderConnectionException || $exception instanceof ConnectionException || $status === null || $status === 408 || $status >= 500;
+            // 结果未知时留一条脱敏日志（异常类型与去掉密钥的消息），便于区分网络断连和本地组装请求时的异常。
+            if ($unknown) {
+                Log::warning('OpenAI 请求结果未知', ['exception' => $exception::class, 'status' => $status, 'model' => $model,
+                    'message' => mb_substr(preg_replace(['/sk-[A-Za-z0-9_\-]{8,}/', '/Bearer\s+\S+/i'], ['sk-***', 'Bearer ***'], $exception->getMessage()), 0, 300)]);
+            }
             $data = $http?->json();
             $evidence = new TextGenerationResult('', null, null, null,
                 ['input_tokens' => null, 'output_tokens' => null, 'cache_read_tokens' => null, 'cache_write_tokens' => null, 'reasoning_tokens' => null],

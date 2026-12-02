@@ -121,6 +121,10 @@ class B04ExecutionTest extends TestCase
                 if ($this->scenario === 'long_action' || ($this->scenario === 'long_action_once' && ! isset($payload['retry_instruction']))) {
                     $data['scenes'][1]['action'] = str_repeat('档案员拖延调阅，她逐项比对航线记录。', 20);
                 }
+                // 模拟章末钩子没排进最后一场：hook_once 在补发时给出合格细纲，hook_always 补发后仍漏。
+                if ($this->scenario === 'hook_always' || ($this->scenario === 'hook_once' && ! isset($payload['retry_instruction']))) {
+                    $data['scenes'][2]['action'] = '凭证据追查来信署名';
+                }
             } elseif ($step === 'draft') {
                 $this->assertArrayNotHasKey('available_anchors', $payload);
                 $this->assertArrayNotHasKey('last_attempt', $payload);
@@ -459,6 +463,8 @@ class B04ExecutionTest extends TestCase
         $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
         $this->assertSame('gpt-4.1', $run->config['draft_model']);
         $this->assertSame('gpt-4.1-nano', $run->config['fine_model']);
+        // 逐场景修复按正文模型的能力冻结。
+        $this->assertTrue($run->config['slot_repair']);
         $this->assertSame('gpt-4.1', ContentExecutionService::stepModel($run, 'draft'));
         $this->assertSame('gpt-4.1-nano', ContentExecutionService::stepModel($run, 'fine'));
         $this->assertSame($run->config['model'], ContentExecutionService::stepModel($run, 'check'));
@@ -498,6 +504,10 @@ class B04ExecutionTest extends TestCase
             $this->assertStringContainsString('本章线索：主推「追查旧航线」，兼顾「篡改者的布局」。本章视角人物是工头', $system);
             $this->assertStringContainsString('短切镜头（「篡改者的布局」）：工头连夜改了出港记录。', $system);
         }
+        // 细纲：短切镜头不能做最后一场，章末钩子那一幕排进最后一个场景。
+        $fine = CostLog::where('request_parameters->step', 'fine')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+        $this->assertStringContainsString('短切镜头不能做最后一个场景', $fine);
+        $this->assertStringContainsString('hook_transition的trigger那一幕排进最后一个场景的action', $fine);
         $this->assertStringNotContainsString('本章线索', CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         // 提示词重排：首稿写法要求在系统指令最前面，且只出现一次；细纲仍附在后面。
         $draft = CostLog::where('request_parameters->step', 'draft')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
@@ -568,6 +578,33 @@ class B04ExecutionTest extends TestCase
         $this->assertStringStartsWith(ContentExecutionContract::PLAN_ACTION_ERROR, $retry['previous_response_failure']);
         $this->assertArrayHasKey('retry_instruction', $retry);
         $this->assertEquals(B04ContentTest::fine()['scenes'], $run->fresh()->plan_data['scenes']);
+    }
+
+    /** 细纲最后一场没写到章末钩子时，同一运行内带着说明重排一次细纲；重排后合格照常写正文。 */
+    public function test_fine_hook_placement_is_retried_once_in_run(): void
+    {
+        $this->scenario = 'hook_once';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $fines = NovelStage::where('input->run_id', $run->id)->where('input->step', 'fine')->orderBy('id')->get();
+        $this->assertCount(2, $fines);
+        $this->assertSame(ContentExecutionService::IN_RUN_REPAIR, $fines[0]->output['data']['outcome']);
+        $this->assertStringStartsWith(ContentExecutionContract::PLAN_HOOK_ERROR.'：hook_transition的trigger是「发现签名指向仓库」', $fines[0]->output['data']['validation_error']);
+        $retry = self::promptPayload(CostLog::where('request_parameters->step', 'fine')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['user_prompt'], '冻结输入：');
+        $this->assertStringContainsString('最后一个场景写出章末钩子那一幕', $retry['retry_instruction']);
+        $this->assertEquals(B04ContentTest::fine()['scenes'], $run->fresh()->plan_data['scenes']);
+    }
+
+    /** 钩子位置只补发一次：重排后仍漏也照常接受细纲往下写，不让生产停下。 */
+    public function test_fine_hook_placement_is_accepted_after_one_retry(): void
+    {
+        $this->scenario = 'hook_always';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $this->assertSame(2, NovelStage::where('input->run_id', $run->id)->where('input->step', 'fine')->count());
+        $this->assertSame('凭证据追查来信署名', $run->fresh()->plan_data['scenes'][2]['action']);
     }
 
     /** 细纲补发每次运行只有一次：补发后仍超长即停下，不进入正文。 */

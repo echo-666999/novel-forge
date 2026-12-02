@@ -58,7 +58,7 @@ final class RetrySettingService
             return new NovelCreationResult($novel, true);
         }
         try {
-            Bus::dispatch(new RunSettingJob($novel->id, $token));
+            Bus::dispatch(new RunSettingJob($novel->id, $token, RunSettingJob::extended($novel->generation_config)));
 
             return new NovelCreationResult($novel->refresh(), true);
         } catch (Throwable $exception) {

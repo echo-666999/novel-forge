@@ -3,12 +3,14 @@
 namespace Tests\Unit;
 
 use App\Services\Pipeline\ContentExecutionContract;
+use App\Services\Pipeline\ContentExecutionService;
 use App\Services\Pipeline\ContentQualityContract;
 use App\Services\Pipeline\ContentReadabilityMetrics;
 use App\Services\Pipeline\ContentSchema;
 use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Tests\Feature\B04ContentTest;
 
 /** 字数反馈必须可用于后继修复，不能放宽冻结的场景限制。 */
 class ContentDraftBudgetTest extends TestCase
@@ -318,6 +320,50 @@ class ContentDraftBudgetTest extends TestCase
         $this->assertSame(implode("\n", $texts), $data['body']);
         $range = ['start_id' => 'p1', 'end_id' => 'p1', 'reason' => '修', 'addresses' => ['f1'], 'text' => [self::narration($texts[0])]];
         $this->assertSame($texts[0], ContentExecutionContract::revisionText(['ranges' => [$range]], true)['ranges'][0]['text']);
+    }
+
+    /** 细纲里不存在的推进点编号被丢掉，覆盖照常核验；丢完后钩子没有承接任何推进点时仍不合格。 */
+    public function test_fine_drops_unknown_point_ids(): void
+    {
+        $plan = B04ContentTest::fine();
+        $plan['scenes'][2]['point_ids'] = ['chapter-1-cutscene-C'];
+        $policy = ['min_characters' => 20, 'max_characters' => 300];
+        $this->assertSame([], ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true)['scenes'][2]['point_ids']);
+        $plan['hook_transition']['point_ids'] = ['chapter-1-cutscene-C'];
+        $this->expectException(InvalidArgumentException::class);
+        ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true);
+    }
+
+    /** 章末钩子位置：最后一场写的是别的戏时报出，写到钩子那一幕时通过；钩子太短不判断。 */
+    public function test_hook_placement_problem(): void
+    {
+        $plan = ['hook_transition' => ['trigger' => '周老实第二天从厂里回来，脸色不对，手里捏着一张盖红章的通知。'], 'scenes' => [
+            ['time' => '傍晚', 'place' => '灶间', 'action' => '周小麦试新灶。'],
+            ['time' => '当晚', 'place' => '灶间', 'action' => '周老实修灶，说明天去厂里问问政策。'],
+        ]];
+        $this->assertStringStartsWith(ContentExecutionContract::PLAN_HOOK_ERROR.'：hook_transition的trigger是「周老实第二天从厂里回来', ContentExecutionContract::hookPlacementProblem($plan));
+        $plan['scenes'][1]['action'] = '第二天傍晚周老实从厂里回来，脸色不对，把一张盖着红章的通知拍在灶台上。';
+        $this->assertNull(ContentExecutionContract::hookPlacementProblem($plan));
+        $this->assertNull(ContentExecutionContract::hookPlacementProblem([...$plan, 'hook_transition' => ['trigger' => '天亮']]));
+    }
+
+    /** 修订后新出现的连续相同原文被列出；原稿里本来就重复的片段不算。 */
+    public function test_introduced_repeats_only_reports_new_duplicates(): void
+    {
+        $before = "钱有福把条子往案板上一丢，冲两个跟班使个眼色。\n周小麦没接条子。";
+        $after = "钱有福把条子往案板上一丢，冲两个跟班使个眼色。\n钱有福把条子往案板上一丢，冲两个跟班使个眼色，又笑了笑。";
+        $this->assertSame(['p1与p2都有「钱有福把条子往案板上一丢」'], ContentExecutionService::introducedRepeats($before, $after));
+        $this->assertSame([], ContentExecutionService::introducedRepeats($after, $after));
+        $this->assertSame([], ContentExecutionService::introducedRepeats($before, $before));
+    }
+
+    /** 直角引号写的对白按弯引号接受并统一写回正文。 */
+    public function test_corner_bracket_quotes_are_normalized(): void
+    {
+        $texts = ['「姐，你就帮帮我呗。」周耀祖把碗往她手边一挪。', '她把锅铲一放，屋里一下子静了。'];
+        $data = ContentExecutionContract::body(['title' => '标题', 'paragraphs' => ['p1' => [self::dialogue($texts[0]), self::narration($texts[1])]]], ['slots' => ['p1'], 'min' => 1, 'max' => 200]);
+        $this->assertSame("“姐，你就帮帮我呗。”周耀祖把碗往她手边一挪。\n".$texts[1], $data['body']);
+        $this->assertSame('‘账本’', ContentExecutionContract::curlyQuotes('『账本』'));
     }
 
     /** 修订范围的段落列表按正文规则校验后拼成文本，交给范围替换；叙述夹带原话同样被拒绝。 */

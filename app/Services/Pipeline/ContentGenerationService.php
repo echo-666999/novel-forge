@@ -621,7 +621,7 @@ final class ContentGenerationService
         return app(ContentExecutionService::class)->recordReading($id, $author, $accepted, $notes);
     }
 
-    /** 按步骤选模型：细纲模型与正文模型（首稿、场景修复与修订）与主模型不同时冻结进运行，正文模型的输出容量随之冻结。
+    /** 按步骤选模型：细纲模型与正文模型（首稿、场景修复与修订）与主模型不同时冻结进运行，正文模型的输出容量与逐场景修复能力随之冻结。
      * @param  array<string, mixed>  $config
      * @return array<string, mixed>
      */
@@ -632,6 +632,8 @@ final class ContentGenerationService
         }
         if ($draftModel !== null && $draftModel !== $config['model']) {
             $config['draft_model'] = $draftModel;
+            // 逐场景修复是首稿的修复方式，按正文模型的能力冻结；验收分支沿用原行为。
+            $config['slot_repair'] = ModelProfiles::profile($draftModel)['slot_repair'] || ($config['slot_repair'] && ! ModelProfiles::profile($config['model'])['slot_repair']);
             $draftTokens = ModelProfiles::extendedOutputTokens($draftModel);
             if ($draftTokens !== null) {
                 $config['draft_max_output_tokens'] = $draftTokens;

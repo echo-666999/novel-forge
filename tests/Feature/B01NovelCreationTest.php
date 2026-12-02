@@ -89,7 +89,7 @@ class B01NovelCreationTest extends TestCase
         $this->assertSame(NovelStatus::Pending, $novel->status);
         $this->assertSame(0, $novel->execution_count);
         $this->assertSame(0, $novel->stages()->count());
-        Queue::assertPushed(RunSettingJob::class, fn (RunSettingJob $job): bool => $job->novelId === $novel->id && $job->connection === 'redis');
+        Queue::assertPushed(RunSettingJob::class, fn (RunSettingJob $job): bool => $job->novelId === $novel->id && $job->connection === 'redis_content_acceptance');
         Queue::assertNotPushed(RunNovelPipelineJob::class);
         // Filament 提交锁在跳转前阻止同一组件再次创建，禁用“创建并继续”。
         $page->call('create');

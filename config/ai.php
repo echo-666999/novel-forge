@@ -90,7 +90,8 @@ return [
         'gpt-4.1' => [
             'label'                  => 'GPT-4.1',
             'provider'               => 'openai',
-            'selectable'             => true
+            'selectable'             => true,
+            'slot_repair'            => true
         ],
         'gpt-4.1-mini' => [
             'label'                  => 'GPT-4.1 Mini',

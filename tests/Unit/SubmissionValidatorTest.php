@@ -254,6 +254,33 @@ class SubmissionValidatorTest extends TestCase
         }
     }
 
+    /** 伏笔纠正：已埋设的伏笔又报埋设时改记为强化并通过门禁；未埋设、窗口已过或其他动作不变，没有上下文时原样返回。 */
+    public function test_duplicate_plant_is_repaired_to_reinforce(): void
+    {
+        $validator = new SubmissionValidator;
+        $context = fn (string $status, int $chapter): array => ['chapter_number' => $chapter, 'items' => [['id' => 52, 'status' => $status, 'plant_chapter' => 2, 'payoff_from' => 48, 'payoff_to' => 58, 'must_payoff' => false]]];
+        $data = ['events' => [], 'foreshadows' => [['foreshadow_id' => 52, 'action' => 'plant', 'evidence' => [], 'explanation' => '卤方残页又被翻到']]];
+
+        $repaired = SubmissionValidator::repairForeshadows($data, $context('planted', 3));
+        $this->assertSame(['reinforce', 'plant'], [$repaired['foreshadows'][0]['action'], $repaired['foreshadows'][0]['repaired_from']]);
+        $this->assertSame([], $validator->foreshadowErrors($repaired, $context('planted', 3)));
+        $this->assertSame([['code' => 'FORESHADOW_TRANSITION_INVALID', 'reference' => 'foreshadow-52']], $validator->foreshadowErrors($data, $context('planted', 3)));
+        $this->assertSame($data, SubmissionValidator::repairForeshadows($data, $context('planned', 2)));
+        $this->assertSame($data, SubmissionValidator::repairForeshadows($data, $context('reinforced', 59)));
+        $this->assertSame($data, SubmissionValidator::repairForeshadows($data, null));
+    }
+
+    /** 晚埋：计划章没写到、之后补埋，冻结了纠正（late_plant）且还没到回收窗口时接受；没冻结或已进入回收窗口仍拦下。 */
+    public function test_late_plant_is_accepted_before_payoff_window(): void
+    {
+        $validator = new SubmissionValidator;
+        $context = fn (int $chapter, bool $late): array => ['chapter_number' => $chapter, 'late_plant' => $late, 'items' => [['id' => 56, 'status' => 'planned', 'plant_chapter' => 13, 'payoff_from' => 41, 'payoff_to' => 46, 'must_payoff' => false]]];
+        $plant = ['foreshadows' => [['foreshadow_id' => 56, 'action' => 'plant']]];
+        $this->assertSame([], $validator->foreshadowErrors($plant, $context(14, true)));
+        $this->assertSame([['code' => 'FORESHADOW_TRANSITION_INVALID', 'reference' => 'foreshadow-56']], $validator->foreshadowErrors($plant, $context(14, false)));
+        $this->assertSame([['code' => 'FORESHADOW_TRANSITION_INVALID', 'reference' => 'foreshadow-56']], $validator->foreshadowErrors($plant, $context(41, true)));
+    }
+
     /** 回收窗口内尚未回收时仍可强化；窗口结束后不能强化，回收也不能早于窗口。 */
     public function test_reinforce_is_allowed_until_payoff_window_ends(): void
     {

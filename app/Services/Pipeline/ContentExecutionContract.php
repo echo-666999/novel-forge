@@ -68,6 +68,51 @@ final class ContentExecutionContract
     /** 细纲action过长的错误前缀，同一运行内据此补发一次细纲请求。 */
     public const PLAN_ACTION_ERROR = '细纲场景action过长';
 
+    public const PLAN_HOOK_ERROR = '细纲最后一个场景没有写到章末钩子';
+
+    /** 最后一个场景至少要覆盖钩子文字中这么多比例的相邻两字。 */
+    public const PLAN_HOOK_COVERAGE = 0.3;
+
+    /** 章末钩子是否排进了最后一个场景：按字面比对 hook_transition.trigger 与最后一场各字段的相邻两字，覆盖不足时返回问题说明。
+     * 只是字面近似，用来发现"钩子只写在 hook_transition 里、最后一场是别的戏"的情况。
+     *
+     * @param  array<string, mixed>  $plan
+     */
+    public static function hookPlacementProblem(array $plan): ?string
+    {
+        $trigger = (string) ($plan['hook_transition']['trigger'] ?? '');
+        $last = end($plan['scenes']);
+        if (! is_array($last)) {
+            return null;
+        }
+        $pairs = self::characterPairs($trigger);
+        if (count($pairs) < 4) {
+            return null;
+        }
+        $scene = implode('', array_map(fn (mixed $value): string => is_string($value) ? $value : '', $last));
+        $covered = count(array_filter($pairs, fn (string $pair): bool => str_contains($scene, $pair)));
+        if ($covered / count($pairs) >= self::PLAN_HOOK_COVERAGE) {
+            return null;
+        }
+
+        return self::PLAN_HOOK_ERROR.'：hook_transition的trigger是「'.preg_replace('/。+$/u', '', $trigger).'」，最后一个场景（'.($last['time'] ?? '').'，'.($last['place'] ?? '').'）却在写别的事。'
+            .'把trigger那一幕排进最后一个场景的action，时间、地点按trigger推进（例如要到第二天就写到第二天）；短切镜头放到前面两个主场景之间。';
+    }
+
+    /** 文字里去掉标点和空白后的相邻两字，去重。
+     * @return list<string>
+     */
+    private static function characterPairs(string $text): array
+    {
+        $chars = preg_split('//u', preg_replace('/[\p{P}\p{S}\s]+/u', '', $text), -1, PREG_SPLIT_NO_EMPTY);
+        $pairs = [];
+        for ($index = 0; $index < count($chars) - 1; $index++) {
+            $pairs[$chars[$index].$chars[$index + 1]] = true;
+        }
+
+        return array_keys($pairs);
+    }
+
     /** 细纲场景中服务于写戏的字段；v14细纲没有这些字段，复用时只读兼容。 */
     public const DRAMA_FIELDS = ['goal', 'obstacle', 'emotional_beat', 'key_dialogue'];
 
@@ -205,7 +250,7 @@ final class ContentExecutionContract
         if ($step === 'fine' && isset($context['scene_range'])) {
             $range = $context['scene_range'];
 
-            return $instructions.'scenes必须有'.$range['min'].'至'.$range['max'].'个场景，本章篇幅下每个场景约需'.self::SCENE_CHARACTERS.'字以上才能写透，不要排更多场景赶路。每个场景都必须填写goal、obstacle、emotional_beat和key_dialogue，不能留空。'
+            return $instructions.'scenes必须有'.$range['min'].'至'.$range['max'].'个场景，本章篇幅下每个场景约需'.self::SCENE_CHARACTERS.'字以上才能写透，不要排更多场景赶路。每个场景都必须填写goal、obstacle、emotional_beat和key_dialogue，不能留空。章末钩子要在场景里发生：hook_transition的trigger那一幕排进最后一个场景的action，正文写到这一幕收尾；不能只写在hook_transition里，也不能在它后面再接别的场景。'
                 // 细纲写成成段叙述时，正文会逐字照搬而被质量门禁拦下，因此细纲只给节拍。
                 .'细纲是写作提纲，不是正文：action只按先后列出本场事件节拍（谁做了什么、得到什么结果），约'.self::PLAN_ACTION_CHARACTERS.'字以内，超过'.self::PLAN_ACTION_LIMIT.'字整份细纲无效；不写神态、小动作、环境描写和成句台词，这些留给正文。goal、obstacle、emotional_beat、change各用一两句概括，不写成可以直接放进正文的叙述句。正文与细纲连续'.ContentQualityContract::PLAN_COPY_CHARACTERS.'字相同会被判为照搬。前文固定指令中的场景数量或字段与此处不一致时，以此处为准。'
                 .(($context['scene_state'] ?? false) === true ? self::SCENE_STATE_FINE : '')
@@ -664,6 +709,15 @@ final class ContentExecutionContract
     public static function fine(array $data, array $pointIds, array $policy, bool $sceneState = false, bool $styleRules = false): array
     {
         $range = self::sceneRange($policy, $styleRules);
+        // 模型偶尔给短切镜头等场景编出不存在的推进点编号：未知编号没有含义，丢掉不损失信息，推进点覆盖仍照常核验。
+        foreach (is_array($data['scenes'] ?? null) ? $data['scenes'] : [] as $index => $scene) {
+            if (is_array($scene) && is_array($scene['point_ids'] ?? null)) {
+                $data['scenes'][$index]['point_ids'] = array_values(array_filter($scene['point_ids'], fn (mixed $id): bool => in_array($id, $pointIds, true)));
+            }
+        }
+        if (is_array($data['hook_transition']['point_ids'] ?? null)) {
+            $data['hook_transition']['point_ids'] = array_values(array_filter($data['hook_transition']['point_ids'], fn (mixed $id): bool => in_array($id, $pointIds, true)));
+        }
         $data = ContentSchema::fine($data, $pointIds, minScenes: $range['min']);
         if (count($data['scenes']) < $range['min'] || count($data['scenes']) > $range['max']) {
             throw new InvalidArgumentException('本章篇幅应规划'.$range['min'].'至'.$range['max'].'个场景，实际'.count($data['scenes']).'个');
@@ -827,6 +881,9 @@ final class ContentExecutionContract
                 throw new InvalidArgumentException($position.'必须是只含kind与text两个字段的对象，例如{"kind":"narration","text":"……"}');
             }
             ContentSchema::text($paragraph['text']);
+            // 部分模型（如 GPT）用直角引号写对白：统一换成弯引号再按同一规则校验，全书引号风格一致。
+            $paragraph['text'] = self::curlyQuotes($paragraph['text']);
+            $paragraphs[$index] = $paragraph;
             if (preg_match('/[\s#*_`~>]/u', $paragraph['text']) === 1) {
                 $errors[] = $position.'不得含换行、其他空白或Markdown';
             }
@@ -905,6 +962,12 @@ final class ContentExecutionContract
         }
 
         return implode("\n", array_map(fn (mixed $paragraph): string => is_array($paragraph) && is_string($paragraph['text'] ?? null) ? $paragraph['text'] : '', $paragraphs));
+    }
+
+    /** 直角引号「」『』换成弯引号“”‘’，其余文字不变。 */
+    public static function curlyQuotes(string $text): string
+    {
+        return strtr($text, ['「' => '“', '」' => '”', '『' => '‘', '』' => '’']);
     }
 
     /** 叙述段不得夹带人物原话；引号内带句读的视为说出口的话，短称谓或标题引号不受限。 */

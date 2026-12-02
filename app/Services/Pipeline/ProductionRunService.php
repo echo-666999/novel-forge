@@ -290,7 +290,7 @@ final class ProductionRunService
     }
 
     /** 恢复原子领取，两个后台请求不能同时创建后继或修改运行状态。 */
-    public function retry(int $id, User $author, bool $confirmUnknown = false, bool $rewrite = false, ?string $model = null): ProductionRun
+    public function retry(int $id, User $author, bool $confirmUnknown = false, bool $rewrite = false, ?string $model = null, bool $replan = false): ProductionRun
     {
         $run = ProductionRun::findOrFail($id);
         $run->assertDelegation($run->novel_id, $author->id);
@@ -301,7 +301,7 @@ final class ProductionRunService
             throw new InvalidArgumentException('只能恢复已停止的自动流程');
         }
         try {
-            return $this->prepareRetry($id, $author, $confirmUnknown, $rewrite, $model);
+            return $this->prepareRetry($id, $author, $confirmUnknown, $rewrite, $model, $replan);
         } catch (Throwable $error) {
             ProductionRun::whereKey($id)->where('status', 'recovering')->update(['status' => 'failed']);
             throw $error;
@@ -309,7 +309,7 @@ final class ProductionRunService
     }
 
     /** 显式恢复保留所有旧证据；未知响应必须额外确认，不自动无限重放。 */
-    private function prepareRetry(int $id, User $author, bool $confirmUnknown, bool $rewrite, ?string $model): ProductionRun
+    private function prepareRetry(int $id, User $author, bool $confirmUnknown, bool $rewrite, ?string $model, bool $replan = false): ProductionRun
     {
         $run = ProductionRun::findOrFail($id);
         $run->assertDelegation($run->novel_id, $author->id);
@@ -333,9 +333,9 @@ final class ProductionRunService
                 app(OutlineGenerationService::class)->continue($plan->id, $confirmUnknown, $recoveryLimit, '恢复自动生成', $author->id);
             }
         } elseif (in_array($run->step, ChapterProductionStepper::STEPS, true)) {
-            $this->stepper->prepareRetry($run, $novel, $author, $recoveryLimit, $confirmUnknown, $rewrite, $model);
+            $this->stepper->prepareRetry($run, $novel, $author, $recoveryLimit, $confirmUnknown, $rewrite, $model, $replan);
         }
-        $run->update(['status' => 'pending', 'error' => null, 'history' => [...$run->history, ['action' => 'retry', 'operator_id' => $author->id, 'confirm_unknown' => $confirmUnknown, 'confirmed_unknown_log_ids' => $confirmUnknown ? CostLog::where('novel_id', $novel->id)->where('status', 'unknown')->pluck('id')->all() : [], 'rewrite' => $rewrite, 'model' => $model, 'at' => now()->toIso8601String()]]]);
+        $run->update(['status' => 'pending', 'error' => null, 'history' => [...$run->history, ['action' => 'retry', 'operator_id' => $author->id, 'confirm_unknown' => $confirmUnknown, 'confirmed_unknown_log_ids' => $confirmUnknown ? CostLog::where('novel_id', $novel->id)->where('status', 'unknown')->pluck('id')->all() : [], 'rewrite' => $rewrite, ...($replan ? ['replan' => true] : []), 'model' => $model, 'at' => now()->toIso8601String()]]]);
 
         return $run;
     }

@@ -83,6 +83,9 @@ class C01SequenceTest extends TestCase
     /** 在第五章模拟独立评审拒绝，验证提交边界。 */
     private bool $rejectFifthReview = false;
 
+    /** 第四章推进检查持续不通过，验证正文停下后重新规划细纲的恢复入口。 */
+    private bool $failFourthCheck = false;
+
     /** 第九章首次提取制造硬校验失败，验证恢复保持既有总额度。 */
     private bool $rejectNinthExtraction = false;
 
@@ -270,6 +273,12 @@ class C01SequenceTest extends TestCase
                     }
                     unset($scene);
                     $data['hook_transition']['point_ids'] = $ids;
+                    $response['output'][0]['content'][0]['text'] = PlanningJson::encode($data);
+                }
+                if ($this->failFourthCheck && $number === 4 && ($log->request_parameters['step'] ?? null) === 'check') {
+                    $data = json_decode($response['output'][0]['content'][0]['text'], true);
+                    $data['hook'] = [...$data['hook'], 'met' => false, 'reason' => '隔离：章末钩子没有写到'];
+                    $data['points'] = array_map(fn (array $point): array => [...$point, 'met' => false], $data['points']);
                     $response['output'][0]['content'][0]['text'] = PlanningJson::encode($data);
                 }
 
@@ -791,6 +800,36 @@ class C01SequenceTest extends TestCase
         $this->assertSame('revise', $repair->next_step);
         $this->assertSame(Chapter::where('number', 5)->sole()->current_candidate_version_id, $repair->config['submission_review']['version_id']);
         $this->assertSame($before, $service->requestCount($resumed));
+    }
+
+    /** 正文检查反复不通过而停下时，作者可在恢复时要求重新规划细纲：新运行丢弃旧细纲从细纲开始整章重写，之后照常提交。 */
+    public function test_content_failure_can_retry_with_new_fine_outline(): void
+    {
+        $this->failFourthCheck = true;
+        $service = app(ProductionRunService::class);
+        $author = User::factory()->create();
+        $run = $service->start([...B02SettingTest::input(), 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 10);
+        for ($i = 0; $i < 80 && $run->status === 'pending'; $i++) {
+            $run = $service->advance($run->id);
+        }
+        $this->assertSame(['failed', 'content'], [$run->status, $run->step]);
+        $this->assertSame(4, $run->artifacts['chapter_number']);
+        // 自动恢复已用过一次，停在这一章最新的运行上；它沿用旧细纲。
+        $failed = ChapterGenerationRun::whereHas('chapter', fn ($q) => $q->where('number', 4))->latest('id')->firstOrFail();
+        $this->assertNotNull($failed->plan_data);
+
+        $this->failFourthCheck = false;
+        $resumed = $service->retry($run->id, $author, replan: true);
+        $replanned = ChapterGenerationRun::whereHas('chapter', fn ($q) => $q->where('number', 4))->latest('id')->firstOrFail();
+        $this->assertSame($failed->id, $replanned->parent_run_id);
+        $this->assertSame('fine', $replanned->next_step);
+        $this->assertNull($replanned->plan_data);
+        $this->assertTrue(collect($resumed->history)->last()['replan']);
+        $run = $resumed;
+        for ($i = 0; $i < 80 && $run->status === 'pending'; $i++) {
+            $run = $service->advance($run->id);
+        }
+        $this->assertSame('completed', $run->status, $run->error ?? '');
     }
 
     /** 章纲与前文冲突时：作者修订未提交章节的章纲，整章重写按修订冻结并继续提交；原章纲、旧快照和已提交章节不变。 */

@@ -180,10 +180,10 @@ class ViewNovelRun extends Page implements HasTable
         return [
             Action::make('retryAutomaticFirstChapter')->label('恢复自动生成')->visible(fn (): bool => ($this->automation()?->status === 'failed' || ($this->automation()?->status === 'running' && $this->automation()?->lease_expires_at?->isPast())))
                 ->modalDescription('保留已有产物与费用，从失败断点恢复；之后继续在原授权范围内自动生成并正式提交。')
-                ->schema([Checkbox::make('confirm_unknown')->label('已核查未知响应，接受可能重复计费')->default(false), Checkbox::make('rewrite')->label('正文恢复时授权整章重写为新版本，保留旧正文')->default(false), Select::make('model')->label('本次正文或提交恢复模型（可选）')->options(ModelProfiles::options())->native(false)->placeholder('沿用原运行模型')])
+                ->schema([Checkbox::make('confirm_unknown')->label('已核查未知响应，接受可能重复计费')->default(false), Checkbox::make('rewrite')->label('正文恢复时授权整章重写为新版本，保留旧正文')->default(false), Checkbox::make('replan')->label('同时重新生成本章细纲（细纲漏排了章末钩子或场景安排有误时用；会整章重写）')->default(false), Select::make('model')->label('本次正文或提交恢复模型（可选）')->options(ModelProfiles::options())->native(false)->placeholder('沿用原运行模型')])
                 ->action(fn (array $data) => $this->control(function () use ($data): void {
                     $service = app(ProductionRunService::class);
-                    $run = $service->retry($this->automation()->id, Filament::auth()->user(), (bool) ($data['confirm_unknown'] ?? false), (bool) ($data['rewrite'] ?? false), filled($data['model'] ?? null) ? $data['model'] : null);
+                    $run = $service->retry($this->automation()->id, Filament::auth()->user(), (bool) ($data['confirm_unknown'] ?? false), (bool) ($data['rewrite'] ?? false), filled($data['model'] ?? null) ? $data['model'] : null, (bool) ($data['replan'] ?? false));
                     $service->dispatch($run);
                 })),
             Action::make('pauseRun')->label('暂停运行')->visible(fn (): bool => in_array($this->getRecord()->status, [NovelStatus::Pending, NovelStatus::Running], true))

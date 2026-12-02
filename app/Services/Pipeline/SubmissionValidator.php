@@ -12,6 +12,40 @@ final class SubmissionValidator
     /** 提取纠正协议：宽松与标准书把被标成客观确认的人物陈述改记为人物所信，不再整章拦下。 */
     public const CATEGORY_REPAIR = 'c-extraction-repair-v1';
 
+    /** 伏笔纠正：已埋设的伏笔又报了埋设时改记为强化，不整章拦下。 */
+    public const FORESHADOW_REPAIR = 'c-foreshadow-repair-v1';
+
+    /** 运行是否冻结了伏笔纠正。 */
+    public static function repairsForeshadows(ChapterSubmissionRun $run): bool
+    {
+        return ($run->config['foreshadow_repair'] ?? null) === self::FORESHADOW_REPAIR;
+    }
+
+    /** 伏笔纠正：本章冻结上下文里已埋设或已强化、仍在回收窗口内的伏笔，模型又报了埋设（重复写到这条线索），改记为强化；
+     * 动作与解释之外的内容不变，旧运行不调用。
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>|null  $context
+     * @return array<string, mixed>
+     */
+    public static function repairForeshadows(array $data, ?array $context): array
+    {
+        if (! isset($data['foreshadows']) || $context === null) {
+            return $data;
+        }
+        $items = collect($context['items'] ?? [])->keyBy('id');
+        $chapter = (int) ($context['chapter_number'] ?? 0);
+        foreach ($data['foreshadows'] as $index => $entry) {
+            $item = $items->get($entry['foreshadow_id']);
+            if ($entry['action'] === 'plant' && $item !== null && isset($item['payoff_to'])
+                && in_array($item['status'] ?? null, ['planted', 'reinforced'], true) && $chapter <= (int) $item['payoff_to']) {
+                $data['foreshadows'][$index] = [...$entry, 'action' => 'reinforce', 'repaired_from' => 'plant'];
+            }
+        }
+
+        return $data;
+    }
+
     /** 运行是否冻结了提取纠正。 */
     public static function repairsCategories(ChapterSubmissionRun $run): bool
     {
@@ -235,7 +269,8 @@ final class SubmissionValidator
             }
             $declared[$entry['foreshadow_id']] = $entry['action'];
             $valid = match ($entry['action']) {
-                'plant' => $item['status'] === 'planned' && $chapter <= $item['plant_chapter'],
+                // 冻结了伏笔纠正的运行允许晚埋：计划章没写到、之后补埋，只要还没到回收窗口。
+                'plant' => $item['status'] === 'planned' && ($chapter <= $item['plant_chapter'] || (($context['late_plant'] ?? false) === true && $chapter < $item['payoff_from'])),
                 // 回收窗口内尚未回收时仍可强化，线索可以继续累积；窗口结束后不再接受强化。
                 'reinforce' => in_array($item['status'], ['planted', 'reinforced'], true) && $chapter <= $item['payoff_to'],
                 'payoff' => in_array($item['status'], ['planted', 'reinforced'], true) && $chapter >= $item['payoff_from'] && $chapter <= $item['payoff_to'],
