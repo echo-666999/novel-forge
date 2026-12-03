@@ -22,7 +22,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -166,14 +166,27 @@ final readonly class TextRequestOptions
 
     /** 全书大纲：单次结构化请求，输出总纲与分卷；章数越多分卷越多，输出上限放到16384。
      */
-    public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180, bool $units = false): self
+    public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180, bool $units = false, bool $coarse = false): self
     {
         self::setting($temperature);
         if ($total < 1 || ! in_array($timeoutSeconds, [60, 180], true)) {
             throw new InvalidArgumentException('全书大纲参数不合法');
         }
 
-        return new self(16384, $timeoutSeconds, $temperature, false, masterOutline: ['total' => $total, 'threads' => $threads, 'foreshadows' => $foreshadows, 'units' => $units]);
+        return new self(16384, $timeoutSeconds, $temperature, false, masterOutline: ['total' => $total, 'threads' => $threads, 'foreshadows' => $foreshadows, 'units' => $units, 'coarse' => $coarse]);
+    }
+
+    /** 细卷纲：为一卷划分单元，一次请求。
+     * @param  array<string, mixed>  $volume  本卷粗卷纲（含起止章）
+     */
+    public static function volumeDetail(float $temperature, array $volume, bool $threads, int $timeoutSeconds = 180): self
+    {
+        self::setting($temperature);
+        if (! in_array($timeoutSeconds, [60, 180], true) || (int) ($volume['start'] ?? 0) < 1 || (int) ($volume['end'] ?? 0) < (int) $volume['start']) {
+            throw new InvalidArgumentException('细卷纲参数不合法');
+        }
+
+        return new self(8192, $timeoutSeconds, $temperature, false, volumeDetail: ['volume' => $volume, 'threads' => $threads]);
     }
 
     /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */
@@ -238,6 +251,11 @@ final readonly class TextRequestOptions
 
         if ($this->chapterStep !== null) {
             return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => $this->chapterVersion(), 'strict' => true, 'step' => $this->chapterStep];
+        }
+
+        if ($this->volumeDetail !== null) {
+            return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => MasterOutline::DETAIL_VERSION, 'strict' => true,
+                'volume' => ['start' => (int) $this->volumeDetail['volume']['start'], 'end' => (int) $this->volumeDetail['volume']['end']]];
         }
 
         if ($this->masterOutline !== null) {

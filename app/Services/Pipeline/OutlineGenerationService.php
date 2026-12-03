@@ -14,6 +14,7 @@ use App\Models\NovelOutlinePlan;
 use App\Models\NovelSettingConfirmation;
 use App\Models\NovelStage;
 use App\Models\ProductionRun;
+use App\Models\StoryStructureVersion;
 use App\Models\User;
 use App\Services\Ai\TextRequestOptions;
 use App\Settings\GeneralSettings;
@@ -81,7 +82,9 @@ final class OutlineGenerationService
                     // 手动模式生成全书大纲后暂停，作者在卷弧规划页审阅或修改分卷后再继续；自动模式直接继续。
                     ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production, ...($masterModel === $model ? [] : ['master_model' => $masterModel]),
                         // 新书按单元滚动：卷内分单元，章纲按单元生成，只领先若干单元。
-                        ...(MasterOutline::units($novel->generation_config) ? ['unit_rolling' => MasterOutline::UNIT_VERSION] : [])]
+                        ...(MasterOutline::units($novel->generation_config) ? ['unit_rolling' => MasterOutline::UNIT_VERSION] : []),
+                        // 新书粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲，进入每卷前再细化出单元。
+                        ...(MasterOutline::detail($novel->generation_config) ? ['volume_detail' => MasterOutline::DETAIL_VERSION] : [])]
                         // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                         : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -201,6 +204,27 @@ final class OutlineGenerationService
 
             return [$novel, $stage];
         }
+        // 两段生成：要写的章所在的卷还没细化时，先单独请求这一卷的细卷纲。
+        if (MasterOutline::detail($plan->config) && $plan->roadmap !== null && ($detail = $this->pendingVolumeDetail($novel, $plan)) !== null) {
+            $previous = $novel->stages()->where('stage', Stage::Outline->value)->where('status', StageStatus::Completed->value)->where('input->outline_plan_id', $plan->id)->latest('id')->first();
+            $stage = $novel->stages()->create([
+                'stage' => Stage::Outline, 'status' => StageStatus::Running,
+                'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
+                'input' => [...$plan->snapshot, ...app(SocialOrderVersions::class)->outlineOverride($novel, $plan->snapshot), 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'volume_detail',
+                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $plan->config,
+                    'range' => ['start' => $detail['volume']['start'], 'end' => $detail['volume']['end'], 'total' => $plan->target_chapters],
+                    'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'volume_detail' => $detail,
+                    'previous_chapters' => $plan->chapters()->where('chapter_number', '>=', max(1, $plan->next_chapter - 10))->orderBy('chapter_number')->get()
+                        ->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'title', 'summary', 'hook']))->all(),
+                    'previous_stage_id' => $previous?->id ?? $plan->confirmation->source_stage_id,
+                    'execution' => ['execution_count' => $novel->execution_count + 1, 'max_execution_count' => $novel->max_execution_count]],
+                'started_at' => now(),
+            ]);
+            $novel->update(['status' => NovelStatus::Running, 'execution_count' => $novel->execution_count + 1]);
+            $plan->update(['status' => 'running']);
+
+            return [$novel, $stage];
+        }
         $start = $plan->next_chapter;
         $end = min($start + ($start === 1 ? (int) ($plan->config['first_batch_size'] ?? 10) : 10) - 1, $plan->target_chapters);
         // 按卷滚动：一批不跨卷，也不超过本轮要生成到的章节。
@@ -268,7 +292,16 @@ final class OutlineGenerationService
         if ($plan->invocation_id !== $token || $plan->status !== 'running' || $stage->status !== StageStatus::Running || data_get($stage->input, 'invocation_id') !== $token || $novel->status !== NovelStatus::Running || $novel->current_stage !== Stage::Outline) {
             return null;
         }
-        if ($result->succeeded) {
+        $detailed = $result->succeeded && ($stage->input['mode'] ?? null) === 'volume_detail';
+        if ($detailed) {
+            // 细卷纲：本卷单元存进新的冻结卷弧规划；第一卷章纲生成到第几个单元末，之后每次一个单元。章纲进度和延续摘要不变。
+            $volume = $stage->input['volume_detail']['volume'];
+            $units = $result->output['volume_units'];
+            app(StoryStructure::class)->saveVolumeUnits($novel, User::findOrFail($plan->confirmation->confirmed_by), (int) $volume['start'], $units);
+            $lead = $plan->next_chapter === 1 ? MasterOutline::LEAD_UNITS : 1;
+            $plan->outline_through = max((int) $plan->outline_through, (int) $units[min($lead, count($units)) - 1]['end']);
+        }
+        if ($result->succeeded && ! $detailed) {
             foreach ($result->output['chapters'] as $chapter) {
                 NovelOutlineChapter::query()->create(['outline_plan_id' => $plan->id, 'source_stage_id' => $stage->id, ...$chapter]);
             }
@@ -280,8 +313,12 @@ final class OutlineGenerationService
                 $plan->handoff = null;
                 app(StoryStructure::class)->saveGenerated($novel, User::findOrFail($plan->confirmation->confirmed_by), $result->output['volumes']);
                 // 按单元滚动只生成到第几个单元末，否则生成到第二卷末。
-                $plan->outline_through = MasterOutline::units($plan->config) ? MasterOutline::leadThrough($result->output['volumes'])
-                    : (int) ($result->output['volumes'][1]['end'] ?? $result->output['volumes'][0]['end']);
+                // 两段生成时先不定，等第一卷细卷纲出来再定。
+                $plan->outline_through = match (true) {
+                    MasterOutline::detail($plan->config) => null,
+                    MasterOutline::units($plan->config) => MasterOutline::leadThrough($result->output['volumes']),
+                    default => (int) ($result->output['volumes'][1]['end'] ?? $result->output['volumes'][0]['end']),
+                };
             }
             if ($plan->roadmap === null) {
                 $plan->roadmap = $result->output['roadmap'];
@@ -352,9 +389,14 @@ final class OutlineGenerationService
             // 按单元滚动时生成下一个单元，否则生成下一卷。
             $next = MasterOutline::units($plan->config) ? app(StoryStructure::class)->unitAt($novel, $plan->next_chapter) : app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
             $through = (int) ($next['end'] ?? $plan->target_chapters);
+            // 两段生成：下一卷还没细化时先不定，领取时先细化，细卷纲出来后再生成一个单元。
+            $detail = MasterOutline::detail($plan->config) && $this->pendingVolumeDetail($novel, $plan) !== null;
+            if ($detail) {
+                $through = $plan->next_chapter - 1;
+            }
             $switch = $this->switchModel($plan, $novel);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'outline_through' => $through, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, [...$this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲'), ...$switch]]]);
+                'control_history' => [...$plan->control_history, [...$this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, $detail ? '为第'.$plan->next_chapter.'章起这一卷生成细卷纲，再生成第一个单元的章节大纲' : '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲'), ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'current_stage' => Stage::Outline]);
 
             return $plan;
@@ -386,6 +428,26 @@ final class OutlineGenerationService
         $change = collect($plan->control_history)->last(fn (array $control): bool => isset($control['model_change']['to']));
 
         return (string) ($change['model_change']['to'] ?? $plan->config['model'] ?? '');
+    }
+
+    /** 两段生成时，下一章所在的卷如果还没细化，返回细卷纲请求要用的资料（本卷粗卷纲、卷序号、全部卷的粗卷纲）；已细化或没有分卷时为 null。
+     * @return array{volume_number: int, volume_count: int, volume: array<string, mixed>, volumes: list<array<string, mixed>>}|null
+     */
+    private function pendingVolumeDetail(Novel $novel, NovelOutlinePlan $plan): ?array
+    {
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        foreach ($structure as $index => $volume) {
+            if ($plan->next_chapter < $volume['start'] || $plan->next_chapter > $volume['end']) {
+                continue;
+            }
+            $done = $novel->stages()->where('stage', Stage::Outline->value)->where('status', StageStatus::Completed->value)->where('input->outline_plan_id', $plan->id)
+                ->where('input->mode', 'volume_detail')->where('input->range->start', (int) $volume['start'])->exists();
+            $coarse = fn (array $item): array => array_intersect_key($item, array_flip(['title', 'start', 'end', 'goal', 'turning_point', 'climax', 'ending_state', 'threads_in_play']));
+
+            return $done ? null : ['volume_number' => $index + 1, 'volume_count' => count($structure), 'volume' => $coarse($volume), 'volumes' => array_map($coarse, $structure)];
+        }
+
+        return null;
     }
 
     /** 正文第 $chapter 章开始前是否需要先生成下一卷：计划停在“已生成到下一卷”，且这一章已进入已生成章节的最后一卷。 */

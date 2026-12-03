@@ -89,6 +89,8 @@ class B10FirstChapterTest extends TestCase
                 $data = ['setting' => [...B02SettingTest::setting(), 'open_questions' => []], 'answers' => ['来信不能改变已经发生的过去。']];
             } elseif ($version === MasterOutline::VERSION) {
                 $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
+            } elseif ($version === MasterOutline::DETAIL_VERSION) {
+                $data = B03OutlineTest::volumeDetail($log->request_parameters['volume']['start'], $log->request_parameters['volume']['end']);
             } elseif ($version === 'b03-outline-v1') {
                 $data = B03OutlineTest::batch();
             } elseif (isset($log->request_parameters['purpose'])) {
@@ -156,7 +158,7 @@ class B10FirstChapterTest extends TestCase
         }
         $this->assertSame('completed', $run->status, $run->error ?? '');
         $this->assertSame(1, Novel::findOrFail($run->novel_id)->chapters_done);
-        $this->assertSame(10, $service->requestCount($run));
+        $this->assertSame(11, $service->requestCount($run));
         $commit = CanonicalCommit::findOrFail($run->artifacts['commit_id']);
         $this->assertFalse($commit->approvals['author_story_approval']);
         $this->assertSame('delegated_policy', $commit->approvals['approval_mode']);
@@ -164,7 +166,7 @@ class B10FirstChapterTest extends TestCase
         $body = ChapterGenerationRun::findOrFail($run->artifacts['body_run_id']);
         $this->assertSame('delegated_policy', collect($body->control_history)->last()['acceptance_mode']);
         $service->advance($run->id);
-        $this->assertSame(10, $service->requestCount($run));
+        $this->assertSame(11, $service->requestCount($run));
         $this->assertSame(1, CanonicalCommit::count());
         Queue::assertNothingPushed();
     }
@@ -208,7 +210,7 @@ class B10FirstChapterTest extends TestCase
             $run = $service->advance($run->id);
         }
         $this->assertSame('completed', $run->status, $run->error ?? '');
-        $this->assertSame(13, $service->requestCount($run));
+        $this->assertSame(14, $service->requestCount($run));
         $this->assertSame(1, ChapterSubmissionRun::where('status', 'failed')->count());
         $this->assertSame(1, ChapterSubmissionRun::where('status', 'committed')->count());
         $this->assertTrue(collect($run->history)->contains('action', 'automatic_recovery'));

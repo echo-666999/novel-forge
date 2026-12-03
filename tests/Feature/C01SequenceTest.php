@@ -140,6 +140,8 @@ class C01SequenceTest extends TestCase
                 $data = ['setting' => [...B02SettingTest::setting(), 'open_questions' => []], 'answers' => ['来信不能改变已经发生的过去。']];
             } elseif ($version === MasterOutline::VERSION) {
                 $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
+            } elseif ($version === MasterOutline::DETAIL_VERSION) {
+                $data = B03OutlineTest::volumeDetail($log->request_parameters['volume']['start'], $log->request_parameters['volume']['end']);
             } elseif ($version === 'b03-outline-v1') {
                 if ($this->unknownFirstOutline) {
                     $this->unknownFirstOutline = false;
@@ -358,11 +360,11 @@ class C01SequenceTest extends TestCase
         foreach ($snapshots as $number => $ledger) {
             $this->assertSame(PlanningJson::hash($ledger), PlanningJson::hash(app(OpenItemLedger::class)->context($novel, $number)));
         }
-        // 新书多一次全书大纲请求。
-        $this->assertSame(64, $service->requestCount($run));
+        // 新书多一次全书大纲请求和一次第一卷细卷纲请求。
+        $this->assertSame(65, $service->requestCount($run));
         $service->advance($run->id);
         // 新书多一次全书大纲请求。
-        $this->assertSame(64, $service->requestCount($run));
+        $this->assertSame(65, $service->requestCount($run));
         $this->assertSame(10, CanonicalCommit::count());
         // C02从真实提交服务产物回放第五章，不能包含后五章事件。
         $replay = app(StoryStateReplay::class)->atChapter(Novel::findOrFail($run->novel_id), 5);
@@ -1046,7 +1048,7 @@ class C01SequenceTest extends TestCase
         $this->assertSame($limit, Novel::findOrFail($run->novel_id)->max_execution_count);
         $this->assertSame(10, CanonicalCommit::count());
         $this->assertSame(1, ChapterSubmissionRun::where('status', 'failed')->count());
-        $this->assertSame(67, $service->requestCount($run));
+        $this->assertSame(68, $service->requestCount($run));
         $this->assertTrue(collect($run->history)->contains('action', 'automatic_recovery'));
     }
 

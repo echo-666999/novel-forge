@@ -116,6 +116,23 @@ class B03OutlineTest extends TestCase
         return $result;
     }
 
+    /** 细卷纲夹具：约二十章一个单元，不足的并入最后一个单元。
+     * @return array{units: list<array<string, mixed>>}
+     */
+    public static function volumeDetail(int $start, int $end): array
+    {
+        $units = [];
+        for ($from = $start; $from <= $end; $from += 20) {
+            $to = $end - $from < 30 ? $end : $from + 19;
+            $units[] = ['title' => '单元'.(count($units) + 1), 'start' => $from, 'end' => $to, 'goal' => '找到原档', 'turning_point' => '原档被调包', 'climax' => '当众对质', 'ending_state' => '拿到新线索'];
+            if ($to === $end) {
+                break;
+            }
+        }
+
+        return ['units' => $units];
+    }
+
     /** 全书大纲夹具：不足二十章一卷，二十章及以上分成多卷，每卷一弧；自动生产测试用它走完全书大纲和按卷滚动。
      * @return array<string, mixed>
      */
@@ -827,6 +844,62 @@ class B03OutlineTest extends TestCase
         // 单元章数不在建议区间时提醒。
         $this->assertSame(['第1卷「灯塔卷」的单元「来信」（第1至5章）共5章，建议每个单元10至30章', '第1卷「灯塔卷」的单元「港口」（第31至36章）共6章，建议每个单元10至30章'],
             MasterOutline::unitIssues([[...$structure[0], 'arcs' => [$unit('来信', 1, 5), $unit('原档', 6, 30), $unit('港口', 31, 36)]]]));
+    }
+
+    /** 粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲（不分单元、按目标章数定卷数），进入每一卷前单独请求一次细卷纲；
+     * 第一卷细化后章纲生成到第2个单元末，之后进入新卷时先细化这一卷，再只生成它的第一个单元。 */
+    public function test_volume_detail_refines_each_volume_before_its_outlines(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 120, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION, 'volume_detail' => MasterOutline::DETAIL_VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $this->assertTrue(MasterOutline::detail($plan->config));
+        $this->assertSame(['count' => 3, 'min' => 20, 'max' => 60], MasterOutline::volumeRange(120));
+        $this->assertSame(['count' => 8, 'min' => 80, 'max' => 200], MasterOutline::volumeRange(1000));
+        $volume = fn (string $title, int $start, int $end): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'opponent' => '篡改者', 'climax' => $title.'高潮', 'ending_state' => $title.'卷末', 'threads_in_play' => ['A']];
+        $master = [...self::masterOutline(120), 'volumes' => [$volume('灯塔卷', 1, 40), $volume('港口卷', 41, 80), $volume('重逢卷', 81, 120)]];
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 120);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode($master)))
+            ->push(B02SettingTest::response(json_encode(self::volumeDetail(1, 40))))
+            ->push(B02SettingTest::response($batch(1, 10)))->push(B02SettingTest::response($batch(11, 20)))
+            ->push(B02SettingTest::response($batch(21, 30)))->push(B02SettingTest::response($batch(31, 40)))
+            ->push(B02SettingTest::response(json_encode(self::volumeDetail(41, 80))))
+            ->push(B02SettingTest::response($batch(41, 50)))->push(B02SettingTest::response($batch(51, 60)));
+        $this->drain();
+        // 全书大纲只写粗卷纲：指令里不要求分单元，每卷先放一个整卷占位的单元。
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), 'volumes是粗卷纲'));
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['volume_ready', 41, 40], [$plan->status, $plan->next_chapter, $plan->outline_through]);
+        $stages = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->orderBy('id')->get();
+        $this->assertSame(['master', 'volume_detail', null, null, null, null], $stages->map(fn ($stage): ?string => $stage->input['mode'] ?? null)->all());
+        // 细卷纲请求带上总纲和全部粗卷纲；细化出的单元写进新的冻结卷弧规划，其余卷仍是占位。
+        $this->assertSame([1, 40], [$stages[1]->input['range']['start'], $stages[1]->input['range']['end']]);
+        $this->assertSame([1, 3], [$stages[1]->input['volume_detail']['volume_number'], $stages[1]->input['volume_detail']['volume_count']]);
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '划分剧情单元'));
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail()->structure;
+        $this->assertSame([[1, 20], [21, 40]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure[0]['arcs']));
+        $this->assertSame([[41, 80]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure[1]['arcs']));
+        $this->assertSame(2, StoryStructureVersion::where('novel_id', $novel->id)->count());
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('细卷纲（第1～40章这一卷的单元划分）');
+        // 进入第二卷：先细化第二卷，再只生成它的第一个单元。
+        $this->assertTrue(app(OutlineGenerationService::class)->needsNextVolume($plan, 21));
+        app(OutlineGenerationService::class)->extendVolume($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['volume_ready', 61, 60], [$plan->status, $plan->next_chapter, $plan->outline_through]);
+        $detail = $novel->stages()->where('stage', 'outline')->where('input->mode', 'volume_detail')->latest('id')->firstOrFail();
+        $this->assertSame([2, 41], [$detail->input['volume_detail']['volume_number'], $detail->input['range']['start']]);
+        $this->assertSame(40, collect($detail->input['previous_chapters'])->last()['chapter_number']);
+        $this->assertSame([[41, 60], [61, 80]], array_map(fn (array $item): array => [$item['start'], $item['end']], StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail()->structure[1]['arcs']));
     }
 
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */

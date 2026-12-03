@@ -38,6 +38,10 @@ final class OutlineExecutor implements StageExecutorInterface
             if (($stage->input['mode'] ?? null) === 'master') {
                 return $this->master($novel, $stage, $config, $range['total']);
             }
+            // 细卷纲：进入一卷前为它划分单元。
+            if (($stage->input['mode'] ?? null) === 'volume_detail') {
+                return $this->volumeDetail($novel, $stage, $config);
+            }
             // 有全书大纲的计划，章节批次不再输出全书走向。
             $withRoadmap = $range['start'] === 1 && ! MasterOutline::frozen($config);
             $options = TextRequestOptions::outline($config['temperature'], $range['start'], $range['end'], $range['total'], $config['timeout_seconds'] ?? 60);
@@ -110,16 +114,36 @@ final class OutlineExecutor implements StageExecutorInterface
         $threads = OutlineThreads::frozen($config);
         $foreshadows = OutlineForeshadows::frozen($config);
         $units = MasterOutline::units($config);
-        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows, units: $units)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
+        // 两段生成：全书大纲只写总纲和粗卷纲。
+        $coarse = MasterOutline::detail($config);
+        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows, units: $units, coarse: $coarse)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
         $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
         // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
-        $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows, $units);
+        $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows, $units, $coarse);
 
         return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,
             ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]),
             // 按单元滚动：单元章数不在建议区间时记分卷提醒。
-            ...($units ? ['volume_issues' => MasterOutline::unitIssues($parsed['volumes'])] : []), 'cost_log_id' => $log->id], self::cost($log));
+            ...($units && ! $coarse ? ['volume_issues' => MasterOutline::unitIssues($parsed['volumes'])] : []), 'cost_log_id' => $log->id], self::cost($log));
+    }
+
+    /** 细卷纲：一次请求为一卷划分单元；整理后交给结算存进卷弧规划，单元章数不在建议区间时记分卷提醒。
+     * @param  array<string, mixed>  $config
+     */
+    private function volumeDetail(Novel $novel, NovelStage $stage, array $config): StageResult
+    {
+        $threads = OutlineThreads::frozen($config);
+        $volume = $stage->input['volume_detail']['volume'];
+        $options = TextRequestOptions::volumeDetail($config['temperature'], $volume, $threads)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
+        $prompt = '请为这一卷划分剧情单元。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'roadmap', 'handoff', 'previous_chapters', 'volume_detail'])->all());
+        $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::DETAIL_VERSION, $options);
+        $units = MasterOutline::parseVolumeDetail($log->response_text, $volume, $threads);
+        $number = (int) $stage->input['volume_detail']['volume_number'];
+
+        return StageResult::completed(['schema_version' => MasterOutline::DETAIL_VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => $stage->input['handoff'] ?? null,
+            'volume_units' => $units, 'volume_issues' => MasterOutline::unitIssues(array_fill(0, $number - 1, ['title' => '', 'arcs' => []]) + [$number - 1 => [...$volume, 'arcs' => $units]]),
+            'cost_log_id' => $log->id], self::cost($log));
     }
 
     /** 本卷在本批之前已生成的章纲，用来判断跨批的弧有没有大兑现。

@@ -112,6 +112,17 @@ final class StoryStructure
         return $this->save($novel->id, $actor, $tree, true, '全书大纲自动生成的分卷', StoryStructureVersion::where('novel_id', $novel->id)->latest('id')->value('id'));
     }
 
+    /** 细卷纲：把一卷的单元写进新的冻结卷弧规划（其余卷不变），之后的章纲按它生成；作者之后仍可在分卷与单元页修改。
+     * @param  list<array<string, mixed>>  $units
+     */
+    public function saveVolumeUnits(Novel $novel, User $actor, int $volumeStart, array $units): StoryStructureVersion
+    {
+        $latest = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail();
+        $volumes = array_map(fn (array $volume): array => (int) $volume['start'] === $volumeStart ? [...$volume, 'arcs' => $units] : $volume, $latest->structure);
+
+        return $this->save($novel->id, $actor, $volumes, true, '细卷纲：第'.$volumeStart.'章起这一卷的单元划分', StoryStructureVersion::where('novel_id', $novel->id)->latest('id')->value('id'));
+    }
+
     /** 冻结卷弧里包含某章的卷；没有冻结规划时为 null。
      * @return array<string, mixed>|null
      */

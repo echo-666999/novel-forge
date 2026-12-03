@@ -140,7 +140,9 @@ class ViewMasterOutline extends Page
                 ->schema([
                     TextEntry::make('source')->label('来源')->color('gray')->state(fn (): string => '确认设定记录 #'.($this->plan()?->setting_confirmation_id ?? '—').($this->planModels() ?: ' · 请求模型 —')),
                     TextEntry::make('attempt_lines')->label('大纲批次')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->placeholder('尚无请求')
-                        ->state(fn (): array => collect($this->attempts())->map(fn (array $attempt): string => ($attempt['range'] === '0～0' ? '全书大纲与分卷' : '第'.$attempt['range'].'章').' · '.$attempt['status'].' · '.$attempt['duration'].' · '.$attempt['cost']
+                        ->state(fn (): array => collect($this->attempts())->map(fn (array $attempt): string => (match (true) {
+                            $attempt['range'] === '0～0' => '全书大纲与分卷', $attempt['mode'] === 'volume_detail' => '细卷纲（第'.$attempt['range'].'章这一卷的单元划分）', default => '第'.$attempt['range'].'章'
+                        }).' · '.$attempt['status'].' · '.$attempt['duration'].' · '.$attempt['cost']
                             .' · #'.$attempt['id'].($attempt['cost_log_id'] === null ? '' : ' / 日志 #'.$attempt['cost_log_id']).(filled($attempt['error']) ? ' · 失败：'.$attempt['error'] : ''))->all()),
                 ]),
         ]);
@@ -205,7 +207,7 @@ class ViewMasterOutline extends Page
         $logs = CostLog::query()->select(['id', 'novel_stage_id'])->where('novel_id', $this->getRecord()->id)->get()->keyBy('novel_stage_id');
 
         return $this->getRecord()->stages()->where('stage', 'outline')->where('input->outline_plan_id', $plan->id)->orderBy('id')->get()->map(fn (NovelStage $stage): array => [
-            'id' => $stage->id, 'range' => data_get($stage->input, 'range.start').'～'.data_get($stage->input, 'range.end'), 'status' => $stage->status->label(),
+            'id' => $stage->id, 'range' => data_get($stage->input, 'range.start').'～'.data_get($stage->input, 'range.end'), 'mode' => data_get($stage->input, 'mode'), 'status' => $stage->status->label(),
             'duration' => $stage->duration_ms === null ? '耗时未知' : round($stage->duration_ms / 1000, 1).' 秒',
             'cost' => data_get($stage->cost, 'billing_status') === 'estimated' ? '估算 '.data_get($stage->cost, 'estimated_cost').' '.data_get($stage->cost, 'currency') : '金额未知',
             'cost_log_id' => data_get($stage->output, 'data.cost_log_id') ?? $logs->get($stage->id)?->id, 'error' => $stage->error_message,
