@@ -79,7 +79,7 @@ class NovelOutlinePlan extends Model
     public function statusLabel(): string
     {
         return match ($this->status) {
-            'pending' => '待处理', 'running' => '生成中', 'paused' => '已暂停', 'error' => '执行失败', 'completed' => '章节大纲已完成', 'volume_ready' => '按卷生成中', default => '未知状态',
+            'pending' => '待处理', 'running' => '生成中', 'paused' => '已暂停', 'error' => '执行失败', 'completed' => '章节大纲已完成', 'volume_ready' => '按卷/单元滚动生成中', default => '未知状态',
         };
     }
 }

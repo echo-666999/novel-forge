@@ -30,7 +30,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use UnitEnum;
 
-/** 分卷与故事弧：展示当前冻结的分卷（新书由全书大纲自动生成），作者可另存新版本修改；草稿与冻结版本分开。 */
+/** 分卷与单元：展示当前冻结的分卷（新书由全书大纲自动生成），作者可另存新版本修改；草稿与冻结版本分开。 */
 class StoryStructurePlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -40,7 +40,7 @@ class StoryStructurePlan extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '分卷与故事弧';
+    protected static ?string $navigationLabel = '分卷与单元';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 3;
@@ -49,7 +49,7 @@ class StoryStructurePlan extends Page implements HasTable
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
     /** 页面名称。 */
-    protected static ?string $title = '分卷与故事弧';
+    protected static ?string $title = '分卷与单元';
 
     /** 解析授权小说。 */
     public function mount(int|string $record): void
@@ -63,8 +63,8 @@ class StoryStructurePlan extends Page implements HasTable
     {
         return $schema->components([
             Section::make('当前分卷')->compact()
-                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。点卷名展开目标、高潮和卷内的弧。')
-                ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，弧的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
+                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。点卷名展开目标、高潮和卷内的单元（旧书叫故事弧）。新书的章纲按单元生成，只领先已写正文一两个单元。')
+                ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，单元的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
                 ->schema([ViewComponent::make('filament.resources.novels.partials.volume-plan')->viewData(fn (): array => $this->volumeViewData())]),
             Section::make('版本记录')->compact()->collapsible()->collapsed()
                 ->description(fn (): string => '共 '.StoryStructureVersion::where('novel_id', $this->getRecord()->id)->count().' 个版本，含草稿和已冻结版本。')
@@ -95,7 +95,7 @@ class StoryStructurePlan extends Page implements HasTable
             Action::make('inspect')->label('查看分卷')->modalSubmitAction(false)->schema(fn (StoryStructureVersion $record): array => [
                 RepeatableEntry::make('volumes')->label('卷')->state($record->structure)->schema([
                     ...$this->displayFields(),
-                    RepeatableEntry::make('arcs')->label('故事弧')->schema([...$this->displayFields(), TextEntry::make('threads_in_play')->label('在走的线索')->placeholder('未标注')
+                    RepeatableEntry::make('arcs')->label('单元')->schema([...$this->displayFields(), TextEntry::make('threads_in_play')->label('在走的线索')->placeholder('未标注')
                         ->formatStateUsing(fn (string $state): string => ($this->threadOptions()[$state] ?? $state))->badge()])->columnSpanFull(),
                 ]),
             ]),
@@ -113,7 +113,7 @@ class StoryStructurePlan extends Page implements HasTable
             Hidden::make('expected_id'),
             Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->schema([
                 ...$this->editFields(), $this->threadsField(),
-                Repeater::make('arcs')->label('故事弧')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
+                Repeater::make('arcs')->label('单元')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
             ])->columns(2),
             Textarea::make('reason')->label('修订原因')->required()->maxLength(2000),
             Checkbox::make('freeze')->label('冻结：之后生成的章节大纲和正文按此版本')->default(false),
@@ -136,7 +136,7 @@ class StoryStructurePlan extends Page implements HasTable
     /** 弧上在走的线索：选项取本书大纲首批定义的线索；大纲没有多线时不显示。 */
     private function threadsField(): Select
     {
-        return Select::make('threads_in_play')->label('本弧在走的线索（可选）')->multiple()->native(false)->options(fn (): array => $this->threadOptions())
+        return Select::make('threads_in_play')->label('本单元在走的线索（可选）')->multiple()->native(false)->options(fn (): array => $this->threadOptions())
             ->visible(fn (): bool => $this->threadOptions() !== [])->helperText('大纲和正文会以这些线索为主；不选则不限制。')->columnSpanFull();
     }
 

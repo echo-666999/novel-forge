@@ -251,13 +251,14 @@ class ViewNovel extends ViewRecord
                     $this->redirect(NovelResource::getUrl(MasterOutline::frozen($this->getRecord()->generation_config) ? 'master' : 'outline', ['record' => $this->getRecord()]));
                 }),
             // 按卷滚动：当前卷和下一卷的章节大纲已生成，写到最后一卷时再生成后面一卷。
-            Action::make('extendVolume')->label('生成下一卷章节大纲')->modalHeading('生成下一卷的章节大纲')
+            Action::make('extendVolume')->label(fn (): string => '生成下一'.$this->segmentName().'章节大纲')->modalHeading(fn (): string => '生成下一'.$this->segmentName().'的章节大纲')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->exists())
                 ->modalDescription(function (): string {
                     $plan = $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->first();
-                    $volume = $plan === null ? null : app(StoryStructure::class)->volumeAt($this->getRecord(), $plan->next_chapter);
+                    $units = MasterOutline::units($plan?->config);
+                    $volume = $plan === null ? null : ($units ? app(StoryStructure::class)->unitAt($this->getRecord(), $plan->next_chapter) : app(StoryStructure::class)->volumeAt($this->getRecord(), $plan->next_chapter));
 
-                    return '章节大纲已生成到第'.(($plan?->next_chapter ?? 1) - 1).'章。将生成'.($volume === null ? '后面' : '「'.$volume['title'].'」第'.$volume['start'].'至'.$volume['end'].'章').'的章节大纲，约每10章一次请求；按“分卷与故事弧”页当前冻结的分卷安排。';
+                    return '章节大纲已生成到第'.(($plan?->next_chapter ?? 1) - 1).'章。将生成'.($volume === null ? '后面' : ($units ? '单元' : '').'「'.$volume['title'].'」第'.$volume['start'].'至'.$volume['end'].'章').'的章节大纲，约每10章一次请求；按“分卷与单元”页当前冻结的分卷和单元安排。';
                 })
                 ->action(function (): void {
                     $plan = $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->firstOrFail();
@@ -393,5 +394,11 @@ class ViewNovel extends ViewRecord
         $novel = $this->getRecord();
 
         return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多8192输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
+    }
+
+    /** 当前按段滚动的大纲计划的段落名称（单元或卷）。 */
+    private function segmentName(): string
+    {
+        return MasterOutline::segmentName($this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->first()?->config);
     }
 }

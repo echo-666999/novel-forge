@@ -77,7 +77,7 @@ final class NovelProgressQuery
             return $this->result('outline', '正在生成大纲：已完成'.($plan->next_chapter - 1).'/'.$plan->target_chapters.'章', '大纲生成中，可以离开页面。', url: NovelResource::getUrl('master', ['record' => $novel]), running: true);
         }
         if ($plan->status === 'paused' && $plan->stop_reason === 'master_ready') {
-            return $this->result('outline', '全书大纲与分卷已生成', '到“分卷与故事弧”页审阅或修改分卷，然后点“继续大纲”按卷生成章节大纲。', action: 'continueOutline');
+            return $this->result('outline', '全书大纲与分卷已生成', '到“分卷与单元”页审阅或修改分卷，然后点“继续大纲”按卷生成章节大纲。', action: 'continueOutline');
         }
         if (! in_array($plan->status, NovelOutlinePlan::USABLE, true)) {
             return $this->result('outline', '大纲已暂停：'.(ProductionFailure::detailLabel($plan->stop_reason) ?? $plan->statusLabel()), '点击“继续大纲”从断点继续，已完成的批次不会重跑。', action: 'continueOutline');
@@ -88,7 +88,9 @@ final class NovelProgressQuery
         }
         // 按卷滚动：下一章已进入已生成章节的最后一卷，先生成下一卷的章节大纲。
         if (app(OutlineGenerationService::class)->needsNextVolume($plan, $novel->chapters_done + 1)) {
-            return $this->result('outline', '需要生成下一卷的章节大纲', '章节大纲已生成到第'.($plan->next_chapter - 1).'章。点“生成下一卷章节大纲”，再继续写正文。', action: 'extendVolume');
+            $segment = MasterOutline::segmentName($plan->config);
+
+            return $this->result('outline', '需要生成下一'.$segment.'的章节大纲', '章节大纲已生成到第'.($plan->next_chapter - 1).'章。点“生成下一'.$segment.'章节大纲”，再继续写正文。', action: 'extendVolume');
         }
         if ($novel->chapters_done === 0) {
             return $this->result('production', '可以开始写作', '大纲已完成。点击“生成第1章”生成首章候选。', action: 'generateFirstChapter');

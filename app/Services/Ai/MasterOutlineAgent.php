@@ -27,7 +27,7 @@ final class MasterOutlineAgent implements Agent, HasStructuredOutput
     {
         $plan = $this->options->masterOutline;
 
-        return MasterOutline::instructions($plan['total'], $plan['threads'], $plan['foreshadows']).$this->options->templateInstructions
+        return MasterOutline::instructions($plan['total'], $plan['threads'], $plan['foreshadows'], $plan['units'] ?? false).$this->options->templateInstructions
             .($this->options->socialOrder ? SocialOrder::planInstructions() : '');
     }
 
@@ -38,7 +38,7 @@ final class MasterOutlineAgent implements Agent, HasStructuredOutput
     {
         $plan = $this->options->masterOutline;
 
-        return MasterOutline::schema($schema, $plan['total'], $plan['threads'], $plan['foreshadows']);
+        return MasterOutline::schema($schema, $plan['total'], $plan['threads'], $plan['foreshadows'], $plan['units'] ?? false);
     }
 
     /** 冻结的输出上限。 */

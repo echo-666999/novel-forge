@@ -22,7 +22,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -51,9 +51,9 @@ final readonly class TextRequestOptions
     }
 
     /** 按卷滚动的章节批次：附分卷要求；有全书大纲时章节批次不输出全书走向。 */
-    public function withVolumePlan(bool $volumePlan, bool $withRoadmap): self
+    public function withVolumePlan(bool $volumePlan, bool $withRoadmap, bool $units = false): self
     {
-        return new self(...[...get_object_vars($this), 'volumePlan' => $volumePlan, 'withRoadmap' => $withRoadmap]);
+        return new self(...[...get_object_vars($this), 'volumePlan' => $volumePlan, 'withRoadmap' => $withRoadmap, 'unitRolling' => $volumePlan && $units]);
     }
 
     /** 冻结了多线编排的大纲计划：首批 roadmap 定义线索，每章标线索、视角与短切镜头。 */
@@ -166,14 +166,14 @@ final readonly class TextRequestOptions
 
     /** 全书大纲：单次结构化请求，输出总纲与分卷；章数越多分卷越多，输出上限放到16384。
      */
-    public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180): self
+    public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180, bool $units = false): self
     {
         self::setting($temperature);
         if ($total < 1 || ! in_array($timeoutSeconds, [60, 180], true)) {
             throw new InvalidArgumentException('全书大纲参数不合法');
         }
 
-        return new self(16384, $timeoutSeconds, $temperature, false, masterOutline: ['total' => $total, 'threads' => $threads, 'foreshadows' => $foreshadows]);
+        return new self(16384, $timeoutSeconds, $temperature, false, masterOutline: ['total' => $total, 'threads' => $threads, 'foreshadows' => $foreshadows, 'units' => $units]);
     }
 
     /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */

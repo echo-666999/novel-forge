@@ -79,7 +79,9 @@ final class OutlineGenerationService
                     'reader_points' => OutlineSchema::READER_POINTS,
                     // 新书先单独生成全书大纲（总纲与分卷），章节大纲按卷滚动：只生成到当前卷和下一卷。
                     // 手动模式生成全书大纲后暂停，作者在卷弧规划页审阅或修改分卷后再继续；自动模式直接继续。
-                    ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production, ...($masterModel === $model ? [] : ['master_model' => $masterModel])]
+                    ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production, ...($masterModel === $model ? [] : ['master_model' => $masterModel]),
+                        // 新书按单元滚动：卷内分单元，章纲按单元生成，只领先若干单元。
+                        ...(MasterOutline::units($novel->generation_config) ? ['unit_rolling' => MasterOutline::UNIT_VERSION] : [])]
                         // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                         : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -205,6 +207,10 @@ final class OutlineGenerationService
         $volume = MasterOutline::frozen($plan->config) ? app(StoryStructure::class)->volumeAt($novel, $start) : null;
         if ($volume !== null) {
             $end = min($end, (int) $volume['end'], $plan->outline_through ?? $plan->target_chapters);
+            // 按单元滚动：一批也不跨单元。
+            if (MasterOutline::units($plan->config) && ($unit = app(StoryStructure::class)->unitAt($novel, $start)) !== null) {
+                $end = min($end, (int) $unit['end']);
+            }
         }
         $previous = $novel->stages()->where('stage', Stage::Outline->value)->where('status', StageStatus::Completed->value)->where('input->outline_plan_id', $plan->id)->latest('id')->first();
         if ($start > 1 && ($previous === null || PlanningJson::hash($plan->handoff) !== PlanningJson::hash(data_get($previous->output, 'data.handoff')))) {
@@ -273,7 +279,9 @@ final class OutlineGenerationService
                 $plan->next_chapter = 1;
                 $plan->handoff = null;
                 app(StoryStructure::class)->saveGenerated($novel, User::findOrFail($plan->confirmation->confirmed_by), $result->output['volumes']);
-                $plan->outline_through = (int) ($result->output['volumes'][1]['end'] ?? $result->output['volumes'][0]['end']);
+                // 按单元滚动只生成到第几个单元末，否则生成到第二卷末。
+                $plan->outline_through = MasterOutline::units($plan->config) ? MasterOutline::leadThrough($result->output['volumes'])
+                    : (int) ($result->output['volumes'][1]['end'] ?? $result->output['volumes'][0]['end']);
             }
             if ($plan->roadmap === null) {
                 $plan->roadmap = $result->output['roadmap'];
@@ -341,7 +349,8 @@ final class OutlineGenerationService
             if ($novel->execution_count >= $novel->max_execution_count) {
                 $this->reject('剩余执行额度不足，不能发送大纲请求。');
             }
-            $next = app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
+            // 按单元滚动时生成下一个单元，否则生成下一卷。
+            $next = MasterOutline::units($plan->config) ? app(StoryStructure::class)->unitAt($novel, $plan->next_chapter) : app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
             $through = (int) ($next['end'] ?? $plan->target_chapters);
             $switch = $this->switchModel($plan, $novel);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'outline_through' => $through, 'invocation_id' => (string) Str::uuid7(),
@@ -385,7 +394,8 @@ final class OutlineGenerationService
         if ($plan->status !== 'volume_ready') {
             return false;
         }
-        $last = app(StoryStructure::class)->volumeAt($plan->novel, $plan->next_chapter - 1);
+        // 按单元滚动时看已生成的最后一个单元，否则看最后一卷。
+        $last = MasterOutline::units($plan->config) ? app(StoryStructure::class)->unitAt($plan->novel, $plan->next_chapter - 1) : app(StoryStructure::class)->volumeAt($plan->novel, $plan->next_chapter - 1);
 
         return $last !== null && $chapter >= (int) $last['start'];
     }

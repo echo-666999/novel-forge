@@ -65,7 +65,7 @@
                 </dl>
                 @if (($volume['arcs'] ?? []) !== [])
                     <div>
-                        <p class="nf-vol-arcs-title">故事弧（{{ count($volume['arcs']) }}）</p>
+                        <p class="nf-vol-arcs-title">单元（{{ count($volume['arcs']) }}）</p>
                         <div class="nf-vol-arcs">
                             @foreach ($volume['arcs'] as $arc)
                                 <div class="nf-vol-arc">

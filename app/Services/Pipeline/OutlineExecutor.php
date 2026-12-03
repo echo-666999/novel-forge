@@ -59,7 +59,7 @@ final class OutlineExecutor implements StageExecutorInterface
             $options = $options->withOutlineThreads($threads !== null);
             // 冻结了推进点口径第二版的计划：变化类型多两种，核对方式按读者感受写。
             $readerPoints = ($config['reader_points'] ?? null) === OutlineSchema::READER_POINTS;
-            $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap);
+            $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap, MasterOutline::units($config));
             $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
             $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints, $withRoadmap);
@@ -109,14 +109,17 @@ final class OutlineExecutor implements StageExecutorInterface
     {
         $threads = OutlineThreads::frozen($config);
         $foreshadows = OutlineForeshadows::frozen($config);
-        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
+        $units = MasterOutline::units($config);
+        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows, units: $units)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
         $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
         // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
-        $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows);
+        $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows, $units);
 
         return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,
-            ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]), 'cost_log_id' => $log->id], self::cost($log));
+            ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]),
+            // 按单元滚动：单元章数不在建议区间时记分卷提醒。
+            ...($units ? ['volume_issues' => MasterOutline::unitIssues($parsed['volumes'])] : []), 'cost_log_id' => $log->id], self::cost($log));
     }
 
     /** 本卷在本批之前已生成的章纲，用来判断跨批的弧有没有大兑现。

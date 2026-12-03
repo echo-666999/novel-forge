@@ -126,6 +126,20 @@ final class StoryStructure
         return null;
     }
 
+    /** 冻结卷弧里包含某章的单元（卷内的弧）；没有冻结规划时为 null。
+     * @return array<string, mixed>|null
+     */
+    public function unitAt(Novel $novel, int $chapter): ?array
+    {
+        foreach ($this->volumeAt($novel, $chapter)['arcs'] ?? [] as $unit) {
+            if ($chapter >= $unit['start'] && $chapter <= $unit['end']) {
+                return $unit;
+            }
+        }
+
+        return null;
+    }
+
     /** 章节大纲批次的分卷要求：本批所在卷（含与本批重叠的弧）和下一卷的方向。
      * @return array<string, mixed>
      */

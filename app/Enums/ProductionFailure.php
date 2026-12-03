@@ -69,7 +69,7 @@ enum ProductionFailure: string
         'context_capacity' => '上下文超出容量，已在请求前停止', 'CONTEXT_CAPACITY' => '上下文超出容量，已在请求前停止', 'PROVIDER_FAILED' => '模型服务明确返回失败',
         'REVIEW_INVALID' => '评审结果格式或结论无效', 'EVIDENCE_INVALID' => '评审或提取引用的原文证据无效', 'EVENT_READING_REJECTED' => '作者核对事件提取时未通过', 'OPEN_ITEM_INVALID' => '待核台账结果格式无效', 'CANONICAL_COMMITTED' => '已正式提交',
         'insufficient_balance' => '模型服务账户余额不足（HTTP 402）', 'INSUFFICIENT_BALANCE' => '模型服务账户余额不足（HTTP 402）',
-        'b04_accepted' => '推进检查已通过', 'awaiting_review' => '推进检查已通过，等待评审', 'awaiting_next_stage' => '大纲已完成', 'awaiting_next_volume' => '已生成到下一卷，先写正文',
+        'b04_accepted' => '推进检查已通过', 'awaiting_review' => '推进检查已通过，等待评审', 'awaiting_next_stage' => '大纲已完成', 'awaiting_next_volume' => '已生成到下一卷（或下一单元），先写正文',
         'master_ready' => '全书大纲与分卷已生成，等待审阅', 'dispatch_unconfirmed' => '投递未确认', 'invalid_contract' => '冻结来源或正文摘要变化', 'audit_failed' => '费用审计保存失败，未发送请求',
         'completed' => '已完成',
     ];

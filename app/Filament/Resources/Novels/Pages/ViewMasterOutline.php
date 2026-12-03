@@ -7,6 +7,7 @@ use App\Models\CostLog;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
 use App\Models\StoryStructureVersion;
+use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineThreads;
 use Filament\Actions\Action;
@@ -19,7 +20,7 @@ use Filament\Schemas\Schema;
 use UnitEnum;
 
 /** 全书大纲：大纲计划的状态与下一步、全书走向、结局、主角成长线、主要转折、分卷摘要、线索、长程伏笔和节奏与多线提醒，以及大纲请求记录。
- * 逐章的章纲在“章节大纲”页，分卷与弧的修改在“分卷与故事弧”页。 */
+ * 逐章的章纲在“章节大纲”页，分卷与弧的修改在“分卷与单元”页。 */
 class ViewMasterOutline extends Page
 {
     use InteractsWithRecord;
@@ -86,7 +87,7 @@ class ViewMasterOutline extends Page
                         TextEntry::make('next_chapter')->hiddenLabel()->badge()->grow(false)->color('gray')->visible(fn (): bool => $this->plan() !== null)
                             ->state(fn (): string => match (true) {
                                 $this->plan()->status === 'completed' => '全部完成',
-                                $this->plan()->status === 'volume_ready' => '下一卷从第'.$this->plan()->next_chapter.'章起',
+                                $this->plan()->status === 'volume_ready' => '下一'.MasterOutline::segmentName($this->plan()->config).'从第'.$this->plan()->next_chapter.'章起',
                                 default => '下批从第'.$this->plan()->next_chapter.'章起',
                             }),
                     ])->extraAttributes(['style' => 'flex-wrap: wrap']),
@@ -95,7 +96,7 @@ class ViewMasterOutline extends Page
                         // 大纲已完成时停止码只是流程交接标记，状态标签已说明“全部完成”。
                         ->visible(fn (): bool => filled($this->plan()?->stop_reason) && $this->plan()?->status !== 'completed')
                         ->state(fn (): string => (in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? '下一步：' : '停止原因：').match ($this->plan()?->stop_reason) {
-                            'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“分卷与故事弧”页审阅或修改分卷，然后在概览页点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
+                            'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“分卷与单元”页审阅或修改分卷，然后在概览页点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
                         }),
                     TextEntry::make('empty')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->plan() === null)
                         ->state('确认设定后，在概览页点“生成大纲”：先生成全书大纲与分卷，再按卷生成章节大纲。'),
@@ -108,7 +109,7 @@ class ViewMasterOutline extends Page
                     ->state(fn (): array => array_map(fn (array $turn): string => '第'.$turn['chapter_number'].'章：'.$turn['change'], $roadmap('major_turning_points') ?? [])),
             ]),
             Section::make('分卷')->compact()->visible(fn (): bool => $this->volumes() !== [])
-                ->description('每卷的目标、高潮、卷末状态和卷内的弧在“分卷与故事弧”页查看和修改。')
+                ->description('每卷的目标、高潮、卷末状态和卷内的弧在“分卷与单元”页查看和修改。')
                 ->headerActions([$link('structure', '查看分卷详情 →')])
                 ->schema([
                     TextEntry::make('volumes')->hiddenLabel()->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)

@@ -774,6 +774,61 @@ class B03OutlineTest extends TestCase
         Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '社会秩序：情节要符合confirmed_setting.social_order'));
     }
 
+    /** 按单元滚动：卷内分单元，第一轮章纲只生成到第2个单元末，批次不跨单元；写进已生成的最后一个单元才需要下一段，每次只生成一个单元。
+     * 单元章数不在建议区间时提醒；某卷没给单元时按约二十章自动均分。 */
+    public function test_unit_rolling_generates_outlines_by_unit(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 70, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $this->assertTrue(MasterOutline::units($plan->config));
+        $unit = fn (string $title, int $start, int $end): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'turning_point' => $title.'转折', 'climax' => $title.'高潮', 'ending_state' => $title.'结束'];
+        $volume = fn (string $title, int $start, int $end, array $units): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'opponent' => '篡改者', 'climax' => $title.'高潮', 'ending_state' => $title.'卷末', 'threads_in_play' => ['A'], 'arcs' => $units];
+        $master = [...self::masterOutline(70), 'volumes' => [
+            $volume('灯塔卷', 1, 36, [$unit('来信', 1, 12), $unit('原档', 13, 24), $unit('港口', 25, 36)]),
+            $volume('重逢卷', 37, 70, [])]];
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 70);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode($master)))
+            ->push(B02SettingTest::response($batch(1, 10)))->push(B02SettingTest::response($batch(11, 12)))
+            ->push(B02SettingTest::response($batch(13, 22)))->push(B02SettingTest::response($batch(23, 24)))
+            ->push(B02SettingTest::response($batch(25, 34)))->push(B02SettingTest::response($batch(35, 36)));
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(24, $plan->outline_through);
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), 'arcs是卷内的剧情单元'));
+        // 没给单元的卷（34章）均分成两个单元。
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->sole()->structure;
+        $this->assertSame([[37, 53], [54, 70]], array_map(fn (array $item): array => [$item['start'], $item['end']], $structure[1]['arcs']));
+        // 单元章数不在10–30章时提醒（36章的灯塔卷三个单元都在区间内；重逢卷均分后17章也在区间内），这里没有提醒。
+        $this->assertSame([], $novel->stages()->where('stage', 'outline')->oldest('id')->firstOrFail()->output['data']['volume_issues']);
+
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['volume_ready', 25], [$plan->status, $plan->next_chapter]);
+        $ranges = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->orderBy('id')->get()->map(fn ($stage): array => [$stage->input['range']['start'], $stage->input['range']['end']])->all();
+        $this->assertSame([[0, 0], [1, 10], [11, 12], [13, 22], [23, 24]], $ranges);
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '本批章纲都属于同一个单元'));
+        $service = app(OutlineGenerationService::class);
+        $this->assertFalse($service->needsNextVolume($plan, 12));
+        $this->assertTrue($service->needsNextVolume($plan, 13));
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionHasLabel('extendVolume', '生成下一单元章节大纲')->callAction('extendVolume');
+        $this->assertSame(36, $plan->refresh()->outline_through);
+        $this->drain();
+        $this->assertSame(['volume_ready', 37], [$plan->refresh()->status, $plan->next_chapter]);
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('下一单元从第37章起');
+        // 单元章数不在建议区间时提醒。
+        $this->assertSame(['第1卷「灯塔卷」的单元「来信」（第1至5章）共5章，建议每个单元10至30章', '第1卷「灯塔卷」的单元「港口」（第31至36章）共6章，建议每个单元10至30章'],
+            MasterOutline::unitIssues([[...$structure[0], 'arcs' => [$unit('来信', 1, 5), $unit('原档', 6, 30), $unit('港口', 31, 36)]]]));
+    }
+
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */
     public function test_foundation_plan_uses_short_first_batch(): void
     {

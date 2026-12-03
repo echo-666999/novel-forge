@@ -14,7 +14,7 @@ final class StageModels
     /** 可单独指定模型的步骤：键 => [名称, 包含的请求]。 */
     public const STAGES = [
         'setting' => ['设定', '设定候选与设定决策'],
-        'master_outline' => ['全书大纲与分卷', '总纲、分卷与故事弧'],
+        'master_outline' => ['全书大纲与分卷', '总纲、分卷与单元'],
         'outline' => ['章节大纲', '按卷生成的章纲'],
         'fine' => ['细纲', '正文前的场景细纲'],
         'draft' => ['正文', '首稿、场景修复与修订'],
