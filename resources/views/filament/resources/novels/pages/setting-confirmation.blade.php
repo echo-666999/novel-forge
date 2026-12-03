@@ -188,6 +188,42 @@
         @endif
     </div>
 
+    @if (($setting['social'] ?? null) !== null)
+        <section aria-label="社会秩序">
+            <h3>社会秩序（时代常理与职权）</h3>
+            <p class="nf-setting-impact" style="margin: 0 0 .75rem">大纲和正文按它安排人物能做什么、怎么说话；职权与常理会作为检查规则（social-、norm-编号），人物越权或违背常理会送修订。</p>
+            @if ($setting['social']['norms'] !== [])
+                <h4 style="margin: .5rem 0">时代常理</h4>
+                <ol class="nf-setting-rules">
+                    @foreach ($setting['social']['norms'] as $norm)
+                        <li>{{ $norm }}</li>
+                    @endforeach
+                </ol>
+            @endif
+            @if ($setting['social']['institutions'] !== [])
+                <h4 style="margin: .75rem 0 .5rem">机构与身份的职权</h4>
+                <ol class="nf-setting-decisions">
+                    @foreach ($setting['social']['institutions'] as $item)
+                        <li class="nf-setting-decision">
+                            <div class="nf-setting-answer" style="margin-top: 0">{{ $item['who'] }}</div>
+                            @if ($item['can'])<div class="nf-setting-impact">管得了：{{ $item['can'] }}</div>@endif
+                            @if ($item['cannot'])<div class="nf-setting-impact">管不了：{{ $item['cannot'] }}</div>@endif
+                            @if ($item['channel'])<div class="nf-setting-impact">施压渠道：{{ $item['channel'] }}</div>@endif
+                        </li>
+                    @endforeach
+                </ol>
+            @endif
+            @if ($setting['social']['address'] !== [] || $setting['social']['avoid_words'] !== [] || $setting['social']['money_measure'] !== null)
+                <h4 style="margin: .75rem 0 .5rem">时代用语</h4>
+                <ul class="nf-setting-rules">
+                    @if ($setting['social']['address'] !== [])<li>称谓：{{ implode('；', $setting['social']['address']) }}</li>@endif
+                    @if ($setting['social']['avoid_words'] !== [])<li>不用的词：{{ implode('、', $setting['social']['avoid_words']) }}</li>@endif
+                    @if ($setting['social']['money_measure'] !== null)<li>钱与度量：{{ $setting['social']['money_measure'] }}</li>@endif
+                </ul>
+            @endif
+        </section>
+    @endif
+
     @if ($setting['preserved'] !== [])
         <section aria-label="保留细节">
             <h3>原始创意中必须保留的细节（{{ count($setting['preserved']) }}）</h3>

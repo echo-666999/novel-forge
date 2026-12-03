@@ -164,7 +164,7 @@ class BlueprintVersions extends Page implements HasTable
     }
 
     /** “查看完整设定”的分区数据：重点内容单独列出，未识别的字段归入“其他”，不丢失任何内容。
-     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, other: list<string>}
+     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, social: ?array<string, mixed>, other: list<string>}
      */
     private static function presentation(NovelSettingConfirmation $version): array
     {
@@ -195,7 +195,18 @@ class BlueprintVersions extends Page implements HasTable
                 $tone[] = ['label' => SettingVersionDiff::LABELS[$key], 'value' => $value];
             }
         }
-        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details', 'protagonist_situation', 'goal_ladder', 'opening_brief'];
+        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details', 'protagonist_situation', 'goal_ladder', 'opening_brief', 'social_order'];
+        // 社会秩序（新书才有）：时代常理、各机构与身份的职权、口语称谓与用词。
+        $order = is_array($setting['social_order'] ?? null) ? $setting['social_order'] : null;
+        $social = $order === null ? null : [
+            'norms' => $list($order['era_norms'] ?? null),
+            'institutions' => array_values(array_filter(array_map(fn (mixed $item): ?array => is_array($item) && $text($item['who'] ?? null) !== null
+                ? ['who' => $text($item['who']), 'can' => $text($item['can'] ?? null), 'cannot' => $text($item['cannot'] ?? null), 'channel' => $text($item['channel'] ?? null)] : null, is_array($order['institutions'] ?? null) ? $order['institutions'] : []))),
+            'address' => array_values(array_filter(array_map(fn (mixed $item): ?string => is_array($item) && $text($item['say'] ?? null) !== null ? '说“'.$text($item['say']).'”'.($text($item['avoid'] ?? null) === null ? '' : '，不说“'.$text($item['avoid']).'”') : null,
+                is_array($order['language']['address'] ?? null) ? $order['language']['address'] : []))),
+            'avoid_words' => $list($order['language']['avoid_words'] ?? null),
+            'money_measure' => $text($order['language']['money_measure'] ?? null),
+        ];
         // 故事根基（新书才有）：主角处境、主线目标阶梯、开篇交代；结构不完整的条目丢掉，不影响其他分区。
         $ladder = array_values(array_filter(array_map(fn (mixed $step): ?array => is_array($step) && $text($step['goal'] ?? null) !== null
             ? ['goal' => $text($step['goal']), 'done_when' => $text($step['done_when'] ?? null), 'tradeoff' => $text($step['tradeoff'] ?? null)] : null, is_array($setting['goal_ladder'] ?? null) ? $setting['goal_ladder'] : [])));
@@ -218,6 +229,7 @@ class BlueprintVersions extends Page implements HasTable
             'ladder' => $ladder,
             'premise_hook' => $text($setting['opening_brief']['premise_hook'] ?? null),
             'opening' => $opening,
+            'social' => $social,
             'other' => $other,
         ];
     }

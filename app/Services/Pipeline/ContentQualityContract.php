@@ -23,7 +23,7 @@ final class ContentQualityContract
             $rules['decision-'.($index + 1)] = $decision['answer'];
         }
         // 确认设定里有社会秩序的书：职权边界与时代常理并入规则目录，越权或违背常理按设定冲突报。
-        $rules += SocialOrder::rules($snapshot['confirmed_setting']);
+        $rules += SocialOrder::rules(['social_order' => SocialOrder::effective($snapshot)]);
 
         // 只纳入当前运行冻结且作者批准的规则，旧快照没有此字段时完全保持旧协议。
         foreach ($snapshot['author_entity_definitions'] ?? [] as $entry) {

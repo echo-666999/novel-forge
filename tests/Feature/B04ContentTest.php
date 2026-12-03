@@ -70,6 +70,9 @@ class B04ContentTest extends TestCase
             }
         }
         // 全书大纲生成的卷弧规划按父版本倒序清理。
+        if (Schema::hasTable('social_order_versions')) {
+            DB::table('social_order_versions')->delete();
+        }
         if (Schema::hasTable('story_structure_versions')) {
             foreach (DB::table('story_structure_versions')->orderByDesc('id')->pluck('id') as $id) {
                 DB::table('story_structure_versions')->where('id', $id)->delete();

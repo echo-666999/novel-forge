@@ -178,7 +178,7 @@ final class ContentExecutionService
      */
     private static function wordIssues(ChapterGenerationRun $run, string $body): array
     {
-        $language = $run->snapshot['confirmed_setting']['social_order']['language'] ?? [];
+        $language = SocialOrder::effective($run->snapshot)['language'] ?? [];
         $anywhere = array_values(array_unique([...($run->snapshot['novel']['story_profile']['style']['content']['banned_words'] ?? []), ...($language['avoid_words'] ?? [])]));
         $dialogue = [];
         foreach ($language['address'] ?? [] as $address) {
@@ -330,7 +330,7 @@ final class ContentExecutionService
             $context['scene_transition'] = true;
         }
         // 确认设定里有社会秩序：细纲、首稿、修订与检查按职权边界、时代常理与口语用词。
-        if (SocialOrder::present($run->snapshot['confirmed_setting'] ?? null)) {
+        if (SocialOrder::effective($run->snapshot) !== null) {
             $context['social_order'] = true;
         }
         // 作者勘误：细纲、首稿、修订与检查都按勘误为准。
@@ -374,7 +374,7 @@ final class ContentExecutionService
         }
         // 原始创意保留具体时间、视角和限制；失败反馈只用于修复响应，不成为故事事实。
         $payload = ['chapter_number' => $run->chapter->number, 'prior_context' => $run->snapshot['prior_context'] ?? null, 'writing_requirements' => ['原始创意中的时间、人物称谓及具体限制不得被规划摘要覆盖。', '以可观察的具体行动、对白、阻力及结果推进，每段须有新信息；不反复宣告调查方向明确或决心坚定。', '不得输出故事将在后续展开、待续等写作说明。每段必须以完整句子的结束标点收束，不允许为满足字数而在句中截断或把半句拆到下一段。'], 'author_idea' => $run->snapshot['novel']['premise_raw'], ...(isset($run->snapshot['novel']['creative_brief']) ? ['creative_brief' => $run->snapshot['novel']['creative_brief']] : []),
-            ...($profile !== null && $step !== 'check' ? ['story_profile' => StoryProfile::bodyPayload($profile)] : []), ...($voices === [] ? [] : ['voice_cards' => $voices]), 'previous_response_failure' => $run->config['recovery_validation_error'] ?? null, 'author_decisions' => $run->snapshot['decisions'], 'confirmed_setting' => $run->snapshot['confirmed_setting'], 'candidate_roadmap' => $run->snapshot['roadmap'],
+            ...($profile !== null && $step !== 'check' ? ['story_profile' => StoryProfile::bodyPayload($profile)] : []), ...($voices === [] ? [] : ['voice_cards' => $voices]), 'previous_response_failure' => $run->config['recovery_validation_error'] ?? null, 'author_decisions' => $run->snapshot['decisions'], 'confirmed_setting' => SocialOrder::effectiveSetting($run->snapshot), 'candidate_roadmap' => $run->snapshot['roadmap'],
             'rule_catalog' => $context['rules'], 'chapter_plan' => $run->plan_data ?? $run->snapshot['source_chapter'], 'word_policy' => $run->snapshot['novel']['chapter_length_policy'],
             'progression_points' => $run->snapshot['source_chapter']['progression_points'], 'findings' => $context['findings'], 'count_rule' => ContentSchema::COUNT_VERSION];
         // 字数失败时提供原段和实际计数错误，避免后继请求看不到失败正文而盲目重写。

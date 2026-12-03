@@ -52,6 +52,7 @@ final class CreateNovelService
             'review_strictness' => ['nullable', 'in:loose,standard,strict'],
             'genre_pack' => ['nullable', 'string', 'max:64'],
             'style_preset' => ['nullable', 'string', 'max:64'],
+            'era_preset' => ['nullable', 'string', 'max:64'],
             'story_elements' => ['nullable', 'array', 'max:3'],
             'draft_model' => ['nullable', 'string', 'max:128'],
             'stage_models' => ['nullable', 'array:'.implode(',', array_keys(StageModels::STAGES))],
@@ -69,7 +70,7 @@ final class CreateNovelService
             ...collect(self::BRIEF_FIELDS)->mapWithKeys(fn (string $label, string $key): array => ['creative_brief.'.$key => $label])->all(),
         ])->validate();
         try {
-            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []));
+            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null);
         } catch (InvalidArgumentException $exception) {
             throw ValidationException::withMessages(['genre_pack' => $exception->getMessage()]);
         }

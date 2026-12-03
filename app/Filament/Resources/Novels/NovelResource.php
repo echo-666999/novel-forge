@@ -110,7 +110,7 @@ class NovelResource extends Resource
     public const SUB_NAVIGATION_PAGES = [
         ViewNovel::class,
         Pages\BlueprintVersions::class, Pages\ViewMasterOutline::class, Pages\StoryStructurePlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
-        Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class,
+        Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class, Pages\SocialOrderPlan::class,
         Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class, Pages\ManageErrata::class,
         Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class,
         Pages\ViewNovelRun::class, Pages\ViewNovelCosts::class, Pages\ManageBaselines::class, Pages\ViewStoryState::class,
@@ -149,6 +149,7 @@ class NovelResource extends Resource
             'entities' => Pages\EntityLibrary::route('/{record}/entities'),
             'scenes' => Pages\ScenePlans::route('/{record}/scenes'),
             'structure' => Pages\StoryStructurePlan::route('/{record}/structure'),
+            'social-order' => Pages\SocialOrderPlan::route('/{record}/social-order'),
             'run' => Pages\ViewNovelRun::route('/{record}/run'),
             // 伏笔计划与证据使用独立维护页。
             // 检查器展示冻结请求及裁剪清单。

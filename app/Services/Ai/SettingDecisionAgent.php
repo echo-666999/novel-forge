@@ -30,7 +30,7 @@ final class SettingDecisionAgent implements Agent, HasStructuredOutput
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->characterCards ? SettingSchema::cardInstructions() : '')
             .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions(decision: true) : '')
-            .($this->options->socialOrder ? SocialOrder::settingInstructions() : '');
+            .($this->options->socialOrder ? SocialOrder::settingInstructions($this->options->socialReference) : '');
     }
 
     /** 自动创作决策不能违背作者原文，也不能伪称人工确认。 */

@@ -35,6 +35,7 @@ use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
 use App\Services\Pipeline\RunControlService;
 use App\Services\Pipeline\SocialOrder;
+use App\Services\Pipeline\SocialOrderVersions;
 use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StoryStructure;
 use App\Services\Pipeline\VolumeMilestones;
@@ -613,6 +614,25 @@ class B04ExecutionTest extends TestCase
         $check = self::promptPayload(CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['user_prompt'], '冻结输入：');
         $this->assertStringStartsWith('罐头厂后勤科长——职权内', $check['rule_catalog']['social-1']);
         $this->assertArrayHasKey('norm-3', $check['rule_catalog']);
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+    }
+
+    /** 作者修订过社会秩序：新运行单独冻结修订版本，检查规则目录和请求资料里的社会秩序都换成修订版本，确认设定副本不改、来源核对照常通过。 */
+    public function test_revised_social_order_reaches_new_runs(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $order = SocialOrderTest::order();
+        $order['institutions'][0]['cannot'] = '修订后：管不了厂外任何事';
+        $version = app(SocialOrderVersions::class)->save($novel, User::firstOrFail(), $order, '收紧后勤科长职权', null);
+        $run = app(ContentGenerationService::class)->start($novel->fresh(), User::firstOrFail());
+        $this->assertSame($version->id, $run->snapshot['social_order_revision']['version_id']);
+        $this->assertArrayNotHasKey('social_order', $run->snapshot['confirmed_setting']);
+        $this->drain();
+        $check = self::promptPayload(CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['user_prompt'], '冻结输入：');
+        $this->assertStringContainsString('修订后：管不了厂外任何事', $check['rule_catalog']['social-1']);
+        $this->assertSame('修订后：管不了厂外任何事', $check['confirmed_setting']['social_order']['institutions'][0]['cannot']);
+        $this->assertStringContainsString('对白里的称谓按social_order.language.address说口语', CostLog::where('request_parameters->step', 'draft')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
     }
 

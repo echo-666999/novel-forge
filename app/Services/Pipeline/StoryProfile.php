@@ -26,10 +26,10 @@ final class StoryProfile
      * @param  list<string>  $elementKeys
      * @return array<string, mixed>|null
      */
-    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = []): ?array
+    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = [], ?string $eraKey = null): ?array
     {
         $profile = [];
-        foreach (['genre' => $genreKey, 'style' => $styleKey] as $kind => $key) {
+        foreach (['genre' => $genreKey, 'style' => $styleKey, 'era' => $eraKey] as $kind => $key) {
             if (blank($key)) {
                 continue;
             }
@@ -60,6 +60,9 @@ final class StoryProfile
      */
     public static function normalize(string $kind, array $content): array
     {
+        if ($kind === 'era') {
+            return self::normalizeEra($content);
+        }
         $fields = match ($kind) {
             'genre' => self::GENRE_FIELDS,
             'style' => self::STYLE_FIELDS,
@@ -83,6 +86,24 @@ final class StoryProfile
         }
 
         return $normalized;
+    }
+
+    /** 时代资料：作者确认过的时代常理、机构职权、口语称谓、不用的词、钱和度量；空项丢掉。
+     * @param  array<string, mixed>  $content
+     * @return array{era_norms: list<string>, institutions: list<array{who: string, can: string, cannot: string, channel: string}>, address: list<array{say: string, avoid: string}>, avoid_words: list<string>, money_measure: string}
+     */
+    public static function normalizeEra(array $content): array
+    {
+        $text = fn (mixed $value): string => is_scalar($value) ? trim((string) $value) : '';
+        $strings = fn (mixed $list): array => array_values(array_filter(array_map($text, is_array($list) ? $list : []), fn (string $item): bool => $item !== ''));
+        $objects = fn (mixed $list, array $fields, array $required): array => array_values(array_filter(array_map(fn (mixed $item): array => array_combine($fields, array_map(fn (string $field): string => $text(is_array($item) ? ($item[$field] ?? '') : ''), $fields)),
+            is_array($list) ? $list : []), fn (array $item): bool => ! in_array('', array_intersect_key($item, array_flip($required)), true)));
+
+        return ['era_norms' => $strings($content['era_norms'] ?? null),
+            'institutions' => $objects($content['institutions'] ?? null, ['who', 'can', 'cannot', 'channel'], ['who', 'can', 'cannot']),
+            'address' => $objects($content['address'] ?? null, ['say', 'avoid'], ['say', 'avoid']),
+            'avoid_words' => $strings($content['avoid_words'] ?? null),
+            'money_measure' => $text($content['money_measure'] ?? '')];
     }
 
     /** 题材包与设定元素给出的开篇必备交代项，去重后按出现顺序返回；没有题材包时为空。

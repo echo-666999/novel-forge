@@ -15,7 +15,7 @@ class StoryPreset extends Model
     /** @use HasFactory<StoryPresetFactory> */
     use HasFactory;
 
-    public const KINDS = ['genre' => '题材包', 'style' => '文风预设'];
+    public const KINDS = ['genre' => '题材包', 'style' => '文风预设', 'era' => '时代资料'];
 
     /** 结构化内容与停用时间。
      * @return array<string, string>

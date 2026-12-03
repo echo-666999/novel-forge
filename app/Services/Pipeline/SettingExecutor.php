@@ -35,13 +35,17 @@ final class SettingExecutor implements StageExecutorInterface
             $cards = ($config['character_cards'] ?? null) === SettingSchema::CARD_VERSION;
             $options = TextRequestOptions::setting($config['temperature'], $cards, $cards ? ($config['timeout_seconds'] ?? null) : null, $cards ? ($config['max_output_tokens'] ?? null) : null)->withCharacterCards($cards)
                 ->withStoryFoundation(($config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($stage->input['novel']['story_profile'] ?? null))
-                ->withSocialOrder(SocialOrder::frozen($config));
+                ->withSocialOrder(SocialOrder::frozen($config), SocialOrder::reference($stage->input['novel']['story_profile'] ?? null) !== null);
             if (($config['max_output_tokens'] ?? null) !== $options->maxOutputTokens || ($config['timeout_seconds'] ?? null) !== $options->timeoutSeconds || ($config['schema_version'] ?? null) !== SettingSchema::VERSION || ($config['prompt_version'] ?? null) !== 'b02-setting-prompt-v1') {
                 throw new InvalidArgumentException('冻结的请求配置与当前设定版本不一致');
             }
             $prompt = '请根据以下作者资料生成设定候选，所有自然语言字段使用中文。作者资料 JSON：'.json_encode($stage->input['novel'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
             $log = $this->ai->generate($prompt, 'real', StageModels::model($config, 'setting'), $novel->id, $stage->id, $config['prompt_version'], $options);
             $setting = SettingSchema::parse($log->response_text);
+            // 本书选了时代资料：社会秩序以资料为准，程序合并，不依赖模型照抄。
+            if (SocialOrder::frozen($config)) {
+                $setting = SocialOrder::applyReference($setting, $stage->input['novel']['story_profile'] ?? null);
+            }
 
             return StageResult::completed([
                 'schema_version' => SettingSchema::VERSION, 'candidate_status' => 'candidate',

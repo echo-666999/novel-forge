@@ -22,6 +22,11 @@ final class SocialOrder
 
     public const MAX_INSTITUTIONS = 10;
 
+    /** 合并时代资料或作者修订后允许的上限（给模型的生成要求仍按上面的条数）。 */
+    public const STORED_MAX_NORMS = 12;
+
+    public const STORED_MAX_INSTITUTIONS = 16;
+
     /** 新书是否冻结了社会秩序。
      * @param  array<string, mixed>|null  $config
      */
@@ -36,6 +41,30 @@ final class SocialOrder
     public static function present(?array $setting): bool
     {
         return is_array($setting['social_order'] ?? null);
+    }
+
+    /** 运行快照里生效的社会秩序：作者修订过就用冻结的修订版本，否则用确认设定里的；都没有时为 null。
+     * @param  array<string, mixed>  $snapshot
+     * @return array<string, mixed>|null
+     */
+    public static function effective(array $snapshot): ?array
+    {
+        if (is_array($snapshot['social_order_revision']['order'] ?? null)) {
+            return $snapshot['social_order_revision']['order'];
+        }
+
+        return self::present($snapshot['confirmed_setting'] ?? null) ? $snapshot['confirmed_setting']['social_order'] : null;
+    }
+
+    /** 请求资料里的确认设定：有修订版本时用它替换社会秩序，快照里的确认设定副本本身不改（来源核对仍按原确认记录）。
+     * @param  array<string, mixed>  $snapshot
+     * @return array<string, mixed>
+     */
+    public static function effectiveSetting(array $snapshot): array
+    {
+        $setting = $snapshot['confirmed_setting'];
+
+        return is_array($snapshot['social_order_revision']['order'] ?? null) ? [...$setting, 'social_order' => $snapshot['social_order_revision']['order']] : $setting;
     }
 
     /** 设定结构新增的 social_order。 */
@@ -81,8 +110,8 @@ final class SocialOrder
 
             return $result;
         };
-        $norms = array_slice($strings($value['era_norms'] ?? null), 0, self::MAX_NORMS);
-        $institutions = array_slice($objects($value['institutions'] ?? null, ['who', 'can', 'cannot', 'channel']), 0, self::MAX_INSTITUTIONS);
+        $norms = array_slice($strings($value['era_norms'] ?? null), 0, self::STORED_MAX_NORMS);
+        $institutions = array_slice($objects($value['institutions'] ?? null, ['who', 'can', 'cannot', 'channel']), 0, self::STORED_MAX_INSTITUTIONS);
         if (count($norms) < self::MIN_NORMS || count($institutions) < self::MIN_INSTITUTIONS) {
             throw new InvalidArgumentException('社会秩序至少要有'.self::MIN_NORMS.'条时代常理和'.self::MIN_INSTITUTIONS.'个机构或身份的职权');
         }
@@ -95,10 +124,75 @@ final class SocialOrder
         ]];
     }
 
-    /** 设定与设定决策附加的要求。 */
-    public static function settingInstructions(): string
+    /** 把作者确认过的时代资料合并进社会秩序，以资料为准：同名（名称互相包含）的机构用资料覆盖，资料里有、设定里没有的补上；
+     * 常理资料在前、设定多出的保留；称谓以资料为准；不用的词取并集；钱和度量以资料为准。设定里没有社会秩序时直接按资料生成。
+     *
+     * @param  array<string, mixed>|null  $order
+     * @param  array<string, mixed>  $era  StoryProfile::normalizeEra 的结果
+     * @return array<string, mixed>
+     */
+    public static function mergeReference(?array $order, array $era): array
     {
-        return "\n社会秩序（social_order，故事要放在作者给定的时代和地方的常态社会里）："
+        $institutions = $order['institutions'] ?? [];
+        foreach ($era['institutions'] as $reference) {
+            $match = null;
+            foreach ($institutions as $index => $item) {
+                if (str_contains($item['who'], $reference['who']) || str_contains($reference['who'], $item['who'])) {
+                    $match = $index;
+                    break;
+                }
+            }
+            $merged = [...$reference, 'channel' => $reference['channel'] !== '' ? $reference['channel'] : ($match === null ? '' : $institutions[$match]['channel'])];
+            if ($match === null) {
+                $institutions[] = $merged;
+            } else {
+                $institutions[$match] = $merged;
+            }
+        }
+        $address = $era['address'];
+        $avoided = array_column($address, 'avoid');
+        foreach ($order['language']['address'] ?? [] as $item) {
+            if (! in_array($item['avoid'], $avoided, true)) {
+                $address[] = $item;
+            }
+        }
+
+        return ['era_norms' => array_slice(array_values(array_unique([...$era['era_norms'], ...($order['era_norms'] ?? [])])), 0, self::STORED_MAX_NORMS),
+            'institutions' => array_slice(array_values(array_map(fn (array $item): array => [...$item, 'channel' => $item['channel'] !== '' ? $item['channel'] : '没有可走的渠道'], $institutions)), 0, self::STORED_MAX_INSTITUTIONS),
+            'language' => ['address' => $address,
+                'avoid_words' => array_values(array_unique([...$era['avoid_words'], ...($order['language']['avoid_words'] ?? [])])),
+                'money_measure' => $era['money_measure'] !== '' ? $era['money_measure'] : ($order['language']['money_measure'] ?? '')]];
+    }
+
+    /** 本书冻结的时代资料；没有时为 null。
+     * @param  array<string, mixed>|null  $profile
+     * @return array<string, mixed>|null
+     */
+    public static function reference(?array $profile): ?array
+    {
+        return isset($profile['era']['content']) ? StoryProfile::normalizeEra($profile['era']['content']) : null;
+    }
+
+    /** 设定或设定决策解析后合并时代资料；本书没选时代资料时原样返回。
+     * @param  array<string, mixed>  $setting
+     * @param  array<string, mixed>|null  $profile
+     * @return array<string, mixed>
+     */
+    public static function applyReference(array $setting, ?array $profile): array
+    {
+        $era = self::reference($profile);
+        if ($era === null || ($era['institutions'] === [] && $era['era_norms'] === [])) {
+            return $setting;
+        }
+
+        return [...$setting, 'social_order' => self::mergeReference($setting['social_order'] ?? null, $era)];
+    }
+
+    /** 设定与设定决策附加的要求。 */
+    public static function settingInstructions(bool $reference = false): string
+    {
+        return ($reference ? "\n时代资料：本书选了作者确认过的时代资料（novel.story_profile.era）。social_order以它为准：资料里的常理、机构职权和用语照搬，只补充本书特有的机构和身份，不能与资料冲突；资料写明某个机构没有某项权力的，不要写成有。" : '')
+            ."\n社会秩序（social_order，故事要放在作者给定的时代和地方的常态社会里）："
             .'era_norms写'.self::MIN_NORMS.'至'.self::MAX_NORMS.'条这个时代、这个地方普通人都知道的常理，涉及家庭（婚嫁、分家、赡养）、单位与工作、买卖与管理、邻里人情，写成具体做法，例如"分家多是兄弟分灶，父母通常留在老宅或跟一个儿子过"。'
             .'institutions列出故事里会出现的'.self::MIN_INSTITUTIONS.'至'.self::MAX_INSTITUTIONS.'个机构或身份（单位的科室和干部、管理部门、派出所、街道、家族长辈等）：who写是谁，can写他管得了什么，cannot写他管不了什么，channel写他想对主角施压时只能走什么渠道（托谁、找谁、凭什么）。'
             .'language写当时当地的口语：address列出称谓（say是口语里怎么叫，avoid是不要用的书面或别的年代的叫法，例如say"后妈"、avoid"继母"），avoid_words列出不合年代或太生僻的词，money_measure写钱和度量怎么说（例如元角分、斤两）。'

@@ -63,11 +63,15 @@ class ManageStoryPresets extends Page implements HasTable
     {
         return $table->query(StoryPreset::query())->defaultSort(fn ($query) => $query->orderBy('kind')->orderByDesc('is_builtin')->orderBy('id'))->columns([
             TextColumn::make('kind')->label('类别')->badge()->formatStateUsing(fn (string $state): string => StoryPreset::KINDS[$state] ?? $state)
-                ->color(fn (string $state): string => $state === 'genre' ? 'info' : 'warning'),
+                ->color(fn (string $state): string => match ($state) {
+                    'genre' => 'info', 'era' => 'success', default => 'warning',
+                }),
             TextColumn::make('name')->label('名称')->weight('medium')->description(fn (StoryPreset $record): ?string => $record->description)->searchable(),
-            TextColumn::make('summary')->label('要点')->state(fn (StoryPreset $record): string => $record->kind === 'genre'
-                ? '爽点：'.collect($record->content['payoff_types'] ?? [])->map(fn (array $item): string => $item['name'].' '.$item['weight'].'%')->implode('、')
-                : StoryProfile::fragment(StoryProfile::normalize('style', $record->content)))->wrap()->lineClamp(3),
+            TextColumn::make('summary')->label('要点')->state(fn (StoryPreset $record): string => match ($record->kind) {
+                'genre' => '爽点：'.collect($record->content['payoff_types'] ?? [])->map(fn (array $item): string => $item['name'].' '.$item['weight'].'%')->implode('、'),
+                'era' => '机构：'.collect(StoryProfile::normalizeEra($record->content)['institutions'])->pluck('who')->implode('、'),
+                default => StoryProfile::fragment(StoryProfile::normalize('style', $record->content)),
+            })->wrap()->lineClamp(3),
             TextColumn::make('status')->label('状态')->badge()->state(fn (StoryPreset $record): string => $record->disabled_at === null ? '启用' : '已停用')
                 ->color(fn (string $state): string => $state === '启用' ? 'success' : 'gray'),
             TextColumn::make('origin')->label('来源')->state(fn (StoryPreset $record): string => ($record->is_builtin ? '内置' : '自建').' · 第'.$record->version.'版')->color('gray'),
@@ -157,6 +161,23 @@ class ManageStoryPresets extends Page implements HasTable
                 TagsInput::make('content.opening_checklist')->label('开篇必备交代')->helperText('前三章必须让读者知道的背景，例如“前世的结局和最大的遗憾”。设定阶段会据此列出本书的开篇交代清单。'),
                 Select::make('content.default_style')->label('推荐文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->placeholder('不推荐'),
             ]),
+            Section::make('时代资料内容')->compact()->visible(fn (Get $get): bool => $kind($get) === 'era')
+                ->description('作者确认过的时代事实。建书时选了这份资料，设定里的“社会秩序”以它为准：同名机构按这里覆盖，这里有而设定里没有的会补上；模型只补充本书特有的人和机构。')->schema([
+                    Repeater::make('content.era_norms')->label('时代常理')->simple(Textarea::make('norm')->rows(2)->required()->maxLength(500))->defaultItems(0)
+                        ->helperText('普通人都知道的常理：家庭（婚嫁、分家、赡养）、单位与工作、买卖与管理、票证与物价、邻里人情。写成具体做法。'),
+                    Repeater::make('content.institutions')->label('机构与身份的职权')->schema([
+                        TextInput::make('who')->label('机构或身份')->required()->maxLength(64),
+                        Textarea::make('can')->label('管得了什么')->rows(2)->required()->maxLength(500),
+                        Textarea::make('cannot')->label('管不了什么')->rows(2)->required()->maxLength(500),
+                        Textarea::make('channel')->label('想对主角施压只能走的渠道')->rows(2)->maxLength(500),
+                    ])->columns(2)->defaultItems(0),
+                    Repeater::make('content.address')->label('口语称谓')->schema([
+                        TextInput::make('say')->label('口语里怎么叫')->required()->maxLength(64),
+                        TextInput::make('avoid')->label('不要用的叫法')->required()->maxLength(64),
+                    ])->columns(2)->defaultItems(0),
+                    TagsInput::make('content.avoid_words')->label('不用的词')->helperText('不合年代或太生僻的词，首稿会据此本地检查。'),
+                    TextInput::make('content.money_measure')->label('钱和度量的说法')->maxLength(255),
+                ]),
             Section::make('文风内容')->compact()->visible(fn (Get $get): bool => $kind($get) === 'style')->columns(2)->schema([
                 TextInput::make('content.narrator_attitude')->label('叙述口吻')->maxLength(255),
                 TextInput::make('content.sentence_rhythm')->label('句子节奏')->maxLength(255),

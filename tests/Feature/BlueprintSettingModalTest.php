@@ -6,12 +6,14 @@ use App\Filament\Resources\Novels\Pages\BlueprintVersions;
 use App\Models\NovelSettingConfirmation;
 use App\Models\User;
 use App\Services\Pipeline\SettingVersionDiff;
+use App\Services\Pipeline\SocialOrder;
 use Database\Factories\NovelSettingConfirmationFactory;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Livewire\Livewire;
 use Tests\TestCase;
+use Tests\Unit\SocialOrderTest;
 
 /** “查看完整设定”弹窗按重点分区展示，作者决定与待决定问题突出，未知字段不丢失。 */
 class BlueprintSettingModalTest extends TestCase
@@ -64,6 +66,18 @@ class BlueprintSettingModalTest extends TestCase
         // 重点区（核心矛盾与待决定问题）排在作者决定和人物之前。
         $this->assertLessThan(strpos($modal, '作者决定（1）'), strpos($modal, '师父失踪当晚是否有目击者？'));
         $this->assertLessThan(strpos($modal, '林澈'), strpos($modal, '来信者身份留到终局揭示。'));
+    }
+
+    /** 社会秩序单独成节：时代常理、机构职权（管得了、管不了、施压渠道）与时代用语，不再拆进"其他"。 */
+    public function test_modal_shows_social_order_section(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['setting' => [...NovelSettingConfirmationFactory::setting(), 'social_order' => SocialOrder::parse(SocialOrderTest::order())]]);
+        $page = Livewire::test(BlueprintVersions::class, ['record' => $confirmation->novel_id])->mountTableAction('inspect', $confirmation);
+        $modal = $page->instance()->getMountedAction()->getModalContent()->render();
+        foreach (['社会秩序（时代常理与职权）', '分家多是兄弟分灶', '罐头厂后勤科长', '管不了：管不了厂外的个体户', '施压渠道：托熟人向工商所举报', '称谓：说“后妈”，不说“继母”', '不用的词：几文', '钱与度量：元角分，斤两'] as $text) {
+            $this->assertStringContainsString($text, $modal);
+        }
+        $this->assertStringNotContainsString('social_order /', $modal);
     }
 
     /** 字段级对照：插入一条规则只报一处新增，人物按姓名、决定按问题匹配，相同版本没有变化。 */

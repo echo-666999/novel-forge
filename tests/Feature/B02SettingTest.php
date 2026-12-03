@@ -160,6 +160,23 @@ class B02SettingTest extends TestCase
         $this->assertSame([['say' => '后妈', 'avoid' => '继母']], $setting['social_order']['language']['address']);
     }
 
+    /** 建书选了时代资料：冻结进本书，设定请求说明以资料为准，返回的社会秩序由程序按资料合并（模型写错的供销社职权被资料覆盖）。 */
+    public function test_era_preset_is_frozen_and_merged_into_social_order(): void
+    {
+        $result = app(CreateNovelService::class)->createAndStart([...self::input(), 'era_preset' => 'cn_1980s_town']);
+        $this->assertSame('1980年代中国小镇', $result->novel->story_profile['era']['name']);
+        $wrong = [...SocialOrderTest::order(), 'institutions' => [...SocialOrderTest::order()['institutions'], ['who' => '镇供销社', 'can' => '审批个体户开业', 'cannot' => '不能干涉厂内事务', 'channel' => '审批盖章']]];
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(self::response(json_encode([...self::setting(), 'social_order' => $wrong])))]);
+        Queue::pushed(RunSettingJob::class)->sole()->handle(app(SettingExecutor::class));
+        Http::assertSent(fn (Request $request): bool => str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '本书选了作者确认过的时代资料'));
+        $order = $result->novel->stages()->sole()->output['data']['setting']['social_order'];
+        $supply = collect($order['institutions'])->firstWhere('who', '供销社');
+        $this->assertSame('没有审批、检查、处罚个体户的权力。', $supply['cannot']);
+        $this->assertNull(collect($order['institutions'])->firstWhere('who', '镇供销社'));
+        $this->assertContains('工商所', array_column($order['institutions'], 'who'));
+        $this->assertStringContainsString('个体户刚放开不久', $order['era_norms'][0]);
+    }
+
     /** 冻结设置后经表单入队，真实执行只成功一次并停在大纲边界。 */
     public function test_creation_job_and_view_use_frozen_real_setting_without_simulated_followups(): void
     {

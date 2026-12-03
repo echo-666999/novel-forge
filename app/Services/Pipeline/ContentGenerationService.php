@@ -92,6 +92,10 @@ final class ContentGenerationService
             if ($structure !== null) {
                 $snapshot['author_structure'] = $structure;
             }
+            // 作者修订过社会秩序时，新运行单独冻结最新版本；确认设定副本不改，来源核对仍按原确认记录。
+            if (($socialOrder = app(SocialOrderVersions::class)->freeze($novel)) !== null) {
+                $snapshot['social_order_revision'] = $socialOrder;
+            }
             // 场景规划仅在首次启动时冻结，后续恢复保持原版本。
             $scenes = app(ScenePlanning::class)->context($novel, $plan->chapters()->where('chapter_number', $chapterNumber)->firstOrFail());
             if ($scenes !== null) {

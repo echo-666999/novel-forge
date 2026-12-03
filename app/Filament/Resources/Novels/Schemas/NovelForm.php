@@ -76,6 +76,9 @@ class NovelForm
                     ->options(fn (Get $get): array => array_diff_key(StoryPreset::options('genre'), [(string) $get('genre_pack') => true]))
                     ->placeholder('例如历史题材里的主角是穿越来的，就勾选“穿越”')
                     ->helperText('选中的题材包只取世界规则、禁忌和开篇必备交代，爽点类型和节奏仍按主题材包。'),
+                // 时代资料：作者确认过的时代常理、机构职权和口语，设定里的社会秩序以它为准，避免模型写错年代体制。
+                Select::make('era_preset')->label('时代资料（可选）')->options(fn (): array => StoryPreset::options('era'))->native(false)->placeholder('不使用')
+                    ->helperText('故事放在真实年代（例如八十年代小镇）时建议选上：设定里各机构管什么、管不了什么、当时怎么说话，以这份资料为准。资料在“题材与文风”后台维护。'),
                 Textarea::make('premise_raw')->label('原始创意')->required()->rows(10)
                     ->placeholder('写下故事背景、人物目标和主要矛盾，保留你希望实现的具体细节。')
                     ->helperText('原始创意会完整保存，不做摘要或改写。')->regex('/(*UCP)\S/u')
@@ -127,7 +130,8 @@ class NovelForm
             '篇幅：'.$chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字',
             '生产方式：'.(self::MODES[$mode] ?? $mode),
             '题材与文风：'.(StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包').' · '.(StoryPreset::options('style')[$get('style_preset')] ?? '未选文风')
-                .(($elements = array_values(array_intersect_key(StoryPreset::options('genre'), array_flip((array) $get('story_elements'))))) === [] ? '' : ' · 叠加'.implode('、', $elements)),
+                .(($elements = array_values(array_intersect_key(StoryPreset::options('genre'), array_flip((array) $get('story_elements'))))) === [] ? '' : ' · 叠加'.implode('、', $elements))
+                .(filled($get('era_preset')) ? ' · 时代资料：'.(StoryPreset::options('era')[$get('era_preset')] ?? $get('era_preset')) : ''),
             '模型：'.$model.(($stages = self::stageModelLines($get, $model)) === '' ? '' : ' · '.$stages),
             '评审严格度：'.(ReviewStrictness::tryFrom((string) $get('review_strictness')) ?? ReviewStrictness::Loose)->label(),
             '预算：'.(filled($get('budget_amount')) ? $get('budget_amount').' '.$get('budget_currency') : '未设（只受执行次数上限约束）'),

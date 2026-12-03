@@ -209,7 +209,7 @@ final class ProductionRunService
                                 'real', StageModels::model($novel->generation_config, 'setting'), $novel->id, promptVersion: 'b10-setting-decision-v1',
                                 options: TextRequestOptions::decision(SocialOrder::frozen($novel->generation_config))->withCharacterCards(($novel->generation_config['character_cards'] ?? null) === SettingSchema::CARD_VERSION)
                                     ->withStoryFoundation(($novel->generation_config['story_foundation'] ?? null) === StoryFoundation::VERSION, StoryProfile::openingChecklist($novel->story_profile))
-                                    ->withSocialOrder(SocialOrder::frozen($novel->generation_config)));
+                                    ->withSocialOrder(SocialOrder::frozen($novel->generation_config), SocialOrder::reference($novel->story_profile) !== null));
                         } catch (AiGenerationException $exception) {
                             // 明确失败（如响应不是有效JSON）归入可自动恢复一次的决策失败；结果未知时保留原错误，等待人工核对。
                             throw $exception->status === 'failed' ? new InvalidArgumentException('SETTING_DECISION_FAILED') : $exception;
@@ -227,6 +227,10 @@ final class ProductionRunService
                         $draft['answers'][$index]['answer'] = $answer;
                     }
                     $draft['setting'] = SettingSchema::parse(PlanningJson::encode($result['setting']));
+                    // 设定决策修订后的设定同样按时代资料合并社会秩序。
+                    if (SocialOrder::frozen($novel->generation_config)) {
+                        $draft['setting'] = SocialOrder::applyReference($draft['setting'], $novel->story_profile);
+                    }
                     $artifacts['decision_cost_log_id'] = $log->id;
                 }
                 $confirmation = $service->confirm($novel, $author, [...$draft, 'acknowledged' => true]);

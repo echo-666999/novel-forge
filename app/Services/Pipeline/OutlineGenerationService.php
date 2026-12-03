@@ -187,7 +187,7 @@ final class OutlineGenerationService
             $stage = $novel->stages()->create([
                 'stage' => Stage::Outline, 'status' => StageStatus::Running,
                 'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
-                'input' => [...$plan->snapshot, 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'master',
+                'input' => [...$plan->snapshot, ...app(SocialOrderVersions::class)->outlineOverride($novel, $plan->snapshot), 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'master',
                     'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $plan->config,
                     'range' => ['start' => 0, 'end' => 0, 'total' => $plan->target_chapters],
                     'previous_stage_id' => $plan->confirmation->source_stage_id,
@@ -233,7 +233,7 @@ final class OutlineGenerationService
         $stage = $novel->stages()->create([
             'stage' => Stage::Outline, 'status' => StageStatus::Running,
             'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
-            'input' => [...$plan->snapshot, 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION],
+            'input' => [...$plan->snapshot, ...app(SocialOrderVersions::class)->outlineOverride($novel, $plan->snapshot), 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION],
                 'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $attemptConfig,
                 'range' => ['start' => $start, 'end' => $end, 'total' => $plan->target_chapters],
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
