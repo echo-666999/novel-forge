@@ -158,23 +158,6 @@
     @endif
 
     <div class="nf-setting-grid">
-        <section class="nf-setting-card" aria-label="世界与规则">
-            <h3>世界与规则</h3>
-            <dl class="nf-setting-fields">
-                <dt>时代</dt>
-                <dd>{{ $setting['world']['era'] ?? '未填写' }}</dd>
-                <dt>背景</dt>
-                <dd>{{ $setting['world']['background'] ?? '未填写' }}</dd>
-            </dl>
-            @if ($setting['world']['rules'] !== [])
-                <ul class="nf-setting-rules">
-                    @foreach ($setting['world']['rules'] as $rule)
-                        <li>{{ $rule }}</li>
-                    @endforeach
-                </ul>
-            @endif
-        </section>
-
         @if ($setting['tone'] !== [])
             <section class="nf-setting-card" aria-label="基调">
                 <h3>基调</h3>
@@ -188,10 +171,24 @@
         @endif
     </div>
 
+    <section aria-label="世界与社会秩序">
+        <h3>{{ ($setting['social'] ?? null) !== null ? '世界与社会秩序' : '世界与规则' }}</h3>
+        <dl class="nf-setting-fields">
+            <dt>时代</dt>
+            <dd>{{ $setting['world']['era'] ?? '未填写' }}</dd>
+            <dt>背景</dt>
+            <dd>{{ $setting['world']['background'] ?? '未填写' }}</dd>
+        </dl>
+        @if ($setting['world']['rules'] !== [])
+            <h4 style="margin: .75rem 0 .5rem">本书的世界规则</h4>
+            <ul class="nf-setting-rules">
+                @foreach ($setting['world']['rules'] as $rule)
+                    <li>{{ $rule }}</li>
+                @endforeach
+            </ul>
+        @endif
     @if (($setting['social'] ?? null) !== null)
-        <section aria-label="社会秩序">
-            <h3>社会秩序（时代常理与职权）</h3>
-            <p class="nf-setting-impact" style="margin: 0 0 .75rem">大纲和正文按它安排人物能做什么、怎么说话；职权与常理会作为检查规则（social-、norm-编号），人物越权或违背常理会送修订。</p>
+            <p class="nf-setting-impact" style="margin: .75rem 0">以下是社会秩序：大纲和正文按它安排人物能做什么、怎么说话；职权与常理会作为检查规则（social-、norm-编号），人物越权或违背常理会送修订。</p>
             @if ($setting['social']['norms'] !== [])
                 <h4 style="margin: .5rem 0">时代常理</h4>
                 <ol class="nf-setting-rules">
@@ -221,8 +218,8 @@
                     @if ($setting['social']['money_measure'] !== null)<li>钱与度量：{{ $setting['social']['money_measure'] }}</li>@endif
                 </ul>
             @endif
-        </section>
     @endif
+    </section>
 
     @if ($setting['preserved'] !== [])
         <section aria-label="保留细节">

@@ -49,7 +49,8 @@ class SocialOrderRevisionTest extends TestCase
     {
         $confirmation = NovelSettingConfirmation::factory()->create(['setting' => [...NovelSettingConfirmationFactory::setting(), 'social_order' => SocialOrder::parse(SocialOrderTest::order())]]);
         $novel = $confirmation->novel;
-        Livewire::test(SocialOrderPlan::class, ['record' => $novel->id])->assertSee('当前取自确认设定')->assertSee('罐头厂后勤科长')->assertSee('施压渠道');
+        Livewire::test(SocialOrderPlan::class, ['record' => $novel->id])->assertSee('世界与社会秩序')->assertSee('来信只提供线索，调查必须由人物完成。')
+            ->assertSee('当前取自确认设定')->assertSee('罐头厂后勤科长')->assertSee('施压渠道');
         $order = SocialOrderTest::order();
         $order['institutions'][1]['who'] = '工商所（工商行政管理所）';
         // 单字段的重复项在表单里按 ['norm' => 文字] 传入，保存时还原成文字列表。

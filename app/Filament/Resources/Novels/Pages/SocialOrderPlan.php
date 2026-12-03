@@ -13,6 +13,7 @@ use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
@@ -27,7 +28,8 @@ use Filament\Tables\Table;
 use Illuminate\Validation\ValidationException;
 use UnitEnum;
 
-/** 社会秩序：查看本书当前生效的时代常理、机构职权与时代用语，大纲生成后也能修订（另存新版本），之后新开始的大纲批次和章节按最新版本写和检查。 */
+/** 世界与社会秩序：一处查看本书的时代、背景、世界规则（来自确认设定，只读）和当前生效的社会秩序（时代常理、机构职权与时代用语）；
+ * 社会秩序在大纲生成后也能修订（另存新版本），之后新开始的大纲批次和章节按最新版本写和检查。 */
 class SocialOrderPlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -37,7 +39,7 @@ class SocialOrderPlan extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '社会秩序';
+    protected static ?string $navigationLabel = '世界与社会秩序';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 8;
@@ -46,7 +48,7 @@ class SocialOrderPlan extends Page implements HasTable
     protected static string|UnitEnum|null $navigationGroup = '人物与世界';
 
     /** 页面名称。 */
-    protected static ?string $title = '社会秩序';
+    protected static ?string $title = '世界与社会秩序';
 
     /** 解析授权小说。 */
     public function mount(int|string $record): void
@@ -58,8 +60,17 @@ class SocialOrderPlan extends Page implements HasTable
     /** 当前生效的社会秩序与版本记录。 */
     public function content(Schema $schema): Schema
     {
+        $world = $this->getRecord()->settingConfirmations()->latest('id')->first()?->setting['world'] ?? null;
+
         return $schema->components([
-            Section::make('当前生效')->compact()
+            Section::make('世界与规则')->compact()->visible($world !== null)
+                ->description('来自确认设定，是本书特有的世界规则（检查规则 world-编号）。大纲生成后不能直接改；写错的地方可以在“勘误表”登记，往后按勘误写。')
+                ->schema([
+                    TextEntry::make('era')->label('时代')->state($world['era'] ?? null),
+                    TextEntry::make('background')->label('背景')->state($world['background'] ?? null),
+                    TextEntry::make('rules')->label('世界规则')->listWithLineBreaks()->bulleted()->state($world['rules'] ?? []),
+                ]),
+            Section::make('社会秩序（当前生效）')->compact()
                 ->description(fn (): string => $this->sourceLabel().'大纲和正文按它安排人物能做什么、怎么说话；职权与常理作为检查规则，人物越权或违背常理会送修订。修订只影响之后新开始的大纲批次和章节，已开始的运行和已提交章节不变；已写章节里的错误可以登记勘误或走正式稿修订。')
                 ->schema([ViewComponent::make('filament.resources.novels.partials.social-order')->viewData(fn (): array => ['order' => app(SocialOrderVersions::class)->current($this->getRecord())['order'] ?? null])]),
             Section::make('版本记录')->compact()->collapsible()->collapsed()

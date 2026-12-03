@@ -74,10 +74,12 @@ class BlueprintSettingModalTest extends TestCase
         $confirmation = NovelSettingConfirmation::factory()->create(['setting' => [...NovelSettingConfirmationFactory::setting(), 'social_order' => SocialOrder::parse(SocialOrderTest::order())]]);
         $page = Livewire::test(BlueprintVersions::class, ['record' => $confirmation->novel_id])->mountTableAction('inspect', $confirmation);
         $modal = $page->instance()->getMountedAction()->getModalContent()->render();
-        foreach (['社会秩序（时代常理与职权）', '分家多是兄弟分灶', '罐头厂后勤科长', '管不了：管不了厂外的个体户', '施压渠道：托熟人向工商所举报', '称谓：说“后妈”，不说“继母”', '不用的词：几文', '钱与度量：元角分，斤两'] as $text) {
+        foreach (['世界与社会秩序', '本书的世界规则', '来信只提供线索，调查必须由人物完成。', '分家多是兄弟分灶', '罐头厂后勤科长', '管不了：管不了厂外的个体户', '施压渠道：托熟人向工商所举报', '称谓：说“后妈”，不说“继母”', '不用的词：几文', '钱与度量：元角分，斤两'] as $text) {
             $this->assertStringContainsString($text, $modal);
         }
         $this->assertStringNotContainsString('social_order /', $modal);
+        // 世界规则与社会秩序在同一节：世界规则在前。
+        $this->assertLessThan(strpos($modal, '分家多是兄弟分灶'), strpos($modal, '来信只提供线索，调查必须由人物完成。'));
     }
 
     /** 字段级对照：插入一条规则只报一处新增，人物按姓名、决定按问题匹配，相同版本没有变化。 */

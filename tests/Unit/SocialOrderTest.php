@@ -48,6 +48,8 @@ class SocialOrderTest extends TestCase
         $this->assertSame('罐头厂后勤科长——职权内：管厂里的原料、劳保用品和食堂；职权外：管不了厂外的个体户，不能罚款或没收摊子；施压渠道：托熟人向工商所举报，或卡厂里的原料。', $rules['social-1']);
         $this->assertSame('分家多是兄弟分灶，父母通常留在老宅或跟一个儿子过。', $rules['norm-1']);
         $this->assertSame([], SocialOrder::rules(['world' => []]));
+        // 设定指令写明分工：时代常理和机构职权只进社会秩序，世界规则只写本书特有的规则。
+        $this->assertStringContainsString('world.rules只写本书特有的规则', SocialOrder::settingInstructions());
     }
 
     /** 时代资料以资料为准：同名（名称互相包含）的机构被覆盖，资料里有、设定里没有的补上；常理资料在前；称谓以资料为准；不用的词取并集。 */

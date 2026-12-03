@@ -197,7 +197,8 @@ final class SocialOrder
             .'institutions列出故事里会出现的'.self::MIN_INSTITUTIONS.'至'.self::MAX_INSTITUTIONS.'个机构或身份（单位的科室和干部、管理部门、派出所、街道、家族长辈等）：who写是谁，can写他管得了什么，cannot写他管不了什么，channel写他想对主角施压时只能走什么渠道（托谁、找谁、凭什么）。'
             .'language写当时当地的口语：address列出称谓（say是口语里怎么叫，avoid是不要用的书面或别的年代的叫法，例如say"后妈"、avoid"继母"），avoid_words列出不合年代或太生僻的词，money_measure写钱和度量怎么说（例如元角分、斤两）。'
             .'人物卡里有职权的人物，abilities和limitations按institutions写清职权边界，反派的目标和代表台词不能超出他的职权。'
-            .'主角的abilities至少写三样不同的本事（手艺、人情、胆识等），作者创意里的口头禅和特长是人物特征，不是每章推进剧情的手段。';
+            .'主角的abilities至少写三样不同的本事（手艺、人情、胆识等），作者创意里的口头禅和特长是人物特征，不是每章推进剧情的手段。'
+            .'分工：时代常理和各机构的职权只写进social_order；world.rules只写本书特有的规则（例如重生、金手指的限制、特殊的家规），不要和social_order重复。';
     }
 
     /** 全书大纲、章节大纲附加的要求。 */
