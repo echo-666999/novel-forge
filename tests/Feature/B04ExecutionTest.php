@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\Novels\Pages\ReadChapter;
 use App\Filament\Resources\Novels\Pages\ViewChapterContent;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
 use App\Jobs\AdvanceProductionRunJob;
@@ -466,9 +467,12 @@ class B04ExecutionTest extends TestCase
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->actingAs(User::firstOrFail());
         Filament::setCurrentPanel(Filament::getPanel('admin'));
+        // 作者在阅读页的阅读反馈里打分，章节正文页与模型评分并列显示。
+        Livewire::test(ReadChapter::class, ['record' => $run->chapter->novel_id])
+            ->callAction('feedback', ['scores' => ['payoff' => 4, 'emotion' => 4, 'voice' => 3, 'pacing' => 2, 'style_fit' => 5, 'ai_tone' => 3]])->assertHasNoActionErrors();
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('章末交接：第一天傍晚 · 灯塔')->assertSee('人物情绪：林澈怒（外放）、工头惧')->assertSee('阅读体验（模型）：爽感 2 · 情绪 4')->assertSee('最该改：第3段对峙太快收场')
-            ->callAction('scoreReading', ['scores' => ['payoff' => 4, 'emotion' => 4, 'voice' => 3, 'pacing' => 2, 'style_fit' => 5, 'ai_tone' => 3], 'note' => '节奏偏慢'])->assertHasNoActionErrors()
-            ->assertSee('阅读体验（作者）：爽感 4')->assertSee('节奏偏慢')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）')->assertSee('人物所在：林澈住灯塔宿舍，在港口');
+            ->assertActionDoesNotExist('scoreReading')
+            ->assertSee('阅读体验（作者）：爽感 4')->assertSee('章纲外约定1条')->assertSee('工头·明天中午·来港口见面（章纲外）')->assertSee('人物所在：林澈住灯塔宿舍，在港口');
     }
 
     /** 设定带开篇交代清单时，第1章细纲与首稿写明本章要交代的背景，检查逐项记录且不影响结论；第4章起不再附加。 */

@@ -1424,30 +1424,11 @@ class ViewChapterContent extends Page implements HasTable
             });
     }
 
-    /** 作者给当前显示的正文版本打阅读体验分，与模型评分并列，用来校准；同一版本再次打分覆盖自己的上一份。 */
-    private function scoreAction(): Action
-    {
-        return Action::make('scoreReading')->label('给本章打分')->visible(fn (): bool => $this->displayedVersion() !== null)
-            ->modalHeading('阅读体验打分（1–5分，3分及格）')->modalDescription('只用来校准模型评分，不影响生成和提交。')
-            ->fillForm(fn (): array => ChapterReadingScore::where('version_id', $this->displayedVersion()?->id)->where('user_id', Filament::auth()->id())->first()?->only(['scores', 'note']) ?? [])
-            ->schema([
-                ...array_map(fn (string $key, array $item): Select => Select::make('scores.'.$key)->label($item[0])->helperText($item[1])->options(array_combine(range(1, 5), range(1, 5)))->native(false)->required(),
-                    array_keys(ReadingQuality::DIMENSIONS), ReadingQuality::DIMENSIONS),
-                Textarea::make('note')->label('备注（可选）')->rows(2)->maxLength(2000),
-            ])->action(function (array $data): void {
-                $version = $this->displayedVersion();
-                abort_if($version === null, 404);
-                ChapterReadingScore::updateOrCreate(['version_id' => $version->id, 'user_id' => Filament::auth()->id()],
-                    ['chapter_id' => $version->chapter_id, 'scores' => array_map('intval', $data['scores']), 'note' => filled($data['note'] ?? null) ? $data['note'] : null]);
-                Notification::make()->success()->title('已保存本章评分')->send();
-            });
-    }
-
     protected function getHeaderActions(): array
     {
         // 自动授权范围内的章节统一从恢复台推进，避免手动与自动任务并发接管同一候选；范围外的章节使用手动工作台。
         if (ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null) {
-            return [$this->selectChapterAction(), $this->scoreAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
+            return [$this->selectChapterAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
                 Action::make('refresh')->label('刷新状态')->action(function (): void {
                     $this->resolvedRun = null;
                     $this->resolvedFormalVersion = null;
@@ -1455,7 +1436,7 @@ class ViewChapterContent extends Page implements HasTable
                 }), Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
         }
 
-        return [$this->selectChapterAction(), $this->scoreAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), Action::make('reviseIssues')->label('针对指定问题修订')
+        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), Action::make('reviseIssues')->label('针对指定问题修订')
             ->visible(fn (): bool => $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
                 && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
                 && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id))

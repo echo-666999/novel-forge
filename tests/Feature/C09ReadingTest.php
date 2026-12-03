@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Pages\ReadChapter;
+use App\Models\ChapterReadingScore;
 use App\Models\ChapterVersion;
 use App\Models\Novel;
 use App\Models\User;
@@ -75,18 +76,44 @@ class C09ReadingTest extends TestCase
         $version->chapter->update(['current_candidate_version_id' => $version->id]);
         $quote = "\u{FEFF}林岚 拖着工具箱\r\n走进修复站。\r\n\r\n许澄说：“这里是一百四十二，\u{00A0}下一条是一百五十一。\u{200B}";
         Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
-            ->callAction('issue', ['quote' => $quote, 'note' => '开场缺少背景，叙事过于流程化'])
-            ->assertHasNoActionErrors()->assertNotified('原文问题已保存');
+            ->callAction('feedback', ['quote' => $quote, 'note' => '开场缺少背景，叙事过于流程化'])
+            ->assertHasNoActionErrors()->assertNotified('已保存原文问题');
         $this->assertDatabaseHas('reading_records', ['version_id' => $version->id,
             'quote' => "林岚拖着工具箱走进修复站。\n\n许澄说：“这里是一百四十二，下一条是一百五十一。",
             'note' => '开场缺少背景，叙事过于流程化']);
         $this->assertSame($body, $version->fresh()->body);
         // 标点或文字真正改变仍然拒绝，并指出错误发生在第二处摘录。
         $page = Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
-            ->callAction('issue', ['quote' => "林岚拖着工具箱走进修复站。\n\n许澄说：“这里是一百四十三，", 'note' => '待核对'])
-            ->assertHasActionErrors(['quote'])->assertNotified('原文问题未保存');
+            ->callAction('feedback', ['quote' => "林岚拖着工具箱走进修复站。\n\n许澄说：“这里是一百四十三，", 'note' => '待核对'])
+            ->assertHasActionErrors(['quote'])->assertNotified('阅读反馈未保存');
         $this->assertStringContainsString('第2处摘录', $page->instance()->getErrorBag()->first('mountedActions.0.data.quote'));
         $this->assertSame(1, DB::table('reading_records')->count());
+    }
+
+    /** 阅读反馈合并了原文问题与本章打分：只打分也能保存，再打覆盖自己上一次；两项都不填、或问题只填一半时拒绝。 */
+    public function test_feedback_saves_scores_and_requires_one_part(): void
+    {
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs(User::factory()->create());
+        $version = ChapterVersion::factory()->create();
+        $version->chapter->update(['current_candidate_version_id' => $version->id]);
+        $scores = ['payoff' => 4, 'emotion' => 3, 'voice' => 3, 'pacing' => 2, 'style_fit' => 4, 'ai_tone' => 3];
+        Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
+            ->callAction('feedback', ['scores' => $scores])->assertHasNoActionErrors()->assertNotified('已保存本章打分');
+        $this->assertSame($scores, ChapterReadingScore::where('version_id', $version->id)->sole()->scores);
+        Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
+            ->callAction('feedback', ['quote' => '林澈', 'note' => '人物出场太突然', 'scores' => [...$scores, 'pacing' => 4]])->assertHasNoActionErrors()->assertNotified('已保存原文问题和本章打分');
+        $this->assertSame(4, ChapterReadingScore::where('version_id', $version->id)->sole()->scores['pacing']);
+        $this->assertSame(1, DB::table('reading_records')->where('kind', 'issue')->count());
+        // 弹窗会带出上次的打分；清空后两项都不填、问题只填一半、打分只填一项都拒绝。
+        $cleared = array_fill_keys(array_keys($scores), null);
+        Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
+            ->callAction('feedback', ['scores' => $cleared])->assertHasActionErrors(['note'])->assertNotified('阅读反馈未保存');
+        Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
+            ->callAction('feedback', ['quote' => '林澈', 'scores' => $cleared])->assertHasActionErrors(['note']);
+        Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
+            ->callAction('feedback', ['scores' => [...$cleared, 'payoff' => 4]])->assertHasActionErrors(['scores']);
+        $this->assertSame(1, DB::table('reading_records')->where('kind', 'issue')->count());
     }
 
     /** 说明校验错误不能错误归入摘录字段，避免误导作者反复修改原文。 */
@@ -110,13 +137,13 @@ class C09ReadingTest extends TestCase
         $version = ChapterVersion::factory()->create();
         $version->chapter->update(['current_candidate_version_id' => $version->id]);
         $page = Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
-            ->callAction('issue', ['quote' => '不在原文中的摘录', 'note' => '缺少人物背景，叙事缺少情绪起伏'])
+            ->callAction('feedback', ['quote' => '不在原文中的摘录', 'note' => '缺少人物背景，叙事缺少情绪起伏'])
             ->assertHasActionErrors(['quote'])
-            ->assertNotified('原文问题未保存')
+            ->assertNotified('阅读反馈未保存')
             ->assertSet('mountedActions.0.data.note', '缺少人物背景，叙事缺少情绪起伏');
         $this->assertSame(0, DB::table('reading_records')->count());
         $page->fillForm(['quote' => '林澈'], 'mountedActionSchema0')
-            ->callMountedAction()->assertHasNoActionErrors()->assertNotified('原文问题已保存');
+            ->callMountedAction()->assertHasNoActionErrors()->assertNotified('已保存原文问题');
         $this->assertDatabaseHas('reading_records', ['version_id' => $version->id, 'kind' => 'issue', 'quote' => '林澈', 'note' => '缺少人物背景，叙事缺少情绪起伏']);
     }
 

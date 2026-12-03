@@ -4,8 +4,10 @@ namespace App\Filament\Resources\Novels\Pages;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\Chapter;
+use App\Models\ChapterReadingScore;
 use App\Models\ChapterVersion;
 use App\Services\Pipeline\BodyVersionDiff;
+use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\ReadingRecordService;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -156,22 +158,32 @@ class ReadChapter extends Page
                 app(ReadingRecordService::class)->record($this->getRecord()->id, $this->version()->id, Filament::auth()->user(), 'read');
                 Notification::make()->success()->title('此版本已标记读完')->send();
             }),
-            Action::make('issue')->label('记录原文问题')->visible(fn (): bool => $this->version() !== null)->schema([
-                Textarea::make('quote')->label('原文摘录')->helperText('支持多处摘录，请用空行分隔，每处内部须连续；不含章名。复制产生的空格和换行不影响匹配，文字与标点须一致。')->required()->maxLength(5000), Textarea::make('note')->label('问题说明')->required()->maxLength(2000),
-            ])->action(function (array $data, Schema $schema): void {
-                try {
-                    app(ReadingRecordService::class)->record($this->getRecord()->id, $this->version()->id, Filament::auth()->user(), 'issue', $data['quote'], $data['note']);
-                } catch (ValidationException $error) {
-                    // 服务层使用业务字段名；映射到当前弹窗路径，确保失败可见且保留输入供修改。
-                    Notification::make()->danger()->title('原文问题未保存')->body(implode('；', $error->validator->errors()->all()))->send();
-                    $messages = [];
-                    foreach ($error->errors() as $field => $errors) {
-                        $messages[$schema->getStatePath().'.'.$field] = $errors;
+            // 阅读反馈：原文问题与本章打分合在一处，两项都选填、至少填一项；打分与模型评分并列显示在章节正文页，用来校准。
+            Action::make('feedback')->label('记录阅读反馈')->visible(fn (): bool => $this->version() !== null)
+                ->modalDescription('原文问题和本章打分都可以只填一项。打分只用来校准模型评分，不影响生成和提交；同一版本再次打分会覆盖自己上一次的分数。')
+                ->fillForm(fn (): array => ['scores' => ChapterReadingScore::where('version_id', $this->version()?->id)->where('user_id', Filament::auth()->id())->first()?->scores ?? []])
+                ->schema([
+                    Section::make('原文问题')->compact()->schema([
+                        Textarea::make('quote')->label('原文摘录')->helperText('支持多处摘录，请用空行分隔，每处内部须连续；不含章名。复制产生的空格和换行不影响匹配，文字与标点须一致。')->maxLength(5000),
+                        Textarea::make('note')->label('问题说明')->maxLength(2000),
+                    ]),
+                    Section::make('本章打分（1–5分，3分及格）')->compact()->collapsible()->columns(3)->schema(array_map(fn (string $key, array $item): Select => Select::make('scores.'.$key)->label($item[0])->helperText($item[1])
+                        ->options(array_combine(range(1, 5), range(1, 5)))->native(false), array_keys(ReadingQuality::DIMENSIONS), ReadingQuality::DIMENSIONS)),
+                ])->action(function (array $data, Schema $schema): void {
+                    $saved = [];
+                    try {
+                        $saved = $this->saveFeedback($data);
+                    } catch (ValidationException $error) {
+                        // 服务层使用业务字段名；映射到当前弹窗路径，确保失败可见且保留输入供修改。
+                        Notification::make()->danger()->title('阅读反馈未保存')->body(implode('；', $error->validator->errors()->all()))->send();
+                        $messages = [];
+                        foreach ($error->errors() as $field => $errors) {
+                            $messages[$schema->getStatePath().'.'.$field] = $errors;
+                        }
+                        throw ValidationException::withMessages($messages);
                     }
-                    throw ValidationException::withMessages($messages);
-                }
-                Notification::make()->success()->title('原文问题已保存')->send();
-            }),
+                    Notification::make()->success()->title('已保存'.implode('和', $saved))->send();
+                }),
             ActionGroup::make([
                 Action::make('versions')->label('选择版本')->schema([Select::make('version')->label('版本')->options(fn (): array => ChapterVersion::where('chapter_id', $this->chapter()?->id)->orderByDesc('version')->get()->mapWithKeys(fn (ChapterVersion $version): array => [$version->id => $version->displayVersion()])->all())->required()])->action(function (array $data): void {
                     $this->redirect(NovelResource::getUrl('reader', ['record' => $this->getRecord(), 'chapter' => $this->chapterNumber, 'version' => $data['version']]));
@@ -196,5 +208,38 @@ class ReadChapter extends Page
     private function readingUrl(int $number): string
     {
         return NovelResource::getUrl('reader', ['record' => $this->getRecord(), 'chapter' => $number]);
+    }
+
+    /** 保存阅读反馈：填了原文问题就记问题（摘录与说明都要有），填了打分就要六项都填；两项都没填时报错。
+     * @param  array<string, mixed>  $data
+     * @return list<string>
+     */
+    private function saveFeedback(array $data): array
+    {
+        $version = $this->version();
+        abort_if($version === null, 404);
+        $hasIssue = filled($data['quote'] ?? null) || filled($data['note'] ?? null);
+        $scores = array_filter((array) ($data['scores'] ?? []), 'filled');
+        if (! $hasIssue && $scores === []) {
+            throw ValidationException::withMessages(['note' => '请至少填写原文问题或本章打分中的一项。']);
+        }
+        if ($scores !== [] && count($scores) !== count(ReadingQuality::DIMENSIONS)) {
+            throw ValidationException::withMessages(['scores' => '打分要六项都填。']);
+        }
+        if ($hasIssue && (! filled($data['quote'] ?? null) || ! filled($data['note'] ?? null))) {
+            throw ValidationException::withMessages([filled($data['quote'] ?? null) ? 'note' : 'quote' => '原文问题要同时填写原文摘录和问题说明。']);
+        }
+        $saved = [];
+        if ($hasIssue) {
+            app(ReadingRecordService::class)->record($this->getRecord()->id, $version->id, Filament::auth()->user(), 'issue', $data['quote'], $data['note']);
+            $saved[] = '原文问题';
+        }
+        if ($scores !== []) {
+            ChapterReadingScore::updateOrCreate(['version_id' => $version->id, 'user_id' => Filament::auth()->id()],
+                ['chapter_id' => $version->chapter_id, 'scores' => array_map('intval', $scores)]);
+            $saved[] = '本章打分';
+        }
+
+        return $saved;
     }
 }
