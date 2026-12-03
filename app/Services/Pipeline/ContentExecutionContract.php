@@ -237,7 +237,8 @@ final class ContentExecutionContract
             .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft', $context['chapter_threads']['arc_threads'] ?? []) : '')
             .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft', isset($context['handoff_whereabouts'])) : '')
             .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
-            .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '');
+            .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
+            .(isset($context['coherence']) ? ChapterCoherence::draftInstructions($context['coherence']['chapter']) : '');
     }
 
     /** 计数与JSON语法属于程序输出契约，冻结创作模板不能覆盖这些动态限制。 */
@@ -277,6 +278,7 @@ final class ContentExecutionContract
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine', isset($context['handoff_whereabouts'])) : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .(isset($context['emotion_reminders']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
+                .(isset($context['coherence']) ? ChapterCoherence::fineInstructions($context['coherence']['chapter']) : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('fine', $context);
         }
@@ -288,7 +290,8 @@ final class ContentExecutionContract
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
                 .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
-                .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions() : '')
+                .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions().(isset($context['coherence']) ? ChapterCoherence::calibrationInstructions($context['coherence']['calibration']) : '') : '')
+                .($step === 'check' && isset($context['coherence']) ? ChapterCoherence::checkInstructions($context['coherence']['strict'] && isset($context['payoff_review'])) : '')
                 .($step === 'check' && isset($context['reader_points']) ? "\n推进点里change_type为payoff（兑现）或emotion（情绪立场）的，以读者能感受到的变化判断：人物的反应、旁人的态度和后果写出来就算完成，evidence引用写出这些反应的段落，不要求出现与after字面一致的原话。" : '');
         }
         $budget = $context['budget'];
@@ -789,6 +792,10 @@ final class ContentExecutionContract
             // 冻结了兑现点检查的独立检查多一个只记录的字段。
             if ($step === 'check' && isset($context['payoff_review'])) {
                 $result['payoff_review'] = OutlineRhythm::reviewSchema($schema, array_keys($context['anchors']));
+            }
+            // 冻结了章内自洽的检查另列章内矛盾。
+            if ($step === 'check' && isset($context['coherence'])) {
+                $result['coherence_issues'] = ChapterCoherence::schema($schema, array_keys($context['anchors']));
             }
             // 弧或卷的最后一章另记结束状态写到没有。
             if ($step === 'check' && isset($context['milestone_review'])) {

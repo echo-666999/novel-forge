@@ -2,6 +2,7 @@
 
 namespace App\Services\Ai;
 
+use App\Services\Pipeline\ChapterCoherence;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineForeshadows;
@@ -33,6 +34,8 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
     {
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->outlineRhythm === null ? '' : OutlineRhythm::instructions($this->options->outlineRhythm))
+            // 第一批章纲（只在新计划里出现）：第一章的兑现与钩子要求。
+            .($this->options->outlineRhythm !== null && $this->options->outlineRange['start'] === 1 ? ChapterCoherence::outlineInstructions() : '')
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
             .($this->options->socialOrder ? SocialOrder::planInstructions() : '')

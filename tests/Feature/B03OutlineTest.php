@@ -20,6 +20,7 @@ use App\Models\Novel;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelSettingConfirmation;
 use App\Models\NovelStage;
+use App\Models\ProductionRun;
 use App\Models\StoryStructureVersion;
 use App\Models\User;
 use App\Services\Pipeline\ConfirmSettingService;
@@ -86,7 +87,7 @@ class B03OutlineTest extends TestCase
         $this->assertSame('sqlite', DB::connection()->getDriverName());
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
         $this->assertSame(0, Chapter::query()->count());
-        foreach (['story_structure_versions', 'foreshadow_evidence', 'foreshadows', 'novel_outline_chapters', 'novel_outline_plans', 'novel_setting_confirmations'] as $table) {
+        foreach (['production_runs', 'story_structure_versions', 'foreshadow_evidence', 'foreshadows', 'novel_outline_chapters', 'novel_outline_plans', 'novel_setting_confirmations'] as $table) {
             DB::table($table)->delete();
         }
         DB::table('novels')->update(['generation_mode' => 'simulation']);
@@ -211,7 +212,10 @@ class B03OutlineTest extends TestCase
         // 章节大纲页只放章纲表，全书层面的内容不在这里。
         // 默认树形：按章列出章名与“推进点”按钮，按钮直接打开表格的同名动作。
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSet('display', 'tree')->assertSee('全部章节')->assertSee($plan->chapters()->first()->title)->assertSee('推进点（')
-            ->call('mountTableAction', 'readChapter', (string) $plan->chapters()->first()->id)->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()));
+            ->call('mountTableAction', 'readChapter', (string) $plan->chapters()->first()->id)->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()))
+            // 树形视图下表格隐藏，弹窗由树形模板渲染，否则按钮点了没有反应；两种视图都只渲染一份。
+            ->tap(fn ($page) => $this->assertSame(1, substr_count($page->html(), 'filamentActionModals')));
+        $this->assertSame(1, substr_count(Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->set('display', 'list')->html(), 'filamentActionModals'));
         $page = Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->set('display', 'list')->assertSee('章节大纲已完成')->assertDontSee('请求与费用记录')->assertCanSeeTableRecords($plan->chapters()->get())->mountTableAction('readChapter', $plan->chapters()->first())->assertActionMounted(TestAction::make('readChapter')->table($plan->chapters()->first()));
         // 弹窗以本章目标置顶，推进点按变化流程展示并单列正文完成条件。
         $modalHtml = $page->instance()->getMountedAction()->getModalContent()->render();
@@ -622,6 +626,8 @@ class B03OutlineTest extends TestCase
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('小·揭秘')->assertDontSee('节奏提醒');
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['chapters']['items']['properties']['rhythm'])
             && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '爽点节奏'));
+        // 只有第一批章纲带第一章的兑现与钩子要求。
+        $this->assertSame(1, collect(Http::recorded())->filter(fn (array $pair): bool => str_contains(json_encode($pair[0]->data(), JSON_UNESCAPED_UNICODE), '第一章的要求：rhythm.payoff至少是medium'))->count());
     }
 
     /** 新计划首批列出长程伏笔：合格条目在接纳时登记进伏笔账本，不合格的丢弃，不影响大纲接纳；未埋设的可以撤回。 */
@@ -844,6 +850,39 @@ class B03OutlineTest extends TestCase
         // 单元章数不在建议区间时提醒。
         $this->assertSame(['第1卷「灯塔卷」的单元「来信」（第1至5章）共5章，建议每个单元10至30章', '第1卷「灯塔卷」的单元「港口」（第31至36章）共6章，建议每个单元10至30章'],
             MasterOutline::unitIssues([[...$structure[0], 'arcs' => [$unit('来信', 1, 5), $unit('原档', 6, 30), $unit('港口', 31, 36)]]]));
+    }
+
+    /** 自动生产已结束的书，作者手动生成下一段章纲时要投递队列任务；自动生产还在推进时由它的编排器执行，不另派任务。 */
+    public function test_extend_dispatches_unless_production_run_is_driving(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 70, 'max_execution_count' => 50, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 70);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')->push(B02SettingTest::response(json_encode(self::masterOutline(70))))
+            ->push(B02SettingTest::response($batch(1, 9)))->push(B02SettingTest::response($batch(10, 18)));
+        $this->drain();
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $this->assertSame('volume_ready', $plan->refresh()->status);
+        $novel->refresh()->update(['status' => NovelStatus::Paused]);
+        $run = ProductionRun::factory()->create(['novel_id' => $novel->id, 'status' => 'running']);
+        Bus::fake([RunOutlineBatchJob::class]);
+        app(OutlineGenerationService::class)->extendVolume($plan->id);
+        Bus::assertNotDispatched(RunOutlineBatchJob::class);
+        // 回到可扩展状态，改为自动生产已完成后再扩展。
+        $plan->refresh()->update(['status' => 'volume_ready']);
+        $novel->refresh()->update(['status' => NovelStatus::Paused, 'current_stage' => Stage::Content]);
+        $run->update(['status' => 'completed']);
+        app(OutlineGenerationService::class)->extendVolume($plan->id);
+        Bus::assertDispatched(RunOutlineBatchJob::class, fn (RunOutlineBatchJob $job): bool => $job->planId === $plan->id);
     }
 
     /** 粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲（不分单元、按目标章数定卷数），进入每一卷前单独请求一次细卷纲；

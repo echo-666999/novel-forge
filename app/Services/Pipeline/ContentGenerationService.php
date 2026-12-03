@@ -125,6 +125,15 @@ final class ContentGenerationService
             if ($emotionReminders !== []) {
                 $snapshot['emotion_reminders'] = $emotionReminders;
             }
+            // 章内自洽：后面几章的章纲供对照新加的硬事实，作者近章打分供阅读评分校准；只在新运行冻结。
+            $upcoming = ChapterCoherence::upcoming($plan, $chapterNumber);
+            if ($upcoming !== []) {
+                $snapshot['upcoming_outline'] = $upcoming;
+            }
+            $calibration = ChapterCoherence::calibration($novel, $chapterNumber);
+            if ($calibration !== []) {
+                $snapshot['reading_calibration'] = $calibration;
+            }
             // 近几章检查记下的人物小动作和口头禅，本章避开；只在新运行冻结。
             $gestures = ChapterHandoff::recentGestures($novel, $chapterNumber);
             if ($gestures !== []) {
@@ -672,7 +681,7 @@ final class ContentGenerationService
             throw new InvalidArgumentException('模型或修订设置无效');
         }
         $config = ['version' => ContentExecutionContract::VERSION, 'model' => trim($model), 'temperature' => $temperature,
-            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::WHEREABOUTS_VERSION, 'scene_transition' => ContentExecutionContract::SCENE_TRANSITION, 'word_check' => ContentStyleRules::WORD_CHECK, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'volume_milestone' => VolumeMilestones::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
+            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::WHEREABOUTS_VERSION, 'scene_transition' => ContentExecutionContract::SCENE_TRANSITION, 'word_check' => ContentStyleRules::WORD_CHECK, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'chapter_coherence' => ChapterCoherence::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'volume_milestone' => VolumeMilestones::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
             'authorization' => ['scope' => 'bounded_content', 'reason' => $reason, 'at' => now()->toIso8601String()],
             'protocol' => array_combine(['fine', 'draft', 'revise', 'check'], array_map(fn (string $step): string => hash('sha256', ContentExecutionContract::instructions($step)), ['fine', 'draft', 'revise', 'check']))];
 

@@ -43,7 +43,7 @@ class B04ContentTest extends TestCase
                 'finding_reviews' => array_map(fn ($finding): array => ['id' => $finding, 'disposition' => $met ? 'resolved' : 'unresolved', 'reason' => '隔离复核', 'evidence_ids' => [$id]], array_keys($payload['findings']))];
             // 请求结构带兑现点检查时附上只记录的结论。
             if (isset($request['text']['format']['schema']['properties']['payoff_review'])) {
-                $data['payoff_review'] = ['delivery' => 'partial', 'reason' => '隔离兑现：写到了但一笔带过', 'evidence_ids' => [$id]];
+                $data['payoff_review'] = ['delivery' => 'delivered', 'reason' => '隔离兑现：写成了完整场面', 'evidence_ids' => [$id]];
             }
         }
         $response = B02SettingTest::response(PlanningJson::encode($data));

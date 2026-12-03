@@ -11,6 +11,7 @@ use App\Jobs\PrepareChapterSubmissionJob;
 use App\Jobs\RunChapterStepJob;
 use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
+use App\Models\ChapterReadingScore;
 use App\Models\ChapterVersion;
 use App\Models\CostLog;
 use App\Models\NovelAuthorTakeover;
@@ -22,6 +23,7 @@ use App\Services\Ai\AiTextGenerationService;
 use App\Services\Ai\NovelCostSummary;
 use App\Services\Ai\TextRequestOptions;
 use App\Services\Pipeline\BookAuthorship;
+use App\Services\Pipeline\ChapterCoherence;
 use App\Services\Pipeline\ChapterHandoff;
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\ContentExecutionService;
@@ -193,6 +195,11 @@ class B04ExecutionTest extends TestCase
                 // 请求结构带兑现点检查时附上只记录的结论。
                 if (isset($request['text']['format']['schema']['properties']['payoff_review'])) {
                     $data['payoff_review'] = ['delivery' => 'partial', 'reason' => '隔离兑现：写到了但一笔带过', 'evidence_ids' => [$id]];
+                }
+                // 章内自洽：coherence场景的首次检查报一处对白与场面矛盾，修订后不再报。
+                if (isset($request['text']['format']['schema']['properties']['coherence_issues'])) {
+                    $data['coherence_issues'] = $this->scenario === 'coherence' && $this->checks === 1
+                        ? [['type' => 'said_vs_shown', 'reason' => '对白说她上夜班没回来，她却就在灶房', 'evidence_ids' => [$id]], ['type' => 'unknown', 'reason' => '丢掉', 'evidence_ids' => [$id]]] : [];
                 }
                 if (isset($request['text']['format']['schema']['properties']['milestone_review'])) {
                     $data['milestone_review'] = ['achievement' => 'partial', 'reason' => '隔离落点：只在旁白里交代了', 'evidence_ids' => [$id, 'p999'], 'extra' => 1];
@@ -574,6 +581,42 @@ class B04ExecutionTest extends TestCase
         $this->assertStringNotContainsString('本章写法要求', CostLog::where('request_parameters->step', 'fine')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
     }
 
+    /** 章内自洽：新运行冻结后面几章的章纲；细纲与首稿要求写明现场、不新加硬事实，第一章另有处境与支线限制；
+     * 检查报出的章内矛盾并入连贯性问题，本章送修订，修过后通过。作者近章打分作为阅读评分的校准写进检查指令。 */
+    public function test_chapter_coherence_issues_send_chapter_to_revision(): void
+    {
+        $this->scenario = 'coherence';
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->assertTrue(ChapterCoherence::frozen($run->config));
+        $this->assertSame([2, 3, 4, 5, 6], array_column($run->snapshot['upcoming_outline'], 'chapter_number'));
+        $this->drain();
+        $prompt = fn (string $step, string $part = 'system_prompt'): string => CostLog::where('request_parameters->step', $step)->oldest('id')->firstOrFail()->request_parameters['prompt_audit'][$part];
+        $this->assertStringContainsString('现场交代：第一个场景的time写明具体时段', $prompt('fine'));
+        $this->assertStringContainsString('这是第一章：交代清楚主角现在的处境', $prompt('fine'));
+        $this->assertStringContainsString('现场交代：第一场开头一两句写清时段', $prompt('draft'));
+        $this->assertStringContainsString('章内自洽检查', $prompt('check'));
+        $this->assertStringContainsString('upcoming_outline', $prompt('check', 'user_prompt'));
+        [$first, $second] = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->orderBy('id')->get()->all();
+        $this->assertSame('insufficient', $first->verdict);
+        $issue = collect($first->result['continuity_issues'])->sole();
+        $this->assertSame(['said_vs_shown', '对白所说与场面事实矛盾：对白说她上夜班没回来，她却就在灶房'], [$issue['type'], $issue['reason']]);
+        $this->assertNotSame([], $issue['evidence']);
+        $this->assertSame('pass', $second->verdict);
+        $this->assertSame(1, CostLog::where('request_parameters->step', 'revise')->count());
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $this->actingAs(User::firstOrFail());
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        // 作者给第1章打过分后，之后章节的检查以它校准阅读评分。
+        $chapter = $run->chapter->fresh();
+        ChapterReadingScore::create(['chapter_id' => $chapter->id, 'version_id' => ChapterVersion::where('chapter_id', $chapter->id)->latest('id')->value('id'), 'user_id' => User::firstOrFail()->id,
+            'scores' => ['payoff' => 1, 'emotion' => 1, 'voice' => 3, 'pacing' => 3, 'style_fit' => 3, 'ai_tone' => 3]]);
+        $calibration = ChapterCoherence::calibration($novel, 2);
+        $this->assertSame([1, 1], [$calibration[0]['chapter_number'], $calibration[0]['author']['payoff']]);
+        $this->assertStringContainsString('第1章作者打分爽感 1', ChapterCoherence::calibrationInstructions($calibration));
+        $this->assertSame([], ChapterCoherence::calibration($novel, 1));
+    }
+
     /** 章纲带爽点节奏时，细纲与首稿指令写明本章兑现点、情绪最高点与钩子类型。 */
     public function test_chapter_rhythm_reaches_fine_and_draft(): void
     {
@@ -585,9 +628,15 @@ class B04ExecutionTest extends TestCase
         foreach (['fine', 'draft'] as $step) {
             $this->assertStringContainsString('本章兑现点（小兑现·揭秘）：林澈当众拿出第1份证据，篡改者的帮手脸色发白。', CostLog::where('request_parameters->step', $step)->sole()->request_parameters['prompt_audit']['system_prompt']);
         }
-        // 兑现点检查只记录：结论为部分兑现，检查本身照常通过。
-        $this->assertStringContainsString('兑现点检查（只记录', CostLog::where('request_parameters->step', 'check')->sole()->request_parameters['prompt_audit']['system_prompt']);
-        $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->sole();
+        // 第一章兑现要求更高：首次检查判部分兑现时送一次修订；修过仍不足只记录，检查照常通过，不让生产卡住。
+        $prompt = CostLog::where('request_parameters->step', 'check')->oldest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+        $this->assertStringContainsString('兑现点检查（只记录', $prompt);
+        $this->assertStringContainsString('本章的兑现要求更高', $prompt);
+        $this->assertStringContainsString('章内自洽检查', $prompt);
+        [$first, $check] = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->orderBy('id')->get()->all();
+        $this->assertSame('insufficient', $first->verdict);
+        $this->assertSame(ChapterCoherence::WEAK_PAYOFF, collect($first->result['continuity_issues'])->last()['type']);
+        $this->assertStringStartsWith(ChapterCoherence::WEAK_PAYOFF_PREFIX, collect($first->result['continuity_issues'])->last()['reason']);
         $this->assertSame(['partial', '隔离兑现：写到了但一笔带过'], [$check->result['payoff_review']['delivery'], $check->result['payoff_review']['reason']]);
         $this->assertSame('pass', $check->verdict);
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);

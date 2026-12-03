@@ -492,8 +492,8 @@ final class OutlineGenerationService
     /** 显式投递并捕获回执不确定性，只能标记尚未被消费者领用的同令牌计划。 */
     private function dispatch(int $planId, string $token): void
     {
-        // 自动首章由独立持久化编排器推进，禁止同时派发旧步骤任务。
-        if (ProductionRun::where('novel_id', NovelOutlinePlan::findOrFail($planId)->novel_id)->exists()) {
+        // 自动生产正在推进本书时由它的编排器执行大纲批次，不另派任务；自动生产已结束或停下时，作者手动继续或生成下一单元要自己投递。
+        if (ProductionRun::where('novel_id', NovelOutlinePlan::findOrFail($planId)->novel_id)->whereIn('status', ProductionRun::DRIVING_STATUSES)->exists()) {
             return;
         }
 
