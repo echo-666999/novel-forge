@@ -106,11 +106,11 @@ class ContentDraftBudgetTest extends TestCase
     public static function invalidParagraphs(): array
     {
         return [
-            '叙述夹带原话' => [self::narration('她拨回去，说：“妈，这不是随手锉的。”母亲沉默了几秒。一柜三格，第三格放底册；账上却写柜体锈蚀、无保存价值。前者像在指路，后者像有人拿布把路标盖住了，她越看越觉得这两页纸说的根本不是同一只柜子。'), '是叙述段却夹带人物原话'],
+            '叙述夹带原话' => [self::narration('她拨回去，说：“妈，这不是随手锉的。”母亲问：“那是什么？”一柜三格，第三格放底册；账上却写柜体锈蚀、无保存价值。前者像在指路，后者像有人拿布把路标盖住了，她越看越觉得这两页纸说的根本不是同一只柜子。'), '是叙述段却夹带人物原话'],
             '叙述转引原话' => [self::narration('沈禾没有立刻接话。小陶说“好好的，锁都还在”时，嘴角往下撇了一下，那点不信比任何解释都让她心里发沉。一柜三格，第三格放底册；账上却写柜体锈蚀、无保存价值。前者像在指路，后者像有人拿布把路标盖住了，她越看越觉得这两页纸说的根本不是同一只柜子。'), '是叙述段却夹带人物原话'],
             '对白挤多轮' => [self::dialogue('“钥匙呢？”母亲问。“我想留两天。”她说。“留它干什么？”'), '有3处引语'],
             '对白混入长叙述' => [self::dialogue('“放回去。”'.str_repeat('母亲把木箱钥匙收进抽屉，又转身去厨房关火。', 4)), '引号外叙述'],
-            '对白无引语' => [self::dialogue('母亲让她把钥匙放回去。'), '是对白段却没有中文引号原话'],
+
             '段内换行' => [self::narration("她来了。\n门响了。"), '不得含换行'],
             'Markdown' => [self::narration('**她来了。**'), '不得含换行、其他空白或Markdown'],
         ];
@@ -323,16 +323,26 @@ class ContentDraftBudgetTest extends TestCase
         $this->assertSame($texts[0], ContentExecutionContract::revisionText(['ranges' => [$range]], true)['ranges'][0]['text']);
     }
 
-    /** 细纲里不存在的推进点编号被丢掉，覆盖照常核验；丢完后钩子没有承接任何推进点时仍不合格。 */
+    /** 细纲里不存在的推进点编号被丢掉，覆盖照常核验；钩子只引用了未知编号时按承接全部推进点处理，钩子没引用任何编号仍不合格。 */
     public function test_fine_drops_unknown_point_ids(): void
     {
         $plan = B04ContentTest::fine();
         $plan['scenes'][2]['point_ids'] = ['chapter-1-cutscene-C'];
         $policy = ['min_characters' => 20, 'max_characters' => 300];
         $this->assertSame([], ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true)['scenes'][2]['point_ids']);
-        $plan['hook_transition']['point_ids'] = ['chapter-1-cutscene-C'];
+        $plan['hook_transition']['point_ids'] = ['C'];
+        $this->assertSame(['chapter-1-point-1'], ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true)['hook_transition']['point_ids']);
+        $plan['hook_transition']['point_ids'] = [];
         $this->expectException(InvalidArgumentException::class);
         ContentExecutionContract::fine($plan, ['chapter-1-point-1'], $policy, true);
+    }
+
+    /** 首稿把自检总结写进正文时按写作说明检测出来。 */
+    public function test_self_check_summary_is_meta_text(): void
+    {
+        $body = "她把糖罐塞到床底下。\n本场景在场人物为周小麦、周小穗，未重演前文动作，未用被禁表达，篇幅达标。";
+        $issues = array_values(array_filter(ContentQualityContract::issues($body, ['min_characters' => 1, 'max_characters' => 999]), fn (array $issue): bool => $issue['type'] === 'meta_text'));
+        $this->assertSame([2], array_column($issues, 'paragraph'));
     }
 
     /** 禁用词全文检查、称谓只查对白：按段列出命中的词和改法，叙述里的“继母”不算。 */
@@ -370,6 +380,30 @@ class ContentDraftBudgetTest extends TestCase
         $this->assertSame([], ContentExecutionService::introducedRepeats($before, $before));
     }
 
+    /** 叙述段里一处原话后接叙述：在原话结束处切成对白段和叙述段，文字不变；切不开时仍按原规则报错。 */
+    public function test_spoken_narration_is_split_into_dialogue_and_narration(): void
+    {
+        $rest = '小麦没回头，只用勺子敲了敲锅沿，嘴角带着笑。摊前的热闹和卤香包围着两姐妹，厂门口下了夜班的工人越聚越多，有人替她捏把汗，有人只等着看热闹，她们俩却都站得很稳，谁也没往后退半步。';
+        $text = '这时小穗凑到姐姐身边，低声问道：“姐，要是他们真欺负你咋办？”'.$rest;
+        $data = ContentExecutionContract::body(['title' => '标题', 'paragraphs' => ['p1' => [self::narration($text)]]], ['slots' => ['p1'], 'min' => 1, 'max' => 300]);
+        $this->assertSame("这时小穗凑到姐姐身边，低声问道：“姐，要是他们真欺负你咋办？”\n".$rest, $data['body']);
+        // 说话动词后没有冒号、原话前后都有叙述：切成三段。
+        $three = '查摊干部翻着黑皮本，目光在案板和锅里来回搜寻，随行的人把摊子底下也看了一遍。小工阿成悄悄靠近小麦，压低声音嘀咕“有人盯着你，队里说要查得严”。刘桂芬拉着周耀祖躲在不远处，眼珠转得飞快，神色里满是看热闹的幸灾乐祸，像是等着看一场好戏。';
+        $data = ContentExecutionContract::body(['title' => '标题', 'paragraphs' => ['p1' => [self::narration($three)]]], ['slots' => ['p1'], 'min' => 1, 'max' => 300]);
+        $this->assertSame(3, substr_count($data['body'], "\n") + 1);
+        $this->assertSame(preg_replace('/\s/u', '', $three), preg_replace('/\s/u', '', $data['body']));
+        $this->expectException(InvalidArgumentException::class);
+        ContentExecutionContract::body(['title' => '标题', 'paragraphs' => ['p1' => [self::narration('他说：“走吧。”她答：“好的，马上。”两人一起出了门，巷子里很静，只剩下脚步声一下一下地响着，路灯把两个人的影子拉得老长，一直拖到巷子尽头那户人家的门槛上，谁也没再开口说一句话。走到桥头，河面上起了一层薄雾，对岸的灯一盏接一盏地灭了。')]]], ['slots' => ['p1'], 'min' => 1, 'max' => 300]);
+    }
+
+    /** 标成对白却没有引号原话的段落按叙述段接受，文字不变。 */
+    public function test_dialogue_without_quotes_is_accepted_as_narration(): void
+    {
+        $text = '刘桂芬吸了吸鼻子，快步往门外走，出门前还狠瞪了那封信一眼，鞋跟敲在地上发出清脆声响。';
+        $data = ContentExecutionContract::body(['title' => '标题', 'paragraphs' => ['p1' => [self::dialogue($text)]]], ['slots' => ['p1'], 'min' => 1, 'max' => 300]);
+        $this->assertSame($text, $data['body']);
+    }
+
     /** 直角引号写的对白按弯引号接受并统一写回正文。 */
     public function test_corner_bracket_quotes_are_normalized(): void
     {
@@ -388,7 +422,7 @@ class ContentDraftBudgetTest extends TestCase
         $this->assertSame("她把手机换到另一只耳朵，听见那头锅铲停了，抽油烟机还在低低地响。\n“你先别跟你舅说。”", $data['ranges'][0]['text']);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('第1处修订第1段是叙述段却夹带人物原话');
-        ContentExecutionContract::revisionText(['ranges' => [[...$range, 'text' => [self::narration('她对着电话说：“妈，这不是随手锉的。”母亲沉默了。一柜三格，第三格放底册；账上却写柜体锈蚀、无保存价值。前者像在指路，后者像有人拿布把路标盖住了，她越看越觉得这两页纸说的根本不是同一只柜子。')]]]], false);
+        ContentExecutionContract::revisionText(['ranges' => [[...$range, 'text' => [self::narration('她对着电话说：“妈，这不是随手锉的。”母亲问：“那是什么？”一柜三格，第三格放底册；账上却写柜体锈蚀、无保存价值。前者像在指路，后者像有人拿布把路标盖住了，她越看越觉得这两页纸说的根本不是同一只柜子。')]]]], false);
     }
 
     /** 模型把段落写成纯字符串时按分段规则判定类型并照常复验，不因缺少kind作废整次修订。 */
@@ -605,7 +639,7 @@ class ContentDraftBudgetTest extends TestCase
     public function test_format_valid_ignores_length(): void
     {
         $this->assertTrue(ContentExecutionContract::formatValid([self::narration('走。')], ['complete_paragraphs' => true]));
-        $this->assertFalse(ContentExecutionContract::formatValid([self::dialogue('她点点头，转身走了。')], []));
+        $this->assertFalse(ContentExecutionContract::formatValid([self::dialogue('“钥匙呢？”母亲问。“我想留两天。”她说。“留它干什么？”')], []));
         $this->assertFalse(ContentExecutionContract::formatValid('一段纯文本', []));
     }
 

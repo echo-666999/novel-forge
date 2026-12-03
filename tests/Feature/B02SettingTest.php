@@ -128,6 +128,10 @@ class B02SettingTest extends TestCase
     {
         $result = app(CreateNovelService::class)->createAndStart(self::input());
         $this->assertSame(TextRequestOptions::SETTING_LONG_TIMEOUT, $result->novel->generation_config['timeout_seconds']);
+        // 社会秩序让设定更长：新书设定输出上限16384。
+        $this->assertSame(TextRequestOptions::SETTING_LONG_OUTPUT, $result->novel->generation_config['max_output_tokens']);
+        $this->assertSame(TextRequestOptions::SETTING_LONG_OUTPUT, TextRequestOptions::decision(true)->maxOutputTokens);
+        $this->assertSame(8192, TextRequestOptions::decision()->maxOutputTokens);
         $job = Queue::pushed(RunSettingJob::class)->sole();
         $this->assertSame('redis_content_acceptance', $job->connection);
         $this->assertGreaterThan(TextRequestOptions::SETTING_LONG_TIMEOUT, $job->timeout);
@@ -164,8 +168,8 @@ class B02SettingTest extends TestCase
         $this->assertSame(GenerationMode::SettingReal, $novel->generation_mode);
         $this->assertSame(NovelStatus::Pending, $novel->status);
         $this->assertSame(self::input()['premise_raw'], $novel->premise_raw);
-        // 新书冻结扩展人物卡，设定输出上限随之放宽到8192。
-        $this->assertSame(8192, $novel->generation_config['max_output_tokens']);
+        // 新书冻结扩展人物卡与社会秩序，设定输出上限放宽到16384。
+        $this->assertSame(TextRequestOptions::SETTING_LONG_OUTPUT, $novel->generation_config['max_output_tokens']);
         $this->assertSame(SettingSchema::CARD_VERSION, $novel->generation_config['character_cards']);
         $this->assertSame(StoryFoundation::VERSION, $novel->generation_config['story_foundation']);
         $this->assertSame(MasterOutline::VERSION, $novel->generation_config['master_outline']);
@@ -189,7 +193,7 @@ class B02SettingTest extends TestCase
             $job->handle(app(SettingExecutor::class));
             $this->assertSame(1, $novel->stages()->count());
             $this->assertSame('gpt-4.1-mini', $request['model']);
-            $this->assertSame(8192, $request['max_output_tokens']);
+            $this->assertSame(TextRequestOptions::SETTING_LONG_OUTPUT, $request['max_output_tokens']);
             $this->assertArrayHasKey('voice_samples', $request['text']['format']['schema']['properties']['characters']['items']['properties']);
             $this->assertStringContainsString('扩展人物卡', json_encode($request->data(), JSON_UNESCAPED_UNICODE));
             // 新书设定另列前三章必须交代的背景。

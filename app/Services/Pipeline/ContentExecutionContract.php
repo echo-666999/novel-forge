@@ -164,7 +164,7 @@ final class ContentExecutionContract
     private const SCENE_STATE_FINE = '每个场景另填present和props，记录本场结束时的状态：present列出场景结束时仍在场的人物（中途离开的不列）；props列出本场涉及的关键物件，item写物件名，holder写结束时在谁手里或放在哪里。下一场的开场状态由程序取上一场的present和props，所以人物进出和物件易手必须在action节拍里有对应动作。';
 
     /** 正文按场景开场与结束状态自检，三类场景内连续性错误是评审阻断的主要来源之一。 */
-    private const SCENE_STATE_DRAFT = '写完每个场景后对照slot_plan自检三件事：一、谁在场：opening_state是本场开场时的在场人物与物件，present是本场结束时的在场人物；人物进出都要写出离场或到场的动作，已经离开的人不能再开口或做事。二、东西在谁手里：物件从opening_state到本场props的易手、放下、收起都要写出动作，被收走的东西不能不经交还就回到别人手里。三、哪些动作已完成：签字、登记、审批、取物、取得信息写过一次就算完成，后文只能承接结果，不能重演，也不能先做了再去请示同一件事。';
+    private const SCENE_STATE_DRAFT = '写完每个场景后对照slot_plan自检三件事：一、谁在场：opening_state是本场开场时的在场人物与物件，present是本场结束时的在场人物；人物进出都要写出离场或到场的动作，已经离开的人不能再开口或做事。二、东西在谁手里：物件从opening_state到本场props的易手、放下、收起都要写出动作，被收走的东西不能不经交还就回到别人手里。三、哪些动作已完成：签字、登记、审批、取物、取得信息写过一次就算完成，后文只能承接结果，不能重演，也不能先做了再去请示同一件事。自检只在心里做，结果不要写进正文。';
 
     /** 待核台账约束：评审中“待核写成确认”与跨章改写已核事实是阻断的主要来源之一。
      * @param  array<string, mixed>  $context
@@ -732,7 +732,9 @@ final class ContentExecutionContract
             }
         }
         if (is_array($data['hook_transition']['point_ids'] ?? null)) {
-            $data['hook_transition']['point_ids'] = array_values(array_filter($data['hook_transition']['point_ids'], fn (mixed $id): bool => in_array($id, $pointIds, true)));
+            $known = array_values(array_filter($data['hook_transition']['point_ids'], fn (mixed $id): bool => in_array($id, $pointIds, true)));
+            // 全是未知编号时（例如写成了线索编号），钩子按承接本章全部推进点处理，不判整份细纲无效。
+            $data['hook_transition']['point_ids'] = $known === [] && $data['hook_transition']['point_ids'] !== [] ? array_values($pointIds) : $known;
         }
         $data = ContentSchema::fine($data, $pointIds, minScenes: $range['min']);
         if (count($data['scenes']) < $range['min'] || count($data['scenes']) > $range['max']) {
@@ -882,6 +884,7 @@ final class ContentExecutionContract
         if ($paragraphs === []) {
             throw new InvalidArgumentException($label.'没有段落');
         }
+        $paragraphs = self::splitSpokenNarration($paragraphs);
         $errors = [];
         $narration = 0;
         $kinds = [];
@@ -919,6 +922,11 @@ final class ContentExecutionContract
             // 标成叙述却含人物原话、而整段本身符合对白段规则（一次发言加紧邻动作）时，按对白段接受：只改类型，不改文字。
             if ($kind === 'narration' && $problem !== null && self::dialogueProblem($paragraph['text']) === null) {
                 $kind = 'dialogue';
+                $problem = null;
+            }
+            // 反过来：标成对白、却没有任何引号原话、整段符合叙述段规则的，是标错了类型，按叙述段接受。
+            if ($kind === 'dialogue' && $problem !== null && preg_match('/“[^”]+”/u', $paragraph['text']) !== 1 && self::narrationProblem($paragraph['text']) === null) {
+                $kind = 'narration';
                 $problem = null;
             }
             if ($problem !== null) {
@@ -981,6 +989,58 @@ final class ContentExecutionContract
         }
 
         return implode("\n", array_map(fn (mixed $paragraph): string => is_array($paragraph) && is_string($paragraph['text'] ?? null) ? $paragraph['text'] : '', $paragraphs));
+    }
+
+    /** 叙述段里只夹了一处当场说出口的原话（说话动词紧挨引号，冒号可有可无），原话前后又有叙述时，切成"叙述 + 对白 + 叙述"：只插入分段，不改任何文字。
+     * 原话必须是完整的一句（引号内以句末标点结尾，或引号后紧跟句末标点）；转引、回忆别人说过的话（"小陶说“锁都还在”时……"）不拆。
+     * 切开后每段都合规才切，否则原样返回，交给原有规则报错。
+     *
+     * @param  list<mixed>  $paragraphs
+     * @return list<mixed>
+     */
+    private static function splitSpokenNarration(array $paragraphs): array
+    {
+        $result = [];
+        foreach ($paragraphs as $paragraph) {
+            $text = is_array($paragraph) && ($paragraph['kind'] ?? null) === 'narration' && is_string($paragraph['text'] ?? null) ? self::curlyQuotes($paragraph['text']) : null;
+            $parts = $text === null ? null : self::spokenParts($text);
+            if ($parts === null) {
+                $result[] = $paragraph;
+
+                continue;
+            }
+            foreach ($parts as $part) {
+                $result[] = $part;
+            }
+        }
+
+        return $result;
+    }
+
+    /** 按上述规则切出的段落；不满足条件时为 null。
+     * @return list<array{kind: string, text: string}>|null
+     */
+    private static function spokenParts(string $text): ?array
+    {
+        if (self::narrationProblem($text) === null || self::dialogueProblem($text) === null || preg_match_all('/“[^”]+”/u', $text) !== 1
+            || preg_match('/^(.*?)((?:[^。！？]*?)(?:'.self::SPEECH_VERBS.')[^。！？“”]{0,4}[：:]?“([^”]+)”([。！？…]*))(.*)$/u', $text, $match) !== 1) {
+            return null;
+        }
+        [, $before, $spoken, $inside, $closing, $after] = $match;
+        if ($closing === '' && preg_match('/[。！？…]$/u', $inside) !== 1) {
+            return null;
+        }
+        $before = trim($before);
+        $after = trim($after);
+        if ($after === '' && $before === '') {
+            return null;
+        }
+        if (self::dialogueProblem($spoken) !== null || ($before !== '' && (self::narrationProblem($before) !== null || ! self::hasCompleteEnding($before)))
+            || ($after !== '' && self::narrationProblem($after) !== null)) {
+            return null;
+        }
+
+        return [...($before === '' ? [] : [['kind' => 'narration', 'text' => $before]]), ['kind' => 'dialogue', 'text' => $spoken], ...($after === '' ? [] : [['kind' => 'narration', 'text' => $after]])];
     }
 
     /** 直角引号「」『』换成弯引号“”‘’，其余文字不变。 */

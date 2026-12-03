@@ -124,8 +124,15 @@ class B04ExecutionTest extends TestCase
                     $data['scenes'][1]['action'] = str_repeat('档案员拖延调阅，她逐项比对航线记录。', 20);
                 }
                 // 模拟章末钩子没排进最后一场：hook_once 在补发时给出合格细纲，hook_always 补发后仍漏。
-                if ($this->scenario === 'hook_always' || ($this->scenario === 'hook_once' && ! isset($payload['retry_instruction']))) {
+                if ($this->scenario === 'hook_always' || (in_array($this->scenario, ['hook_once', 'hook_then_bad'], true) && ! isset($payload['retry_instruction']))) {
                     $data['scenes'][2]['action'] = '凭证据追查来信署名';
+                }
+                // 重排那一次多排了一个场景，不合格。
+                if ($this->scenario === 'hook_then_bad' && isset($payload['retry_instruction'])) {
+                    $data['scenes'][] = $data['scenes'][2];
+                }
+                if ($this->scenario === 'no_hook_transition') {
+                    unset($data['hook_transition']);
                 }
             } elseif ($step === 'draft') {
                 $this->assertArrayNotHasKey('available_anchors', $payload);
@@ -165,7 +172,7 @@ class B04ExecutionTest extends TestCase
                 // 模拟修订把对白重新塞回叙述段：替换文本同样受分段规则约束。
                 // 补发的修订带有上次格式错误；once场景在补发时给出合格范围。
                 if ($this->scenario === 'meta_buried' || ($this->scenario === 'meta_buried_once' && ! isset($payload['retry_instruction']))) {
-                    $data['ranges'][0]['text'] = [['kind' => 'narration', 'text' => '她拨回去说：“这不是随手锉的。”母亲沉默了几秒。'.str_repeat('窗外的雨一直没停，楼道里的声控灯亮了又灭。', 5)]];
+                    $data['ranges'][0]['text'] = [['kind' => 'narration', 'text' => '她拨回去说：“这不是随手锉的。”母亲问：“那是什么？”'.str_repeat('窗外的雨一直没停，楼道里的声控灯亮了又灭。', 5)]];
                 }
                 // 首次修订的范围都没有问题编号（被整体丢弃），补发时给出合格范围。
                 if ($this->scenario === 'meta_unaddressed_once' && ! isset($payload['retry_instruction'])) {
@@ -385,6 +392,21 @@ class B04ExecutionTest extends TestCase
         $this->assertContains('banned_word', array_column($draft->output['data']['quality_issues'], 'type'));
         $this->assertStringContainsString('用了不该用的词：「指尖」', CostLog::where('request_parameters->step', 'revise')->sole()->request_parameters['prompt_audit']['user_prompt']);
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+    }
+
+    /** 逐场景修复的运行同样检查禁用词：首稿用了文风禁用词时送一次修订。 */
+    public function test_banned_words_are_checked_for_slot_repair_runs(): void
+    {
+        $this->scenario = 'banned';
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500], 'story_profile' => StoryProfile::freeze('era', 'colloquial'),
+            'generation_config' => [...($novel->generation_config ?? []), 'stage_models' => ['draft' => 'gpt-4.1']]]);
+        $run = app(ContentGenerationService::class)->start($novel->fresh(), User::firstOrFail());
+        $this->assertTrue($run->config['slot_repair']);
+        $this->drain();
+        $draft = NovelStage::where('input->run_id', $run->id)->where('input->step', 'draft')->sole();
+        $this->assertContains('banned_word', array_column($draft->output['data']['quality_issues'], 'type'));
+        $this->assertSame(1, CostLog::where('request_parameters->step', 'revise')->count());
     }
 
     /** 建书时选了题材包和文风：冻结进正文快照，首稿与修订带写法要求和示范段落，独立检查不带。 */
@@ -645,6 +667,30 @@ class B04ExecutionTest extends TestCase
         $retry = self::promptPayload(CostLog::where('request_parameters->step', 'fine')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['user_prompt'], '冻结输入：');
         $this->assertStringContainsString('最后一个场景写出章末钩子那一幕', $retry['retry_instruction']);
         $this->assertEquals(B04ContentTest::fine()['scenes'], $run->fresh()->plan_data['scenes']);
+    }
+
+    /** 为钩子位置重排的那一次不合格时，退回采用上一份细纲往下写，不让生产停下。 */
+    public function test_fine_hook_retry_failure_falls_back_to_previous_plan(): void
+    {
+        $this->scenario = 'hook_then_bad';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $this->assertSame(2, NovelStage::where('input->run_id', $run->id)->where('input->step', 'fine')->count());
+        $this->assertCount(3, $run->fresh()->plan_data['scenes']);
+        $this->assertSame('凭证据追查来信署名', $run->fresh()->plan_data['scenes'][2]['action']);
+    }
+
+    /** 细纲漏掉钩子转折时按章纲钩子补上，承接全部推进点。 */
+    public function test_missing_hook_transition_is_filled_from_outline(): void
+    {
+        $this->scenario = 'no_hook_transition';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $transition = $run->fresh()->plan_data['hook_transition'];
+        $this->assertSame($run->snapshot['source_chapter']['hook'], $transition['trigger']);
+        $this->assertSame(array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $transition['point_ids']);
     }
 
     /** 钩子位置只补发一次：重排后仍漏也照常接受细纲往下写，不让生产停下。 */

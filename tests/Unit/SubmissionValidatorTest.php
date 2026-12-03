@@ -270,6 +270,15 @@ class SubmissionValidatorTest extends TestCase
         $this->assertSame($data, SubmissionValidator::repairForeshadows($data, null));
     }
 
+    /** 物主前后相同的归属补丁被丢掉，其余补丁不变；没有伏笔上下文时同样处理。 */
+    public function test_noop_ownership_patch_is_dropped(): void
+    {
+        $noop = ['property' => 'item_owner', 'entity_ref' => 'entity-383', 'value_ref' => 'entity-374', 'before_ref' => 'entity-374', 'value_text' => '', 'source_event_key' => 'event-6'];
+        $move = [...$noop, 'before_ref' => 'entity-375'];
+        $data = SubmissionValidator::repairForeshadows(['events' => [], 'patch' => [$noop, $move]], null);
+        $this->assertSame([$move], $data['patch']);
+    }
+
     /** 晚埋：计划章没写到、之后补埋，冻结了纠正（late_plant）且还没到回收窗口时接受；没冻结或已进入回收窗口仍拦下。 */
     public function test_late_plant_is_accepted_before_payoff_window(): void
     {

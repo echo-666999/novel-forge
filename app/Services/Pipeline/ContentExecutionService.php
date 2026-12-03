@@ -159,7 +159,7 @@ final class ContentExecutionService
      *
      * @return list<array<string, mixed>>
      */
-    private function qualityIssues(ChapterGenerationRun $run, string $body, bool $openingRules = false): array
+    private function qualityIssues(ChapterGenerationRun $run, string $body, bool $openingRules = false, ?bool $wordRules = null): array
     {
         $issues = ContentQualityContract::issues($body, $run->snapshot['novel']['chapter_length_policy']);
         if (($run->config['version'] ?? null) === ContentExecutionContract::VERSION) {
@@ -167,7 +167,7 @@ final class ContentExecutionService
                 ...ContentReadabilityMetrics::issues(ContentReadabilityMetrics::measure($body)),
                 ...($openingRules && self::styleRules($run) ? ContentStyleRules::openingIssues($body) : []),
                 // 禁用词与对白称谓同样只在首稿闸口列出：送一次修订，修不掉也不让运行停下。
-                ...($openingRules && ($run->config['word_check'] ?? null) === ContentStyleRules::WORD_CHECK ? self::wordIssues($run, $body) : [])];
+                ...(($wordRules ?? $openingRules) && ($run->config['word_check'] ?? null) === ContentStyleRules::WORD_CHECK ? self::wordIssues($run, $body) : [])];
         }
 
         return $issues;
@@ -925,6 +925,60 @@ final class ContentExecutionService
         return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
     }
 
+    /** 细纲解析。冻结了场景承接的新运行另有两处兜底，都不让生产停下：
+     * 模型漏掉 hook_transition 时按章纲钩子补上；为钩子位置重排的那一次不合格时，退回采用上一份（只是钩子位置不理想的）细纲。
+     *
+     * @param  array<string, mixed>  $response
+     * @return array<string, mixed>
+     */
+    private function finePlan(ChapterGenerationRun $run, array $response): array
+    {
+        $parse = fn (array $data): array => ContentExecutionContract::fine($data, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $run->snapshot['novel']['chapter_length_policy'],
+            ($run->config['scene_state'] ?? false) === true, self::styleRules($run), self::sceneTransition($run));
+        if (! self::sceneTransition($run)) {
+            return $parse($response);
+        }
+        try {
+            return $parse($this->withHookTransition($run, $response));
+        } catch (InvalidArgumentException $exception) {
+            $previous = $this->hookRetrySource($run);
+            if ($previous === null) {
+                throw $exception;
+            }
+
+            return $parse($this->withHookTransition($run, $previous));
+        }
+    }
+
+    /** 模型漏掉钩子转折时按章纲补上：触发取章纲钩子，完成状态取最后一场的变化，承接本章全部推进点。
+     * @param  array<string, mixed>  $response
+     * @return array<string, mixed>
+     */
+    private function withHookTransition(ChapterGenerationRun $run, array $response): array
+    {
+        if (array_key_exists('hook_transition', $response) || ! is_array($response['scenes'] ?? null) || $response['scenes'] === []) {
+            return $response;
+        }
+        $hook = (string) ($run->snapshot['source_chapter']['hook'] ?? '');
+        $last = end($response['scenes']);
+
+        return [...$response, 'hook_transition' => ['completed_state' => is_array($last) && is_string($last['change'] ?? null) ? $last['change'] : $hook,
+            'trigger' => $hook, 'next_question' => $hook, 'point_ids' => array_column($run->snapshot['source_chapter']['progression_points'], 'id')]];
+    }
+
+    /** 本运行里因钩子位置送去重排的那份细纲响应；没有时为 null。
+     * @return array<string, mixed>|null
+     */
+    private function hookRetrySource(ChapterGenerationRun $run): ?array
+    {
+        $stage = NovelStage::where('novel_id', $run->chapter->novel_id)->where('input->run_id', $run->id)->where('input->step', 'fine')->orderByDesc('id')->get()
+            ->first(fn (NovelStage $stage): bool => data_get($stage->output, 'data.outcome') === self::IN_RUN_REPAIR
+                && str_starts_with((string) data_get($stage->output, 'data.validation_error'), ContentExecutionContract::PLAN_HOOK_ERROR));
+        $log = $stage === null ? null : CostLog::where('novel_stage_id', $stage->id)->whereKey(data_get($stage->output, 'data.cost_log_id') ?? 0)->where('status', 'succeeded')->first();
+
+        return $log === null ? null : ContentSchema::decode($log->response_text);
+    }
+
     /** 运行是否冻结了场景承接。 */
     public static function sceneTransition(ChapterGenerationRun $run): bool
     {
@@ -1110,7 +1164,7 @@ final class ContentExecutionService
                 $response = $repairedDraft;
             }
             $data = match ($step) {
-                'fine' => ContentExecutionContract::fine($response, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $run->snapshot['novel']['chapter_length_policy'], ($run->config['scene_state'] ?? false) === true, self::styleRules($run), self::sceneTransition($run)),
+                'fine' => $this->finePlan($run, $response),
                 // 章首以时间起句只拦首稿一次：修复响应不再据此判定，没有修复额度时直接接受。
                 'draft' => $this->draftBody($run, $response, $request['context']['full_draft_budget'] ?? $request['context']['budget'],
                     self::styleRules($run) && ! isset($request['context']['draft_repair_slot']) && $this->hasRepairQuota($run, $novel)),
@@ -1217,7 +1271,8 @@ final class ContentExecutionService
                         'body_hash' => hash('sha256', $data['body']), 'character_count' => ContentSchema::count($data['body']), 'count_version' => ContentSchema::COUNT_VERSION, 'created_at' => now()]);
                     $run->chapter->update(['title' => $version->title, 'current_candidate_version_id' => $version->id, 'progression_result' => null, 'status' => ChapterStatus::Checking]);
                     // 不能逐场景修复的运行，首稿章首以时间起句时在修订额度内送一次修订；修订后的正文不再据此送修。
-                    $issues = $this->qualityIssues($run, $version->body, $step === 'draft' && ! self::draftQualityGate($run) && $this->canRevise($run));
+                    // 禁用词与对白称谓不分是否逐场景修复：首稿（含修复后合成的首稿）完成时只要还能修订就查一次。
+                    $issues = $this->qualityIssues($run, $version->body, $step === 'draft' && ! self::draftQualityGate($run) && $this->canRevise($run), $step === 'draft' && $this->canRevise($run));
                     $output += ['version_id' => $version->id, 'quality_issues' => $issues, 'reading_audit' => ContentReadingAudit::inspect($version->body),
                         'readability' => ContentReadabilityMetrics::measure($version->body)];
                     if ($issues !== [] || $source?->body_hash === $version->body_hash) {

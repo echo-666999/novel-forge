@@ -95,7 +95,7 @@ final class CreateNovelService
             'social_order' => SocialOrder::VERSION,
             // 新书先生成全书大纲（总纲与分卷），章节大纲按卷滚动生成。
             'master_outline' => MasterOutline::VERSION,
-            ...TextRequestOptions::setting($settings->temperature, cards: true, timeoutSeconds: TextRequestOptions::SETTING_LONG_TIMEOUT)->toArray(),
+            ...TextRequestOptions::setting($settings->temperature, cards: true, timeoutSeconds: TextRequestOptions::SETTING_LONG_TIMEOUT, maxOutputTokens: TextRequestOptions::SETTING_LONG_OUTPUT)->toArray(),
             'prompt_version' => 'b02-setting-prompt-v1',
             // 模板正文、版本与变量在小说根运行创建时冻结，恢复和后续章节沿用此快照。
             'prompt_templates' => app(PromptTemplateManager::class)->snapshot(),

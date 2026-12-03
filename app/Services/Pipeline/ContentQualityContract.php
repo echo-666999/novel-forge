@@ -251,7 +251,7 @@ final class ContentQualityContract
     public static function issues(string $body, array $policy): array
     {
         $issues = [];
-        $pattern = '/(?:此|本)段(?:文字)?(?:约|共|字数(?:为|约)?)[0-9一二三四五六七八九十百千]{1,6}(?:个)?(?:字|字符)|(?:此处|这里)(?:补充|加入).{0,60}(?:心理变化|实际行动的细节|神秘访客的出现|情节|悬念|剧情)|此插入(?:确保|增强|为后续)|内容符合作者设定|内容控制在[0-9]+字以内|此段文字严谨衔接/u';
+        $pattern = '/(?:此|本)段(?:文字)?(?:约|共|字数(?:为|约)?)[0-9一二三四五六七八九十百千]{1,6}(?:个)?(?:字|字符)|(?:此处|这里)(?:补充|加入).{0,60}(?:心理变化|实际行动的细节|神秘访客的出现|情节|悬念|剧情)|此插入(?:确保|增强|为后续)|内容符合作者设定|内容控制在[0-9]+字以内|此段文字严谨衔接|(?:本|此)场景?(?:在场人物|出场人物)为|未重演前文|未用被禁|篇幅达标|章末停于|(?:对照|按)slot_plan|自检(?:完毕|通过|结果)/u';
         foreach (ContentSchema::paragraphs($body) as $paragraph) {
             if (preg_match_all($pattern, $paragraph['text'], $matches) > 0) {
                 $issues[] = ['type' => 'meta_text', 'paragraph' => $paragraph['paragraph'], 'anchor_id' => 'p'.$paragraph['paragraph'],

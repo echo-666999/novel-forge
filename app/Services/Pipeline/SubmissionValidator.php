@@ -12,7 +12,7 @@ final class SubmissionValidator
     /** 提取纠正协议：宽松与标准书把被标成客观确认的人物陈述改记为人物所信，不再整章拦下。 */
     public const CATEGORY_REPAIR = 'c-extraction-repair-v1';
 
-    /** 伏笔纠正：已埋设的伏笔又报了埋设时改记为强化，不整章拦下。 */
+    /** 提取纠正（宽松与标准书）：已埋设的伏笔又报埋设时改记为强化、回收窗口前允许晚埋、物主前后相同的归属补丁丢掉；均不整章拦下。 */
     public const FORESHADOW_REPAIR = 'c-foreshadow-repair-v1';
 
     /** 运行是否冻结了伏笔纠正。 */
@@ -30,6 +30,11 @@ final class SubmissionValidator
      */
     public static function repairForeshadows(array $data, ?array $context): array
     {
+        // 归属前后相同的物主补丁（例如物主又"获得"了自己的东西）没有任何变化，丢掉，不按归属冲突拦下。
+        if (isset($data['patch']) && is_array($data['patch'])) {
+            $data['patch'] = array_values(array_filter($data['patch'], fn (mixed $patch): bool => ! (is_array($patch) && ($patch['property'] ?? null) === 'item_owner'
+                && ($patch['value_ref'] ?? '') !== '' && ($patch['value_ref'] ?? '') === ($patch['before_ref'] ?? null))));
+        }
         if (! isset($data['foreshadows']) || $context === null) {
             return $data;
         }

@@ -106,10 +106,14 @@ final readonly class TextRequestOptions
     }
 
     /** 自动授权下的设定决策仍经过独立结构化请求与计费审计。 */
-    public static function decision(): self
+    public static function decision(bool $long = false): self
     {
-        return new self(8192, 180, 0.0, true, settingDecision: true);
+        // 冻结了社会秩序的书，修订后的设定更长，输出上限放到16384。
+        return new self($long ? self::SETTING_LONG_OUTPUT : 8192, 180, 0.0, true, settingDecision: true);
     }
+
+    /** 冻结了社会秩序的书：设定与设定决策的输出上限。 */
+    public const SETTING_LONG_OUTPUT = 16384;
 
     /** 独立提交准备用途，不与B04步骤或额度混用。 */
     public static function submission(string $purpose, array $context): self
@@ -174,7 +178,7 @@ final readonly class TextRequestOptions
 
     /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */
     /** 扩展人物卡每张约多一倍字段，输出上限与等待时间相应放宽，仍小于设定任务的执行时限。 */
-    public static function setting(float $temperature, bool $cards = false, ?int $timeoutSeconds = null): self
+    public static function setting(float $temperature, bool $cards = false, ?int $timeoutSeconds = null, ?int $maxOutputTokens = null): self
     {
         if (! is_finite($temperature) || $temperature < 0 || $temperature > 2) {
             throw new InvalidArgumentException('设定生成温度必须在0至2之间');
@@ -184,7 +188,11 @@ final readonly class TextRequestOptions
             throw new InvalidArgumentException('设定请求等待时间不合法');
         }
 
-        return new self($cards ? 8192 : 4096, $cards ? ($timeoutSeconds ?? 80) : 45, $temperature, true);
+        if ($cards && $maxOutputTokens !== null && ! in_array($maxOutputTokens, [8192, self::SETTING_LONG_OUTPUT], true)) {
+            throw new InvalidArgumentException('设定输出上限不合法');
+        }
+
+        return new self($cards ? ($maxOutputTokens ?? 8192) : 4096, $cards ? ($timeoutSeconds ?? 80) : 45, $temperature, true);
     }
 
     /** 新书设定请求的等待时间（扩展人物卡）。 */
