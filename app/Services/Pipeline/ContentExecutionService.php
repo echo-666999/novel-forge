@@ -356,6 +356,11 @@ final class ContentExecutionService
         if ($milestone !== null && $step === 'check') {
             $context['milestone_review'] = $milestone;
         }
+        // 冻结了章内自洽的运行：细纲与首稿写明现场、不新加硬事实；检查另列章内矛盾，第一章或大兑现章的兑现要求更高。
+        if (ChapterCoherence::frozen($run->config) && in_array($step, ['fine', 'draft', 'check'], true)) {
+            $context['coherence'] = ['chapter' => $run->chapter->number, 'strict' => ChapterCoherence::strictPayoff($run->chapter->number, $run->snapshot['source_chapter']['rhythm'] ?? null),
+                'calibration' => $run->snapshot['reading_calibration'] ?? []];
+        }
         // 独立检查顺带判断兑现点是否写出：只记录，不影响检查结论。
         if ($step === 'check' && OutlineRhythm::reviewable($run->snapshot['source_chapter']['rhythm'] ?? null)) {
             $context['payoff_review'] = $run->snapshot['source_chapter']['rhythm'];
@@ -377,6 +382,10 @@ final class ContentExecutionService
             ...($profile !== null && $step !== 'check' ? ['story_profile' => StoryProfile::bodyPayload($profile)] : []), ...($voices === [] ? [] : ['voice_cards' => $voices]), 'previous_response_failure' => $run->config['recovery_validation_error'] ?? null, 'author_decisions' => $run->snapshot['decisions'], 'confirmed_setting' => SocialOrder::effectiveSetting($run->snapshot), 'candidate_roadmap' => $run->snapshot['roadmap'],
             'rule_catalog' => $context['rules'], 'chapter_plan' => $run->plan_data ?? $run->snapshot['source_chapter'], 'word_policy' => $run->snapshot['novel']['chapter_length_policy'],
             'progression_points' => $run->snapshot['source_chapter']['progression_points'], 'findings' => $context['findings'], 'count_rule' => ContentSchema::COUNT_VERSION];
+        // 章内自洽：后面几章的章纲供对照新加的硬事实。
+        if (isset($context['coherence']) && ($run->snapshot['upcoming_outline'] ?? []) !== []) {
+            $payload['upcoming_outline'] = $run->snapshot['upcoming_outline'];
+        }
         // 字数失败时提供原段和实际计数错误，避免后继请求看不到失败正文而盲目重写。
         // 修复依据先取恢复运行冻结的失败草稿，再按本运行内已失败的正文请求更新。
         $recovery = $step === 'draft' ? $this->draftSource($run) : null;
@@ -920,7 +929,25 @@ final class ContentExecutionService
             }
             unset($response['opening_review']);
         }
+        $coherence = [];
+        if (isset($context['coherence'])) {
+            $coherence = ChapterCoherence::parse($response['coherence_issues'] ?? null, ContentSchema::anchors($body), $body);
+            unset($response['coherence_issues']);
+            // 兑现力度是主观判断：只送一次修订，修过之后仍不足只记录，不让生产卡住。
+            $revised = ChapterCoherence::payoffRevised($run->chapter_id);
+            $weak = $revised ? null : ChapterCoherence::weakPayoff($review, $context['coherence']['strict'], ContentSchema::anchors($body), $body);
+            if ($weak !== null) {
+                $coherence[] = $weak;
+            }
+        }
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);
+        // 章内矛盾和兑现不足并入连贯性问题，本章送修订。
+        if ($coherence !== []) {
+            $data['continuity_issues'] = [...($data['continuity_issues'] ?? []), ...$coherence];
+            if (($data['verdict'] ?? null) === 'pass') {
+                $data['verdict'] = 'insufficient';
+            }
+        }
 
         return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
     }

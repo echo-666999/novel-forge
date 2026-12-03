@@ -622,6 +622,8 @@ class B03OutlineTest extends TestCase
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('小·揭秘')->assertDontSee('节奏提醒');
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['chapters']['items']['properties']['rhythm'])
             && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '爽点节奏'));
+        // 只有第一批章纲带第一章的兑现与钩子要求。
+        $this->assertSame(1, collect(Http::recorded())->filter(fn (array $pair): bool => str_contains(json_encode($pair[0]->data(), JSON_UNESCAPED_UNICODE), '第一章的要求：rhythm.payoff至少是medium'))->count());
     }
 
     /** 新计划首批列出长程伏笔：合格条目在接纳时登记进伏笔账本，不合格的丢弃，不影响大纲接纳；未埋设的可以撤回。 */

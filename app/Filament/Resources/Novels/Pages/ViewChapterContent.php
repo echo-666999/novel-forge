@@ -21,6 +21,7 @@ use App\Models\ProductionRun;
 use App\Models\StoryEntity;
 use App\Services\Pipeline\CanonicalBaselines;
 use App\Services\Pipeline\CanonicalCommitService;
+use App\Services\Pipeline\ChapterCoherence;
 use App\Services\Pipeline\ChapterSubmissionService;
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\ContentExecutionService;
@@ -283,7 +284,7 @@ class ViewChapterContent extends Page implements HasTable
      */
     private function continuityRows(): array
     {
-        $types = ['meta_text' => '写作说明混入正文', 'repeated_action' => '重复动作', 'time_order' => '时序倒退', 'hook_mismatch' => '钩子错位'];
+        $types = ['meta_text' => '写作说明混入正文', 'repeated_action' => '重复动作', 'time_order' => '时序倒退', 'hook_mismatch' => '钩子错位', ...ChapterCoherence::TYPES, ChapterCoherence::WEAK_PAYOFF => '兑现力度不够'];
 
         return collect(data_get($this->run()?->chapter->progression_result, 'continuity_issues', []))->values()->map(fn (array $issue, int $index): array => [
             'title' => '问题'.($index + 1).' · '.($types[$issue['type'] ?? ''] ?? '其他连贯性问题'),
