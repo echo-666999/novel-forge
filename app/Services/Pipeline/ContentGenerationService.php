@@ -125,6 +125,11 @@ final class ContentGenerationService
             if ($emotionReminders !== []) {
                 $snapshot['emotion_reminders'] = $emotionReminders;
             }
+            // 单元与卷摘要：更早的卷和单元用摘要回顾前情；只在新运行冻结。
+            $summaries = StorySummaries::frozen($novel->generation_config) ? app(StorySummaries::class)->context($novel, $chapterNumber) : null;
+            if ($summaries !== null) {
+                $snapshot['story_summaries'] = $summaries;
+            }
             // 章内自洽：后面几章的章纲供对照新加的硬事实，作者近章打分供阅读评分校准；只在新运行冻结。
             $upcoming = ChapterCoherence::upcoming($plan, $chapterNumber);
             if ($upcoming !== []) {

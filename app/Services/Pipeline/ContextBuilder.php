@@ -29,7 +29,7 @@ final class ContextBuilder
     public const BYTES_PER_TOKEN = 2.5;
 
     /** 同章各步骤取值相同的条目，按跨章变化由少到多排列，使相同前缀尽量长。 */
-    private const SHARED_KEYS = ['author_decisions', 'confirmed_setting', 'rule_catalog', 'word_policy', 'prior_context', 'canonical_entities', 'canonical_state', 'foreshadow_context', 'open_items'];
+    private const SHARED_KEYS = ['author_decisions', 'confirmed_setting', 'rule_catalog', 'word_policy', 'prior_context', 'story_summaries', 'canonical_entities', 'canonical_state', 'foreshadow_context', 'open_items'];
 
     /** 新运行冻结本地保守预算；该值不是供应商模型容量声明。
      * @return array<string, int|string>
@@ -83,7 +83,7 @@ final class ContextBuilder
                 }
             }
             if (! $legacy) {
-                $payload['prior_context'] = $this->modelFacingPriorContext($payload['prior_context']);
+                $payload['prior_context'] = $this->modelFacingPriorContext($payload['prior_context'], (int) ($payload['story_summaries']['detail_from'] ?? 1));
             }
         }
         // 未来路线图中的结局和转折不能随补充摘要裁掉，且明确不属于人物已知事实。
@@ -172,16 +172,20 @@ final class ContextBuilder
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
-    private function modelFacingPriorContext(array $context): array
+    private function modelFacingPriorContext(array $context, int $detailFrom = 1): array
     {
         if (! is_array($context['chapters'] ?? null)) {
             return $context;
         }
-        $context['chapters'] = array_map(function (mixed $chapter): mixed {
+        $context['chapters'] = array_map(function (mixed $chapter) use ($detailFrom): mixed {
             if (! is_array($chapter)) {
                 return $chapter;
             }
             unset($chapter['commit_id'], $chapter['version_id'], $chapter['body_hash']);
+            // 已被单元或卷摘要覆盖的较早章节只留章号和章名，前情看 story_summaries。
+            if (($chapter['number'] ?? $detailFrom) < $detailFrom) {
+                return array_intersect_key($chapter, array_flip(['number', 'title']));
+            }
             if (is_array($chapter['events'] ?? null)) {
                 $chapter['events'] = array_map(function (mixed $event): mixed {
                     if (! is_array($event)) {
@@ -200,6 +204,9 @@ final class ContextBuilder
         if (is_array($context['evidence_window'] ?? null) && isset($context['evidence_window']['full_evidence_from_chapter'])) {
             $from = $context['evidence_window']['full_evidence_from_chapter'];
             $context['evidence_window']['note'] = '第'.$from.'章之前的章节只保留事件与事实类别；第'.$from.'章起的事件在quotes中附原文引用。需要更多原文时以正式正文为准。';
+        }
+        if ($detailFrom > 1) {
+            $context['summary_window'] = '第'.$detailFrom.'章之前的章节只列章名，前情见story_summaries里的单元摘要和卷摘要。';
         }
 
         return $context;
@@ -286,7 +293,7 @@ final class ContextBuilder
             'canonical_state', 'prior_state' => [4, '当前正式状态'],
             'canonical_entities', 'entity_catalog' => [5, '相关人物知识与关系'],
             'foreshadow_context', 'author_future_constraints', 'author_structure' => [6, '到期伏笔与终局约束'],
-            'prior_context' => [7, '前文结尾与最近章节历史'],
+            'prior_context', 'story_summaries' => [7, '前文结尾与最近章节历史'],
             'long_term_memory', 'candidate_roadmap' => [8, '相关长期记忆与作者未来计划'],
             'style_examples', 'style_signals', 'writing_requirements' => [9, '文风样例与负面清单'],
             default => [2, '不可丢失的硬约束与当前证据'],

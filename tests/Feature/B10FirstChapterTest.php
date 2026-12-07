@@ -24,6 +24,7 @@ use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\ProductionWatchdog;
 use App\Services\Pipeline\ProgressionChecker;
+use App\Services\Pipeline\StorySummaries;
 use App\Services\Search\EmbeddingService;
 use App\Settings\GeneralSettings;
 use Filament\Facades\Filament;
@@ -89,6 +90,8 @@ class B10FirstChapterTest extends TestCase
                 $data = ['setting' => [...B02SettingTest::setting(), 'open_questions' => []], 'answers' => ['来信不能改变已经发生的过去。']];
             } elseif ($version === MasterOutline::VERSION) {
                 $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
+            } elseif ($version === StorySummaries::VERSION) {
+                $data = ['summary' => '第'.$log->request_parameters['summary']['start'].'至'.$log->request_parameters['summary']['end'].'章：主角找到原档，当众对质。', 'ending_state' => '拿到新线索', 'carry_over' => ['篡改者还没露面']];
             } elseif ($version === MasterOutline::DETAIL_VERSION) {
                 $data = B03OutlineTest::volumeDetail($log->request_parameters['volume']['start'], $log->request_parameters['volume']['end']);
             } elseif ($version === 'b03-outline-v1') {

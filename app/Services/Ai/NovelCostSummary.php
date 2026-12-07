@@ -48,7 +48,8 @@ final class NovelCostSummary
     {
         return match (true) {
             str_starts_with($promptVersion, 'b02-setting-'), str_starts_with($promptVersion, 'b10-setting-') => 'setting',
-            str_starts_with($promptVersion, 'c-master-outline-') => 'master_outline',
+            str_starts_with($promptVersion, 'c-master-outline-'), str_starts_with($promptVersion, 'c-volume-detail-') => 'master_outline',
+            str_starts_with($promptVersion, 'c-story-summary-') => 'summary',
             str_starts_with($promptVersion, 'b03-outline-') => 'outline',
             str_starts_with($promptVersion, 'b04-fine-') => 'fine',
             str_starts_with($promptVersion, 'b04-draft-'), str_starts_with($promptVersion, 'b04-revise-') => 'draft',

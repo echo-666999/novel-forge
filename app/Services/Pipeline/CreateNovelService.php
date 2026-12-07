@@ -100,6 +100,8 @@ final class CreateNovelService
             'unit_rolling' => MasterOutline::UNIT_VERSION,
             // 新书粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲（按目标章数定卷数），进入每卷前再细化出单元。
             'volume_detail' => MasterOutline::DETAIL_VERSION,
+            // 新书写完单元和卷后生成摘要，之后章节的前文按摘要分层。
+            'story_summary' => StorySummaries::VERSION,
             ...TextRequestOptions::setting($settings->temperature, cards: true, timeoutSeconds: TextRequestOptions::SETTING_LONG_TIMEOUT, maxOutputTokens: TextRequestOptions::SETTING_LONG_OUTPUT)->toArray(),
             'prompt_version' => 'b02-setting-prompt-v1',
             // 模板正文、版本与变量在小说根运行创建时冻结，恢复和后续章节沿用此快照。

@@ -382,6 +382,10 @@ final class ContentExecutionService
             ...($profile !== null && $step !== 'check' ? ['story_profile' => StoryProfile::bodyPayload($profile)] : []), ...($voices === [] ? [] : ['voice_cards' => $voices]), 'previous_response_failure' => $run->config['recovery_validation_error'] ?? null, 'author_decisions' => $run->snapshot['decisions'], 'confirmed_setting' => SocialOrder::effectiveSetting($run->snapshot), 'candidate_roadmap' => $run->snapshot['roadmap'],
             'rule_catalog' => $context['rules'], 'chapter_plan' => $run->plan_data ?? $run->snapshot['source_chapter'], 'word_policy' => $run->snapshot['novel']['chapter_length_policy'],
             'progression_points' => $run->snapshot['source_chapter']['progression_points'], 'findings' => $context['findings'], 'count_rule' => ContentSchema::COUNT_VERSION];
+        // 单元与卷摘要：更早的前情按摘要回顾。
+        if (isset($run->snapshot['story_summaries'])) {
+            $payload['story_summaries'] = $run->snapshot['story_summaries'];
+        }
         // 章内自洽：后面几章的章纲供对照新加的硬事实。
         if (isset($context['coherence']) && ($run->snapshot['upcoming_outline'] ?? []) !== []) {
             $payload['upcoming_outline'] = $run->snapshot['upcoming_outline'];

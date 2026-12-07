@@ -15,6 +15,7 @@ use App\Models\ProductionRun;
 use App\Models\User;
 use App\Services\Ai\AiTextGenerationService;
 use InvalidArgumentException;
+use Throwable;
 
 /** 单章有限步骤机：正文 → 评审与提取 → 正式提交。每次推进至多发送一次模型请求，产物先入库。 */
 final class ChapterProductionStepper
@@ -40,6 +41,12 @@ final class ChapterProductionStepper
                     app(OutlineGenerationService::class)->extendVolume($plan->id, $author->id);
                     $artifacts['outline_plan_id'] = $plan->id;
                     $run->step = 'outline';
+                    break;
+                }
+                // 单元或卷刚写完：开写本章前先补摘要，本章运行才能冻结它。每章只尝试一次，失败只记下，不让生产停下（缺摘要时前文仍有完整事件）。
+                if (StorySummaries::frozen($novel->generation_config) && ! isset($artifacts['summaries_checked'][(string) $number])
+                    && ! ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->exists()) {
+                    $artifacts['summaries_checked'][(string) $number] = $this->summarize($novel, $number);
                     break;
                 }
                 $body = ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->latest('id')->first()
@@ -180,5 +187,25 @@ final class ChapterProductionStepper
         $points = $check?->result['points'] ?? [];
 
         return $points !== [] && collect($points)->every(fn (mixed $point): bool => ($point['met'] ?? false) === true) && ($check->result['hook']['met'] ?? false) === true;
+    }
+
+    /** 补齐本章开写前缺的单元摘要和卷摘要，最多三份；返回每份的结果（摘要编号或失败原因）。
+     * @return list<array{scope: string, start: int, end: int, summary_id?: int, error?: string}>
+     */
+    private function summarize(Novel $novel, int $number): array
+    {
+        $results = [];
+        $service = app(StorySummaries::class);
+        foreach (array_slice($service->due($novel, $number), 0, 3) as $range) {
+            try {
+                $results[] = ['scope' => $range['scope'], 'start' => $range['start'], 'end' => $range['end'], 'summary_id' => $service->generate($novel, $range)->id];
+            } catch (Throwable $exception) {
+                $results[] = ['scope' => $range['scope'], 'start' => $range['start'], 'end' => $range['end'], 'error' => mb_substr($exception->getMessage(), 0, 200)];
+                // 卷摘要依赖单元摘要，单元失败就不再往下生成。
+                break;
+            }
+        }
+
+        return $results;
     }
 }

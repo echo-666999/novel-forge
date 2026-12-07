@@ -7,12 +7,14 @@ use App\Enums\Stage;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Filament\Resources\Novels\Pages\FormalRevisions;
 use App\Filament\Resources\Novels\Pages\ManageBaselines;
+use App\Filament\Resources\Novels\Pages\StorySummaryPlan;
 use App\Filament\Resources\Novels\Pages\ViewChapterContent;
 use App\Filament\Resources\Novels\Pages\ViewForeshadows;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
 use App\Filament\Resources\Novels\Pages\ViewOutlinePlan;
 use App\Jobs\AdvanceProductionRunJob;
 use App\Jobs\FormalRevisionStepJob;
+use App\Jobs\GenerateStorySummariesJob;
 use App\Models\CanonicalBaseline;
 use App\Models\CanonicalCommit;
 use App\Models\Chapter;
@@ -32,6 +34,8 @@ use App\Models\NovelStage;
 use App\Models\OutlineChapterRevision;
 use App\Models\ProductionRun;
 use App\Models\StoryEvent;
+use App\Models\StoryStructureVersion;
+use App\Models\StorySummary;
 use App\Models\User;
 use App\Services\Ai\AiTextGenerationService;
 use App\Services\Pipeline\CanonicalBaselines;
@@ -55,12 +59,14 @@ use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StoryStateReplay;
+use App\Services\Pipeline\StorySummaries;
 use App\Services\Pipeline\StyleSignals;
 use App\Settings\GeneralSettings;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
@@ -97,6 +103,9 @@ class C01SequenceTest extends TestCase
 
     /** 仅首次规划模拟结果未知，后续请求使用正常隔离响应。 */
     private bool $unknownFirstOutline = false;
+
+    /** 第一次摘要请求结果未知。 */
+    private bool $unknownFirstSummary = false;
 
     /** 正式稿修订核对的假结果：equivalent、not_equivalent，或 new_facts（声称等价但列出新增事实）。 */
     private string $formalVerdict = 'equivalent';
@@ -140,6 +149,12 @@ class C01SequenceTest extends TestCase
                 $data = ['setting' => [...B02SettingTest::setting(), 'open_questions' => []], 'answers' => ['来信不能改变已经发生的过去。']];
             } elseif ($version === MasterOutline::VERSION) {
                 $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
+            } elseif ($version === StorySummaries::VERSION) {
+                if ($this->unknownFirstSummary) {
+                    $this->unknownFirstSummary = false;
+                    throw new ConnectionException('隔离摘要结果未知');
+                }
+                $data = ['summary' => '第'.$log->request_parameters['summary']['start'].'至'.$log->request_parameters['summary']['end'].'章：主角找到原档，当众对质。', 'ending_state' => '拿到新线索', 'carry_over' => ['篡改者还没露面']];
             } elseif ($version === MasterOutline::DETAIL_VERSION) {
                 $data = B03OutlineTest::volumeDetail($log->request_parameters['volume']['start'], $log->request_parameters['volume']['end']);
             } elseif ($version === 'b03-outline-v1') {
@@ -696,6 +711,66 @@ class C01SequenceTest extends TestCase
         $this->assertSame(['resolve', true], [collect($hundred->snapshot['foreshadow_context']['items'])->firstWhere('id', $key->id)['obligation'], collect($hundred->snapshot['foreshadow_context']['items'])->firstWhere('id', $key->id)['must_address']]);
         // 已回收后不再出现在后续上下文中；准备检查显示无提醒。
         $this->assertSame([], collect(app(ForeshadowLedger::class)->readiness($novel))->firstWhere('id', $key->id)['warnings']);
+        // 单元与卷摘要：写完的每个单元和卷都有摘要（最后一个单元写完后没有下一章，不再补）。
+        $this->assertTrue(StorySummaries::frozen($novel->generation_config));
+        $structure = StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail()->structure;
+        $units = collect($structure)->flatMap(fn (array $volume): array => $volume['arcs'])->filter(fn (array $unit): bool => $unit['end'] < 100);
+        $this->assertSame($units->count(), StorySummary::where('novel_id', $novel->id)->where('scope', 'unit')->count());
+        $this->assertSame(collect($structure)->filter(fn (array $volume): bool => $volume['end'] < 100)->count(), StorySummary::where('novel_id', $novel->id)->where('scope', 'volume')->count());
+        $this->assertSame(0, CostLog::where('prompt_version', StorySummaries::VERSION)->where('status', '!=', 'succeeded')->count());
+        // 第95章冻结了摘要层：更早的卷用卷摘要，本卷更早的单元用单元摘要；被覆盖、且不在上一个单元里的章节，请求里只留章名。
+        $layers = $ninetyFive->snapshot['story_summaries'];
+        $current = collect($structure)->first(fn (array $volume): bool => $volume['start'] <= 95 && $volume['end'] >= 95);
+        $this->assertSame(collect($structure)->filter(fn (array $volume): bool => $volume['end'] < 95)->count(), collect($layers['summaries'])->where('scope', 'volume')->count());
+        $this->assertSame(collect($current['arcs'])->filter(fn (array $unit): bool => $unit['end'] < 95)->count(), collect($layers['summaries'])->where('scope', 'unit')->count());
+        $previous = collect($structure)->flatMap(fn (array $volume): array => $volume['arcs'])->filter(fn (array $unit): bool => $unit['end'] < 95)->last();
+        $this->assertSame($previous['start'], $layers['detail_from']);
+        // 第95章首稿请求带上摘要；被摘要覆盖的第1章只留章名，不再逐条列事件。
+        $stage = NovelStage::where('novel_id', $novel->id)->where('input->run_id', $ninetyFive->id)->where('input->step', 'draft')->oldest('id')->firstOrFail();
+        $audit = CostLog::findOrFail($stage->output['data']['cost_log_id'])->request_parameters['prompt_audit'];
+        $prompt = $audit['system_prompt'].$audit['user_prompt'];
+        $this->assertStringContainsString('story_summaries', $prompt);
+        $this->assertStringContainsString('前情见story_summaries', $prompt);
+        $this->assertMatchesRegularExpression('/\\{"number":1,"title":"[^"]*"\\}/u', $prompt);
+        $this->assertDoesNotMatchRegularExpression('/\\{"number":'.$layers['detail_from'].',"title":"[^"]*"\\}/u', $prompt);
+    }
+
+    /** 单元与卷摘要：摘要请求结果未知时只记下，不阻塞后续章节；摘要页可补齐缺的摘要，正文改过后标“需要重算”，重算另起一行。 */
+    public function test_summary_failure_does_not_stop_production_and_page_fills_missing(): void
+    {
+        $author = User::factory()->create();
+        $run = app(ProductionRunService::class)->start([...B02SettingTest::input(), 'target_chapters' => 30, 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 10);
+        $this->unknownFirstSummary = true;
+        $run = $this->drain($run);
+        $this->assertSame('completed', $run->status, $run->error ?? '');
+        $novel = Novel::findOrFail($run->novel_id);
+        $this->assertSame(10, $novel->chapters_done);
+        // 第一卷第一个单元（第1–5章）的摘要请求结果未知：第6章照常写，只记下失败；之后的章节再补上。
+        $checked = $run->artifacts['summaries_checked'];
+        $this->assertArrayHasKey('error', $checked['6'][0]);
+        $this->assertSame(1, CostLog::where('novel_id', $novel->id)->where('prompt_version', StorySummaries::VERSION)->where('status', 'unknown')->count());
+        $this->assertNotNull(app(StorySummaries::class)->current($novel, 'unit', 1, 5));
+        $this->assertNull(ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', 6))->firstOrFail()->snapshot['story_summaries'] ?? null);
+        $this->assertSame([1, 5], array_slice(array_values(collect(ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', 10))->firstOrFail()->snapshot['story_summaries']['summaries'])->firstWhere('scope', 'volume') ?? []), 1, 2));
+        // 摘要页：写完的第6–10章（第二卷）缺摘要，可以补齐；补齐后显示最新。
+        $this->actingAs($author);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->assertSame([['unit', 6, 10], ['volume', 6, 10]], array_map(fn (array $range): array => [$range['scope'], $range['start'], $range['end']], app(StorySummaries::class)->due($novel, 11)));
+        Bus::fake([GenerateStorySummariesJob::class]);
+        $run = fn () => Bus::dispatched(GenerateStorySummariesJob::class)->last()->handle(app(StorySummaries::class));
+        Livewire::test(StorySummaryPlan::class, ['record' => $novel->id])->assertSee('单元与卷摘要')->assertActionVisible('fillMissing')->callAction('fillMissing')->assertNotified('已开始生成，稍后刷新查看');
+        $run();
+        $this->assertSame([], app(StorySummaries::class)->due($novel, 11));
+        Livewire::test(StorySummaryPlan::class, ['record' => $novel->id])->assertActionHidden('fillMissing')->assertSee('第1–5章')->assertSee('最新')->assertDontSee('需要重算');
+        // 依据变了（正文改过）的摘要标“需要重算”，重算另起一行，旧摘要保留。这里用依据对不上的一行模拟。
+        $summary = StorySummary::factory()->create(['novel_id' => $novel->id, 'start_chapter' => 1, 'end_chapter' => 5, 'title' => '单元1', 'source_hash' => str_repeat('b', 64)]);
+        $this->assertTrue(app(StorySummaries::class)->stale($summary));
+        Livewire::test(StorySummaryPlan::class, ['record' => $novel->id])->assertSee('需要重算')->callTableAction('regenerate', $summary);
+        $run();
+        $this->assertNotSame($summary->id, app(StorySummaries::class)->current($novel, 'unit', 1, 5)->id);
+        $this->assertSame(3, StorySummary::where('novel_id', $novel->id)->where('scope', 'unit')->where('start_chapter', 1)->count());
+        $this->assertFalse(app(StorySummaries::class)->stale(app(StorySummaries::class)->current($novel, 'unit', 1, 5)));
+        $this->assertSame($author->id, app(StorySummaries::class)->current($novel, 'unit', 1, 5)->actor_id);
     }
 
     /** D01 逆向测试：必回收伏笔在窗口末章没有回收证据时阻塞提交，停在第12章前。 */

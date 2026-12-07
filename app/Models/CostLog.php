@@ -21,13 +21,15 @@ class CostLog extends Model
 
     use PreservesJsonFloats;
 
-    /** 会读写故事状态的请求：排除检索嵌入。嵌入只写检索索引，在途或结果未知时不能阻塞正文、提交与自动流程。
+    /** 会读写故事状态的请求：排除检索嵌入和单元与卷摘要。它们只写检索索引或回顾材料，在途或结果未知时不能阻塞正文、提交与自动流程。
      * @param  Builder<self>  $query
      */
     #[Scope]
     protected function storyRequests(Builder $query): void
     {
-        $query->where(fn (Builder $inner) => $inner->whereNull('route_version')->orWhere('route_version', '!=', EmbeddingService::PROFILE));
+        $query->where(fn (Builder $inner) => $inner->whereNull('route_version')->orWhere('route_version', '!=', EmbeddingService::PROFILE))
+            // 单元与卷摘要只是回顾前情的辅助材料，不改剧情；结果未知或中断只影响费用，不阻塞后续生成。
+            ->where(fn (Builder $inner) => $inner->whereNull('prompt_version')->orWhere('prompt_version', 'not like', 'c-story-summary-%'));
     }
 
     /** 使用定点金额、结构化快照和不可变时间，避免浮点费用累加。
