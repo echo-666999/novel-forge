@@ -6,7 +6,6 @@ use App\Filament\Resources\Novels\NovelResource;
 use App\Models\CostLog;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
-use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineThreads;
@@ -19,8 +18,7 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use UnitEnum;
 
-/** 全书大纲：大纲计划的状态与下一步、全书走向、结局、主角成长线、主要转折、分卷摘要、线索、长程伏笔和节奏与多线提醒，以及大纲请求记录。
- * 逐章的章纲在“章节大纲”页，分卷与弧的修改在“分卷与单元”页。 */
+/** 全书：总纲、终局、成长线、主线索和跨卷长线伏笔。分卷在“卷与单元”，逐章章纲在“章纲”，线索进度在“线索与伏笔”。 */
 class ViewMasterOutline extends Page
 {
     use InteractsWithRecord;
@@ -28,15 +26,15 @@ class ViewMasterOutline extends Page
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '全书大纲';
+    protected static ?string $navigationLabel = '全书';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 2;
 
-    /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '规划';
+    /** 和设定、人物、社会秩序放在一起。 */
+    protected static string|UnitEnum|null $navigationGroup = '本书设定';
 
-    protected static ?string $title = '全书大纲';
+    protected static ?string $title = '全书';
 
     /** 列表条目间距加大，长句换行后也容易分清条目（条目自带字号行高，只能加条目间距）。 */
     private const LIST_STYLE = ['style' => 'display: flex; flex-direction: column; row-gap: .625rem'];
@@ -75,7 +73,7 @@ class ViewMasterOutline extends Page
 
         return $schema->components([
             Section::make('大纲进度')->compact()->description('规划用，不是正文；写作时以正式提交的正文为准。')
-                ->headerActions([$link('outline', '查看章节大纲 →')])
+                ->headerActions([$link('outline', '查看章纲 →'), $link('structure', '查看卷与单元 →')])
                 ->schema([
                     Flex::make([
                         TextEntry::make('plan_status')->hiddenLabel()->badge()->grow(false)->state(fn (): string => $this->plan()?->statusLabel() ?? '尚未生成大纲')
@@ -83,7 +81,7 @@ class ViewMasterOutline extends Page
                                 'completed', 'volume_ready' => 'success', 'running', 'pending' => 'info', 'paused' => 'warning', 'error' => 'danger', default => 'gray'
                             }),
                         TextEntry::make('completed')->hiddenLabel()->badge()->grow(false)->color('primary')->visible(fn (): bool => $this->plan() !== null)
-                            ->state(fn (): string => '章节大纲 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章'),
+                            ->state(fn (): string => '章纲 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章'),
                         TextEntry::make('next_chapter')->hiddenLabel()->badge()->grow(false)->color('gray')->visible(fn (): bool => $this->plan() !== null)
                             ->state(fn (): string => match (true) {
                                 $this->plan()->status === 'completed' => '全部完成',
@@ -96,7 +94,7 @@ class ViewMasterOutline extends Page
                         // 大纲已完成时停止码只是流程交接标记，状态标签已说明“全部完成”。
                         ->visible(fn (): bool => filled($this->plan()?->stop_reason) && $this->plan()?->status !== 'completed')
                         ->state(fn (): string => (in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? '下一步：' : '停止原因：').match ($this->plan()?->stop_reason) {
-                            'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“分卷与单元”页审阅或修改分卷，然后在概览页点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
+                            'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“卷与单元”页审阅或修改分卷，然后在概览页点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
                         }),
                     TextEntry::make('empty')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->plan() === null)
                         ->state('确认设定后，在概览页点“生成大纲”：先生成全书大纲与分卷，再按卷生成章节大纲。'),
@@ -108,31 +106,14 @@ class ViewMasterOutline extends Page
                 TextEntry::make('turning_points')->label('主要转折')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->visible(fn (): bool => filled($roadmap('major_turning_points')))
                     ->state(fn (): array => array_map(fn (array $turn): string => '第'.$turn['chapter_number'].'章：'.$turn['change'], $roadmap('major_turning_points') ?? [])),
             ]),
-            Section::make('分卷')->compact()->visible(fn (): bool => $this->volumes() !== [])
-                ->description('每卷的目标、高潮、卷末状态和卷内的弧在“分卷与单元”页查看和修改。')
-                ->headerActions([$link('structure', '查看分卷详情 →')])
+            Section::make('主线索与长线伏笔')->compact()->visible(fn (): bool => filled($roadmap('threads')) || filled($roadmap('foreshadows')))
+                ->headerActions([$link('foreshadows', '查看线索与伏笔 →')])
                 ->schema([
-                    TextEntry::make('volumes')->hiddenLabel()->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)
-                        ->state(fn (): array => array_map(fn (array $volume): string => $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）：'.$volume['goal'], $this->volumes())),
-                ]),
-            Section::make('线索与伏笔')->compact()->visible(fn (): bool => filled($roadmap('threads')) || filled($roadmap('foreshadows')))->schema([
-                TextEntry::make('threads')->label('线索')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->visible(fn (): bool => filled($roadmap('threads')))
-                    ->state(fn (): array => array_map(fn (array $thread): string => $thread['key'].' · '.(OutlineThreads::TYPES[$thread['type']] ?? $thread['type']).'「'.$thread['name'].'」 '.$thread['owner'].'：'.$thread['goal'], $roadmap('threads') ?? [])),
-                TextEntry::make('foreshadows')->label('长程伏笔')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->visible(fn (): bool => filled($roadmap('foreshadows')))
-                    ->belowContent('已自动登记到“伏笔账本”，埋设与回收进度在那里跟踪。')
-                    ->state(fn (): array => array_map(fn (array $item): string => $item['title'].'：第'.$item['plant_chapter'].'章埋下，第'.$item['payoff_from'].'～'.$item['payoff_to'].'章回收', $roadmap('foreshadows') ?? [])),
-            ]),
-            // 节奏与多线提醒只供参考，不阻断大纲；后一批已收到同样的提醒。
-            Section::make('规划提醒')->compact()->description('只供参考，不阻断生成；下一批章节大纲生成时已带上这些提醒。')
-                ->visible(fn (): bool => $this->rhythmIssues() !== [] || $this->rhythmIssues('volume_issues') !== [] || $this->latestIssues('thread_issues') !== [])
-                ->schema([
-                    TextEntry::make('rhythm_issues')->label('节奏提醒')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
-                        ->state(fn (): array => $this->rhythmIssues())->visible(fn (): bool => $this->rhythmIssues() !== []),
-                    TextEntry::make('volume_issues')->label('分卷提醒')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
-                        ->belowContent('弧结束时没有大兑现、卷末几章没有中兑现以上；可在章节大纲里调整对应章节，正文写到弧末、卷末时还会再查一次结束状态写到没有。')
-                        ->state(fn (): array => $this->rhythmIssues('volume_issues'))->visible(fn (): bool => $this->rhythmIssues('volume_issues') !== []),
-                    TextEntry::make('thread_issues')->label('多线提醒（最近一批）')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->color('warning')
-                        ->state(fn (): array => $this->latestIssues('thread_issues'))->visible(fn (): bool => $this->latestIssues('thread_issues') !== []),
+                    TextEntry::make('threads')->label('主线索')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->visible(fn (): bool => filled($roadmap('threads')))
+                        ->state(fn (): array => array_map(fn (array $thread): string => $thread['key'].' · '.(OutlineThreads::TYPES[$thread['type']] ?? $thread['type']).'「'.$thread['name'].'」 '.$thread['owner'].'：'.$thread['goal'], $roadmap('threads') ?? [])),
+                    TextEntry::make('foreshadows')->label('跨卷长线伏笔')->listWithLineBreaks()->bulleted()->extraAttributes(self::LIST_STYLE)->visible(fn (): bool => filled($roadmap('foreshadows')))
+                        ->belowContent('埋设、回收和线索走到哪一卷，在“线索与伏笔”页跟踪。')
+                        ->state(fn (): array => array_map(fn (array $item): string => $item['title'].'：第'.$item['plant_chapter'].'章埋下，第'.$item['payoff_from'].'～'.$item['payoff_to'].'章回收', $roadmap('foreshadows') ?? [])),
                 ]),
             // 请求模型、确认来源与批次尝试统一收起，标题描述给出一行摘要。
             Section::make('请求与费用记录')->collapsible()->collapsed()->compact()->visible(fn (): bool => $this->plan() !== null)
@@ -160,39 +141,6 @@ class ViewMasterOutline extends Page
 
         return $master !== null || $model !== ($plan->config['model'] ?? null)
             ? ' · 全书大纲模型 '.($master ?? $plan->config['model']).' · 章节大纲模型 '.$model : ' · 模型 '.$model;
-    }
-
-    /** 当前冻结的分卷。
-     * @return list<array<string, mixed>>
-     */
-    private function volumes(): array
-    {
-        return StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
-    }
-
-    /** 各成功批次记录的节奏或分卷提醒，按批次先后排列。
-     * @return list<string>
-     */
-    private function rhythmIssues(string $field = 'rhythm_issues'): array
-    {
-        $plan = $this->plan();
-        if ($plan === null) {
-            return [];
-        }
-
-        return $this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)->orderBy('id')->get()
-            ->flatMap(fn ($stage): array => data_get($stage->output, 'data.'.$field) ?? [])->values()->all();
-    }
-
-    /** 多线提醒反映当时的统计，只看最近一批，避免早期批次的旧数字与新数字并列。
-     * @return list<string>
-     */
-    private function latestIssues(string $field): array
-    {
-        $plan = $this->plan();
-
-        return $plan === null ? [] : (data_get($this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)
-            ->whereNotNull('output->data->'.$field)->latest('id')->first()?->output, 'data.'.$field) ?? []);
     }
 
     /** 来源阶段和费用编号从当前计划范围读取，避免混入其他版本或小说。

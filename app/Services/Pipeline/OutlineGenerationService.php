@@ -84,7 +84,9 @@ final class OutlineGenerationService
                         // 新书按单元滚动：卷内分单元，章纲按单元生成，只领先若干单元。
                         ...(MasterOutline::units($novel->generation_config) ? ['unit_rolling' => MasterOutline::UNIT_VERSION] : []),
                         // 新书粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲，进入每卷前再细化出单元。
-                        ...(MasterOutline::detail($novel->generation_config) ? ['volume_detail' => MasterOutline::DETAIL_VERSION] : [])]
+                        ...(MasterOutline::detail($novel->generation_config) ? ['volume_detail' => MasterOutline::DETAIL_VERSION] : []),
+                        // 新书单元写完后，下一单元章纲带上前一单元摘要和落点；卷写完后的调整由作者确认。已启动的计划不补这个标记。
+                        ...(PlanReview::enabled($novel->generation_config) ? ['plan_review' => PlanReview::VERSION] : [])]
                         // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                         : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,
@@ -269,6 +271,8 @@ final class OutlineGenerationService
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
                 // 本批所在卷与弧的要求，以及下一卷方向；来自冻结的卷弧规划（作者可能已修改）。
                 ...($volume !== null ? ['volume_plan' => app(StoryStructure::class)->volumePlan($novel, $start, $end)] : []),
+                // 本批正好从新单元开头写，且上一单元已全部提交并有摘要时，带上实际结局；缺摘要不拦这一批。
+                ...(($unitReview = app(PlanReview::class)->unitReview($novel, $start, $plan->config)) === null ? [] : ['unit_review' => $unitReview]),
                 // 作者在卷弧上标了在走线索的弧，交给本批作为多线安排的依据。
                 ...($threaded && ($arcs = app(StoryStructure::class)->arcThreads($novel, $start, $end)) !== [] ? ['author_arcs' => $arcs] : []),
                 ...($threadFeedback === [] ? [] : ['thread_feedback' => ['issues' => $threadFeedback, 'instruction' => '前一批大纲的多线问题，本批要补上：断档的线索尽早用一章主推或一个短切镜头带回来，主线独占太久就插一条别的线。']]),

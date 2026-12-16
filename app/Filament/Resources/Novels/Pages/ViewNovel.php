@@ -258,7 +258,7 @@ class ViewNovel extends ViewRecord
                     $units = MasterOutline::units($plan?->config);
                     $volume = $plan === null ? null : ($units ? app(StoryStructure::class)->unitAt($this->getRecord(), $plan->next_chapter) : app(StoryStructure::class)->volumeAt($this->getRecord(), $plan->next_chapter));
 
-                    return '章节大纲已生成到第'.(($plan?->next_chapter ?? 1) - 1).'章。将生成'.($volume === null ? '后面' : ($units ? '单元' : '').'「'.$volume['title'].'」第'.$volume['start'].'至'.$volume['end'].'章').'的章节大纲，约每10章一次请求；按“分卷与单元”页当前冻结的分卷和单元安排。';
+                    return '章节大纲已生成到第'.(($plan?->next_chapter ?? 1) - 1).'章。将生成'.($volume === null ? '后面' : ($units ? '单元' : '').'「'.$volume['title'].'」第'.$volume['start'].'至'.$volume['end'].'章').'的章节大纲，约每10章一次请求；按“卷与单元”页当前冻结的分卷和单元安排。';
                 })
                 ->action(function (): void {
                     $plan = $this->getRecord()->outlinePlans()->where('status', 'volume_ready')->latest('id')->firstOrFail();

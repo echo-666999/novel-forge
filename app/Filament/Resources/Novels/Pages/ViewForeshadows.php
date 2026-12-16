@@ -7,8 +7,12 @@ use App\Filament\Support\HelpHint;
 use App\Models\Chapter;
 use App\Models\Foreshadow;
 use App\Models\ForeshadowEvidence;
+use App\Models\NovelOutlineChapter;
+use App\Models\NovelStage;
+use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\ForeshadowLedger;
 use App\Services\Pipeline\OutlineForeshadows;
+use App\Services\Pipeline\OutlineThreads;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Hidden;
@@ -32,7 +36,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use UnitEnum;
 
-/** 伏笔计划与正式证据维护入口，状态只能经追加证据推进。 */
+/** 线索走到哪些卷和单元，以及伏笔计划与正式证据。伏笔状态只能经追加证据推进。 */
 class ViewForeshadows extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -42,16 +46,19 @@ class ViewForeshadows extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '伏笔账本';
+    protected static ?string $navigationLabel = '线索与伏笔';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 7;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '人物与世界';
+    protected static string|UnitEnum|null $navigationGroup = '本书设定';
 
     /** 中文页面标题。 */
-    protected static ?string $title = '伏笔账本';
+    protected static ?string $title = '线索与伏笔';
+
+    /** @var array{lines: list<string>, issues: list<string>}|null */
+    private ?array $threadBoardCache = null;
 
     /** 解析当前小说并验证查看权限。 */
     public function mount(int|string $record): void
@@ -60,23 +67,35 @@ class ViewForeshadows extends Page implements HasTable
         abort_unless(NovelResource::canView($this->getRecord()), 403);
     }
 
-    /** 到期提示基于下一章，计划不会被当作已经发生的事实。 */
+    /** 线索时间轴和最近一批线索健康度在上，伏笔账本在下。到期提示基于下一章，计划不会被当作已经发生的事实。 */
     public function content(Schema $schema): Schema
     {
-        return $schema->components([Section::make('计划与正式事实')->compact()->description('新书的大纲首批会自动登记长程伏笔（来源标“大纲自动登记”，埋设前可撤回），也可以手工登记；带回收窗口的伏笔随正式提交自动流转。')->headerActions([HelpHint::action('先登记计划。带回收窗口的伏笔由正式提交时的正文自动流转（埋设、强化、回收），必回收伏笔在窗口末章未回收时会阻塞提交；旧伏笔仍可依据正式正文手工登记。已有未提交章节时暂停维护，避免改变冻结输入。')])->schema([
-            TextEntry::make('due')->label('下一章提醒')->state(function (): string {
-                $number = $this->getRecord()->chapters_done + 1;
-                $count = Foreshadow::where('novel_id', $this->getRecord()->id)->active()->where('status', '!=', 'resolved')->where('target_chapter', '<=', $number)->count();
+        return $schema->components([
+            Section::make('线索')->compact()
+                ->visible(fn (): bool => $this->threadBoard()['lines'] !== [] || $this->threadBoard()['issues'] !== [])
+                ->description('每条线索在哪些卷和单元里出现。只列最近一批章纲的线索健康度。')
+                ->schema([
+                    TextEntry::make('thread_lines')->label('时间轴')->listWithLineBreaks()->bulleted()->extraAttributes(['style' => 'line-height: 1.8'])
+                        ->visible(fn (): bool => $this->threadBoard()['lines'] !== [])
+                        ->state(fn (): array => $this->threadBoard()['lines']),
+                    TextEntry::make('thread_health')->label('线索健康度')->listWithLineBreaks()->bulleted()->extraAttributes(['style' => 'line-height: 1.8'])
+                        ->visible(fn (): bool => $this->threadBoard()['issues'] !== [])
+                        ->state(fn (): array => $this->threadBoard()['issues']),
+                ]),
+            Section::make('计划与正式事实')->compact()->description('新书的大纲首批会自动登记长程伏笔（来源标“大纲自动登记”，埋设前可撤回），也可以手工登记；带回收窗口的伏笔随正式提交自动流转。')->headerActions([HelpHint::action('先登记计划。带回收窗口的伏笔由正式提交时的正文自动流转（埋设、强化、回收），必回收伏笔在窗口末章未回收时会阻塞提交；旧伏笔仍可依据正式正文手工登记。已有未提交章节时暂停维护，避免改变冻结输入。')])->schema([
+                TextEntry::make('due')->label('下一章提醒')->state(function (): string {
+                    $number = $this->getRecord()->chapters_done + 1;
+                    $count = Foreshadow::where('novel_id', $this->getRecord()->id)->active()->where('status', '!=', 'resolved')->where('target_chapter', '<=', $number)->count();
 
-                return '第'.$number.'章：'.$count.'条伏笔到期或逾期，未回收项将持续注入后续上下文。';
-            }),
-            RepeatableEntry::make('readiness')->label('回收准备检查')->state(fn (): array => array_map(fn (array $row): array => [...$row, 'must' => $row['must'] ? '是' : '否',
-                'last' => $row['last'] === null ? '尚无' : '第'.$row['last'].'章', 'warnings' => $row['warnings'] === [] ? '无' : implode('；', $row['warnings'])], app(ForeshadowLedger::class)->readiness($this->getRecord())))
-                ->placeholder('尚无伏笔')
-                ->table([TableColumn::make('伏笔'), TableColumn::make('状态'), TableColumn::make('回收窗口'), TableColumn::make('必回收'), TableColumn::make('强化次数'), TableColumn::make('最近证据'), TableColumn::make('距窗口'), TableColumn::make('提醒')])
-                ->schema([TextEntry::make('title'), TextEntry::make('status'), TextEntry::make('window'), TextEntry::make('must'), TextEntry::make('reinforced'), TextEntry::make('last'),
-                    TextEntry::make('remaining')->suffix('章'), TextEntry::make('warnings')]),
-        ]), EmbeddedTable::make()]);
+                    return '第'.$number.'章：'.$count.'条伏笔到期或逾期，未回收项将持续注入后续上下文。';
+                }),
+                RepeatableEntry::make('readiness')->label('回收准备检查')->state(fn (): array => array_map(fn (array $row): array => [...$row, 'must' => $row['must'] ? '是' : '否',
+                    'last' => $row['last'] === null ? '尚无' : '第'.$row['last'].'章', 'warnings' => $row['warnings'] === [] ? '无' : implode('；', $row['warnings'])], app(ForeshadowLedger::class)->readiness($this->getRecord())))
+                    ->placeholder('尚无伏笔')
+                    ->table([TableColumn::make('伏笔'), TableColumn::make('状态'), TableColumn::make('回收窗口'), TableColumn::make('必回收'), TableColumn::make('强化次数'), TableColumn::make('最近证据'), TableColumn::make('距窗口'), TableColumn::make('提醒')])
+                    ->schema([TextEntry::make('title'), TextEntry::make('status'), TextEntry::make('window'), TextEntry::make('must'), TextEntry::make('reinforced'), TextEntry::make('last'),
+                        TextEntry::make('remaining')->suffix('章'), TextEntry::make('warnings')]),
+            ]), EmbeddedTable::make()]);
     }
 
     /** 账本严格按小说隔离，证据弹窗提供正式章节及原文。 */
@@ -149,6 +168,56 @@ class ViewForeshadows extends Page implements HasTable
                 'knowledge_constraint' => $data['knowledge_constraint'] ?? null, 'payoff_from' => (int) $data['payoff_from'], 'payoff_to' => (int) $data['payoff_to'], 'must_payoff' => (bool) ($data['must_payoff'] ?? false)] : [];
             $this->perform(fn () => app(ForeshadowLedger::class)->plan($this->getRecord(), auth()->user(), $data['title'], $data['description'], (int) $data['plant'], (int) $data['target'], $data['key'], $contract));
         }), Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
+    }
+
+    /** 最近一份大纲的线索走到哪些单元，以及最近一批带线索健康度的章纲提醒。更早批次不列出。
+     * @return array{lines: list<string>, issues: list<string>}
+     */
+    private function threadBoard(): array
+    {
+        if ($this->threadBoardCache !== null) {
+            return $this->threadBoardCache;
+        }
+        $plan = $this->getRecord()->outlinePlans()->latest('id')->first();
+        if ($plan === null) {
+            return $this->threadBoardCache = ['lines' => [], 'issues' => []];
+        }
+        $stage = $this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $plan->id)->orderByDesc('id')->get()
+            ->first(fn (NovelStage $stage): bool => is_array(data_get($stage->output, 'data.thread_issues')));
+        $issues = array_values(array_filter($stage === null ? [] : $stage->output['data']['thread_issues'], 'is_string'));
+        $defined = is_array($plan->roadmap['threads'] ?? null) ? $plan->roadmap['threads'] : [];
+        $chapters = NovelOutlineChapter::where('outline_plan_id', $plan->id)->orderBy('chapter_number')->get();
+        $structure = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        $lines = [];
+        foreach ($defined as $thread) {
+            if (! is_array($thread) || ! is_string($thread['key'] ?? null) || ! is_string($thread['name'] ?? null)) {
+                continue;
+            }
+            $numbers = [];
+            foreach ($chapters as $chapter) {
+                $focus = is_array($chapter->threads['focus'] ?? null) ? $chapter->threads['focus'] : [];
+                $cutaways = is_array($chapter->threads['cutaways'] ?? null) ? array_column($chapter->threads['cutaways'], 'thread') : [];
+                if (in_array($thread['key'], [...$focus, ...$cutaways], true)) {
+                    $numbers[] = (int) $chapter->chapter_number;
+                }
+            }
+            $places = [];
+            foreach ($structure as $volume) {
+                foreach ($volume['arcs'] ?? [] as $arc) {
+                    $hit = array_filter($numbers, fn (int $number): bool => $number >= (int) $arc['start'] && $number <= (int) $arc['end']);
+                    if ($hit !== []) {
+                        $places[] = $volume['title'].' · '.$arc['title'].'（第'.$arc['start'].'–'.$arc['end'].'章）';
+                    }
+                }
+            }
+            if ($places === [] && $numbers !== []) {
+                $places[] = '第'.min($numbers).'–'.max($numbers).'章';
+            }
+            $type = OutlineThreads::TYPES[$thread['type'] ?? ''] ?? (is_string($thread['type'] ?? null) ? $thread['type'] : '');
+            $lines[] = $thread['key'].' · '.$type.'「'.$thread['name'].'」：'.($places === [] ? '尚未出现在章纲里' : implode('、', $places));
+        }
+
+        return $this->threadBoardCache = ['lines' => $lines, 'issues' => $issues];
     }
 
     /** 可预期业务错误展示中文通知；成功后完整刷新避免嵌套组件保留旧状态。 */

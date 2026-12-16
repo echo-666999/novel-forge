@@ -99,17 +99,17 @@ class NovelResource extends Resource
         };
     }
 
-    /** 单本小说页面的子导航放在左侧，按规划、人物与世界、正文、交付分组。 */
+    /** 单本小说页面的子导航放在左侧，按规划、本书设定、正文、交付分组。 */
     protected static ?SubNavigationPosition $subNavigationPosition = SubNavigationPosition::Start;
 
-    /** 子导航页面，按创作流程排列：规划（设定 → 全书大纲 → 分卷 → 章节大纲 → 场景）、人物与世界、正文、交付；
+    /** 子导航页面，按创作流程排列：规划（卷与单元 → 章纲 → 场景 → 卷复盘）、本书设定（设定 → 全书 → 人物 → 线索与伏笔 → 社会秩序）、正文、交付；
      * 运行、费用、基线与诊断页收进默认收起的“更多”。分组与次序取各页面的 navigationGroup 与 navigationSort。
      *
      * @var list<class-string<Page>>
      */
     public const SUB_NAVIGATION_PAGES = [
         ViewNovel::class,
-        Pages\BlueprintVersions::class, Pages\ViewMasterOutline::class, Pages\StoryStructurePlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
+        Pages\BlueprintVersions::class, Pages\ViewMasterOutline::class, Pages\StoryStructurePlan::class, Pages\VolumeReviewPlan::class, ViewOutlinePlan::class, Pages\ScenePlans::class,
         Pages\EntityLibrary::class, Pages\ViewCharacterKnowledge::class, Pages\ViewForeshadows::class, Pages\SocialOrderPlan::class,
         Pages\ChapterDirectory::class, ViewChapterContent::class, Pages\ReadChapter::class, Pages\ManageErrata::class, Pages\StorySummaryPlan::class,
         Pages\AcceptanceWorkbench::class, Pages\ExportCenter::class, Pages\FormalRevisions::class,
@@ -125,7 +125,7 @@ class NovelResource extends Resource
     public static function getRecordSubNavigation(Page $page): array
     {
         return [
-            ...array_map(fn (string $label): NavigationGroup => NavigationGroup::make($label), ['规划', '人物与世界', '正文', '交付']),
+            ...array_map(fn (string $label): NavigationGroup => NavigationGroup::make($label), ['规划', '本书设定', '正文', '交付']),
             NavigationGroup::make('更多')->extraSidebarAttributes(['data-nf-more' => 'true']),
             ...$page->generateNavigationItems(self::SUB_NAVIGATION_PAGES),
         ];
@@ -149,6 +149,7 @@ class NovelResource extends Resource
             'entities' => Pages\EntityLibrary::route('/{record}/entities'),
             'scenes' => Pages\ScenePlans::route('/{record}/scenes'),
             'structure' => Pages\StoryStructurePlan::route('/{record}/structure'),
+            'volume-reviews' => Pages\VolumeReviewPlan::route('/{record}/volume-reviews'),
             'social-order' => Pages\SocialOrderPlan::route('/{record}/social-order'),
             'run' => Pages\ViewNovelRun::route('/{record}/run'),
             // 伏笔计划与证据使用独立维护页。

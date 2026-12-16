@@ -65,7 +65,7 @@ class ScenePlans extends Page implements HasTable
     /** 作者通过新增、删除与重排列表表达拆分或合并，保存形成新版本。 */
     public function content(Schema $schema): Schema
     {
-        return $schema->components([Section::make('章节场景规划（可选）')->compact()->description('默认列出已有场景规划或已经写作的章节；章纲的目标和推进点请到“章节大纲”查看。场景规划是可选步骤：不规划时，生成会在细纲阶段自行拆分场景；只有冻结的版本才会进入以后的新运行，草稿不会。每次保存产生新版本；已写作的章节只读，可在“版本与覆盖”里查看写作时实际使用的场景。')->headerActions([HelpHint::action('新增场景或拆分时填写不同目标；合并时将事件与推进点合入保留场景再移除旧项。每次保存产生新版本。冻结检查推进点覆盖和总字数，并进入以后新运行的细纲、正文和检查请求；已经开始的章节只能查看。')])->schema([]), EmbeddedTable::make()]);
+        return $schema->components([Section::make('章节场景规划（可选）')->compact()->description('默认列出已有场景规划或已经写作的章节；章纲的目标和推进点请到“章纲”查看。场景规划是可选步骤：不规划时，生成会在细纲阶段自行拆分场景；只有冻结的版本才会进入以后的新运行，草稿不会。每次保存产生新版本；已写作的章节只读，可在“版本与覆盖”里查看写作时实际使用的场景。')->headerActions([HelpHint::action('新增场景或拆分时填写不同目标；合并时将事件与推进点合入保留场景再移除旧项。每次保存产生新版本。冻结检查推进点覆盖和总字数，并进入以后新运行的细纲、正文和检查请求；已经开始的章节只能查看。')])->schema([]), EmbeddedTable::make()]);
     }
 
     /** 按章列出场景规划版本概况与编辑入口；章纲内容在章节大纲页查看。 */

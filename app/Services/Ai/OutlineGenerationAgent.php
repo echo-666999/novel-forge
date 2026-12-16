@@ -9,6 +9,7 @@ use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineSchema;
 use App\Services\Pipeline\OutlineThreads;
+use App\Services\Pipeline\PlanReview;
 use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -42,6 +43,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->outlineForeshadows && $this->firstWithRoadmap() ? OutlineForeshadows::instructions() : '')
             .($this->options->outlineThreads ? OutlineThreads::instructions($this->firstWithRoadmap()) : '')
             .($this->options->volumePlan ? MasterOutline::batchInstructions($this->options->unitRolling) : '')
+            .($this->options->unitReview ? PlanReview::outlineInstructions() : '')
             .($this->options->readerPoints ? "\n推进点口径：change_type另可用payoff（兑现：爽到了、讨回来了）和emotion（情绪立场变化：和好了、心寒了、决定站到谁那边）；verification写读者能感受到的变化，人物的反应和后果就是证据，不要求出现某一句原话。" : '');
     }
 

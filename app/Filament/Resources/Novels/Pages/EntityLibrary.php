@@ -52,7 +52,7 @@ class EntityLibrary extends Page implements HasTable
     protected static ?int $navigationSort = 5;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '人物与世界';
+    protected static string|UnitEnum|null $navigationGroup = '本书设定';
 
     /** 页面中文名称。 */
     protected static ?string $title = '人物与实体库';

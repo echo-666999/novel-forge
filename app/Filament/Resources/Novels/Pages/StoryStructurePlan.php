@@ -4,8 +4,12 @@ namespace App\Filament\Resources\Novels\Pages;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Support\HelpHint;
+use App\Models\Chapter;
+use App\Models\NovelOutlineChapter;
 use App\Models\StoryStructureVersion;
+use App\Models\StorySummary;
 use App\Services\Pipeline\StoryStructure;
+use App\Services\Pipeline\VolumeMilestones;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Checkbox;
@@ -30,7 +34,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use UnitEnum;
 
-/** 分卷与单元：展示当前冻结的分卷（新书由全书大纲自动生成），作者可另存新版本修改；草稿与冻结版本分开。 */
+/** 卷与单元：卷 → 单元。每个节点标状态、进度、落点、复盘摘要，并把节奏和分卷提醒挂在所属节点上。 */
 class StoryStructurePlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -40,7 +44,7 @@ class StoryStructurePlan extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '分卷与单元';
+    protected static ?string $navigationLabel = '卷与单元';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 3;
@@ -49,7 +53,7 @@ class StoryStructurePlan extends Page implements HasTable
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
     /** 页面名称。 */
-    protected static ?string $title = '分卷与单元';
+    protected static ?string $title = '卷与单元';
 
     /** 解析授权小说。 */
     public function mount(int|string $record): void
@@ -63,7 +67,7 @@ class StoryStructurePlan extends Page implements HasTable
     {
         return $schema->components([
             Section::make('当前分卷')->compact()
-                ->description('章节大纲和正文按最新冻结的版本生成；新书生成全书大纲时会自动建一版。点卷名展开目标、高潮和卷内的单元（旧书叫故事弧）。新书的章纲按单元生成，只领先已写正文一两个单元。')
+                ->description('章节大纲和正文按最新冻结的版本生成。每个节点标已完成、在写、已细化或只有粗纲；节奏和分卷上的问题挂在对应的卷或单元下。旧书没有分卷时，列在下面。')
                 ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，单元的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
                 ->schema([ViewComponent::make('filament.resources.novels.partials.volume-plan')->viewData(fn (): array => $this->volumeViewData())]),
             Section::make('版本记录')->compact()->collapsible()->collapsed()
@@ -72,16 +76,166 @@ class StoryStructurePlan extends Page implements HasTable
         ]);
     }
 
-    /** 分卷卡片数据：当前冻结结构、下一章所在卷的序号与线索名称。
-     * @return array{volumes: list<array<string, mixed>>, current: int|null, threads: array<string, string>}
+    /** 分卷卡片数据：状态、进度、落点、复盘摘要，以及归到本节点的提醒。
+     * @return array{volumes: list<array<string, mixed>>, current: int|null, threads: array<string, string>, loose: array{rhythm: list<string>, volume: list<string>}}
      */
     private function volumeViewData(): array
     {
-        $volumes = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
-        $next = $this->getRecord()->chapters_done + 1;
+        $novel = $this->getRecord();
+        $volumes = array_values(StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? []);
+        $done = (int) $novel->chapters_done;
+        $next = $done + 1;
         $current = collect($volumes)->search(fn (array $volume): bool => $next >= $volume['start'] && $next <= $volume['end']);
+        $planId = $novel->outlinePlans()->latest('id')->value('id');
+        $outlined = $planId === null ? collect() : NovelOutlineChapter::where('outline_plan_id', $planId)->pluck('chapter_number');
+        $ends = [];
+        foreach ($volumes as $volume) {
+            $ends[] = (int) $volume['end'];
+            foreach ($volume['arcs'] ?? [] as $arc) {
+                $ends[] = (int) $arc['end'];
+            }
+        }
+        $reviews = $ends === [] ? collect() : Chapter::where('novel_id', $novel->id)->whereIn('number', array_values(array_unique($ends)))->get()->keyBy('number');
+        $summaries = [];
+        foreach (StorySummary::where('novel_id', $novel->id)->orderBy('id')->get() as $summary) {
+            $summaries[$summary->scope.':'.$summary->start_chapter.':'.$summary->end_chapter] = $summary;
+        }
+        $detailed = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->mode', 'volume_detail')->get()
+            ->map(fn ($stage): int => (int) data_get($stage->input, 'range.start'))->all();
+        $reminders = $this->reminders($planId);
+        $rhythm = $this->place($reminders['rhythm'], $volumes);
+        $volumeIssues = $this->place($reminders['volume'], $volumes);
+        $decorate = function (array $node, bool $isVolume, int $index) use ($done, $outlined, $reviews, $summaries, $detailed, $rhythm, $volumeIssues): array {
+            $start = (int) $node['start'];
+            $end = (int) $node['end'];
+            $written = $done < $start ? 0 : min($done, $end) - $start + 1;
+            $size = $end - $start + 1;
+            $scope = $isVolume ? 'volume' : 'unit';
+            $summary = $summaries[$scope.':'.$start.':'.$end] ?? null;
+            $review = $reviews->get($end)?->progression_result['milestone_review'] ?? null;
+            $bucket = $isVolume ? 'volume' : 'arc';
 
-        return ['volumes' => array_values($volumes), 'current' => $current === false ? null : $current, 'threads' => $this->threadOptions()];
+            return [...$node,
+                'status' => $this->nodeStatus($node, $done, $isVolume, $detailed),
+                'progress' => '已写 '.$written.'/'.$size.' 章'.($outlined->isEmpty() ? '' : ' · 章纲 '.$outlined->filter(fn (mixed $number): bool => (int) $number >= $start && (int) $number <= $end)->count().'/'.$size),
+                'landing' => $this->landing($review),
+                'recap' => $summary === null ? null : '复盘：'.mb_substr(trim($summary->ending_state) !== '' ? $summary->ending_state : $summary->summary, 0, 80),
+                'rhythm' => $rhythm[$bucket][$index] ?? [],
+                'volume_issues' => $volumeIssues[$bucket][$index] ?? [],
+            ];
+        };
+        foreach ($volumes as $index => $volume) {
+            $arcs = [];
+            foreach (array_values($volume['arcs'] ?? []) as $arcIndex => $arc) {
+                $arcs[] = $decorate($arc, false, $index * 1000 + $arcIndex);
+            }
+            $volumes[$index] = [...$decorate($volume, true, $index), 'arcs' => $arcs];
+        }
+
+        return ['volumes' => $volumes, 'current' => $current === false ? null : $current, 'threads' => $this->threadOptions(),
+            'loose' => ['rhythm' => $rhythm['loose'], 'volume' => $volumeIssues['loose']]];
+    }
+
+    /** 已完成、在写、已细化，或还只有一整卷占位、没有细卷纲。 */
+    private function nodeStatus(array $node, int $done, bool $isVolume, array $detailedStarts): string
+    {
+        $start = (int) $node['start'];
+        $end = (int) $node['end'];
+        if ($end <= $done) {
+            return '已完成';
+        }
+        if ($done + 1 >= $start && $done + 1 <= $end) {
+            return '在写';
+        }
+        if (! $isVolume) {
+            return '已细化';
+        }
+        $arcs = array_values($node['arcs'] ?? []);
+        $coarse = ($arcs === [] || (count($arcs) === 1 && (int) $arcs[0]['start'] === $start && (int) $arcs[0]['end'] === $end))
+            && ! in_array($start, $detailedStarts, true);
+
+        return $coarse ? '只有粗纲' : '已细化';
+    }
+
+    /** @param  array<string, mixed>|null  $review */
+    private function landing(?array $review): ?string
+    {
+        if (! is_array($review) || ! array_key_exists($review['achievement'] ?? '', VolumeMilestones::ACHIEVEMENT)) {
+            return null;
+        }
+        $reason = trim((string) ($review['reason'] ?? ''));
+
+        return '落点：'.VolumeMilestones::ACHIEVEMENT[$review['achievement']].($reason === '' ? '' : '，'.$reason);
+    }
+
+    /** 各成功批次的节奏提醒和分卷提醒。
+     * @return array{rhythm: list<string>, volume: list<string>}
+     */
+    private function reminders(mixed $planId): array
+    {
+        if ($planId === null) {
+            return ['rhythm' => [], 'volume' => []];
+        }
+        $stages = $this->getRecord()->stages()->where('stage', 'outline')->where('status', 'completed')->where('input->outline_plan_id', $planId)->orderBy('id')->get();
+        $collect = fn (string $field): array => $stages->flatMap(fn ($stage): array => array_values(array_filter(data_get($stage->output, 'data.'.$field) ?? [], 'is_string')))->all();
+
+        return ['rhythm' => $collect('rhythm_issues'), 'volume' => $collect('volume_issues')];
+    }
+
+    /** 提醒按章序归到能装下它的单元；装不下就归到卷；没有分卷或没有章序时留在页面上方。
+     * @param  list<string>  $issues
+     * @param  list<array<string, mixed>>  $volumes
+     * @return array{arc: array<int, list<string>>, volume: array<int, list<string>>, loose: list<string>}
+     */
+    private function place(array $issues, array $volumes): array
+    {
+        $placed = ['arc' => [], 'volume' => [], 'loose' => []];
+        foreach ($issues as $issue) {
+            $range = $this->issueRange($issue);
+            if ($range === null || $volumes === []) {
+                $placed['loose'][] = $issue;
+
+                continue;
+            }
+            [$start, $end] = $range;
+            $fitted = false;
+            foreach ($volumes as $volumeIndex => $volume) {
+                foreach (array_values($volume['arcs'] ?? []) as $arcIndex => $arc) {
+                    if ((int) $arc['start'] <= $start && (int) $arc['end'] >= $end) {
+                        $placed['arc'][$volumeIndex * 1000 + $arcIndex][] = $issue;
+                        $fitted = true;
+                        break 2;
+                    }
+                }
+            }
+            if ($fitted) {
+                continue;
+            }
+            foreach ($volumes as $volumeIndex => $volume) {
+                if ((int) $volume['end'] >= $start && (int) $volume['start'] <= $end) {
+                    $placed['volume'][$volumeIndex][] = $issue;
+                    $fitted = true;
+                }
+            }
+            if (! $fitted) {
+                $placed['loose'][] = $issue;
+            }
+        }
+
+        return $placed;
+    }
+
+    /** @return array{0: int, 1: int}|null */
+    private function issueRange(string $issue): ?array
+    {
+        if (preg_match('/第(\d+)至(\d+)章/u', $issue, $match) === 1) {
+            return [(int) $match[1], (int) $match[2]];
+        }
+        if (preg_match('/第(\d+)章/u', $issue, $match) === 1) {
+            return [(int) $match[1], (int) $match[1]];
+        }
+
+        return null;
     }
 
     /** 版本和层级可展开核对，历史记录没有原地编辑或删除按钮。 */

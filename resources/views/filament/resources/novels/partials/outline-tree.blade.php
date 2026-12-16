@@ -1,7 +1,8 @@
 {{--
-    章纲树：卷 → 弧 → 章三层折叠。卷、弧行显示章范围、目标和已生成 / 已写进度；章行一行给出章号、章名、兑现点、钩子和线索，点开看目标全文、兑现描述与短切。
-    正在写的卷和弧默认展开，展开状态在页面刷新数据时保持（wire:ignore.self）；“推进点”“修订”按钮调用页面表格的同名动作。
-    带表格的页面由表格渲染动作弹窗，树形视图下表格隐藏，所以这里自己渲染弹窗（组件自带防重复渲染）。参数：$tree（ViewOutlinePlan::tree()）。
+    章纲树：卷 → 单元 → 章三层折叠。默认只展开当前单元和下一单元；已写完且未展开的单元只留一行，章名不进入页面。
+    展开状态在页面刷新数据时保持（wire:ignore.self）。筛选放进 wire:key，换卷或换单元时整段重绘，避免忽略更新。
+    “推进点”“修订”按钮调用页面表格的同名动作。树形视图下表格隐藏，所以这里自己渲染弹窗。
+    参数：$tree、$volumeFilter、$unitFilter、$volumeOptions、$unitOptions。
     后台未编译自定义主题，使用本组件局部样式。
 --}}
 <div class="nf-otree">
@@ -48,6 +49,9 @@
         .nf-otree-field dt { color: var(--gray-500); }
         .nf-otree-field dd { margin: 0; color: var(--gray-800); }
         .nf-otree-pending { padding: .25rem .5rem .25rem 1rem; color: var(--gray-400); font-size: .8125rem; }
+        .nf-otree-filters { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+        .nf-otree-filters label { display: flex; align-items: center; gap: .375rem; color: var(--gray-500); font-size: .8125rem; }
+        .nf-otree-filters select { border: 1px solid var(--gray-200); border-radius: .5rem; background: var(--white); color: var(--gray-950); padding: .25rem .5rem; font-size: .8125rem; }
         @media (max-width: 640px) {
             .nf-otree-ch > summary { grid-template-columns: 2.75rem minmax(0, 1fr); }
             .nf-otree-actions { grid-column: 2; }
@@ -67,20 +71,50 @@
         .dark .nf-otree-badge-large { background: color-mix(in oklab, var(--danger-500) 20%, transparent); color: var(--danger-300); }
         .dark .nf-otree-badge-medium { background: color-mix(in oklab, var(--warning-500) 20%, transparent); color: var(--warning-300); }
         .dark .nf-otree-badge-thread { background: color-mix(in oklab, var(--info-500) 20%, transparent); color: var(--info-300); }
+        .dark .nf-otree-filters select { border-color: var(--gray-700); background: var(--gray-900); color: var(--gray-100); }
     </style>
 
     @php
+        $volumeFilter = $volumeFilter ?? '';
+        $unitFilter = $unitFilter ?? '';
+        $volumeOptions = $volumeOptions ?? [];
+        $unitOptions = $unitOptions ?? [];
         $progress = fn (array $node): string => $node['outlined'] === 0 ? '章纲未生成' : '章纲 '.$node['outlined'].'/'.$node['size'];
     @endphp
 
+    @if ($volumeOptions !== [] || $unitOptions !== [])
+        <div class="nf-otree-filters">
+            @if ($volumeOptions !== [])
+                <label>卷
+                    <select wire:model.live="volumeFilter">
+                        <option value="">全部</option>
+                        @foreach ($volumeOptions as $value => $label)
+                            <option value="{{ $value }}">{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </label>
+            @endif
+            @if ($unitOptions !== [])
+                <label>单元
+                    <select wire:model.live="unitFilter">
+                        <option value="">当前和下一个</option>
+                        @foreach ($unitOptions as $value => $label)
+                            <option value="{{ $value }}">{{ $label }}</option>
+                        @endforeach
+                    </select>
+                </label>
+            @endif
+        </div>
+    @endif
+
     @foreach ($tree as $volume)
-        <details class="nf-otree-vol" @if ($volume['open']) open @endif wire:key="vol-{{ $volume['start'] }}" wire:ignore.self>
+        <details class="nf-otree-vol" @if ($volume['open']) open @endif wire:key="vol-{{ $volume['start'] }}-{{ $volumeFilter }}-{{ $unitFilter }}" wire:ignore.self>
             <summary>
                 <span class="nf-otree-caret"></span>
                 <span class="nf-otree-vol-title">{{ $volume['title'] }}</span>
                 <span class="nf-otree-badge">第{{ $volume['start'] }}–{{ $volume['end'] }}章</span>
                 <span class="nf-otree-meta">
-                    @if ($volume['open'])
+                    @if ($volume['writing'] ?? false)
                         <span class="nf-otree-badge nf-otree-badge-now">正在写</span>
                     @endif
                     <span class="nf-otree-badge">{{ $progress($volume) }}</span>
@@ -94,7 +128,7 @@
             </summary>
             <div class="nf-otree-vol-body">
                 @forelse ($volume['arcs'] as $arc)
-                    <details class="nf-otree-arc" @if ($arc['open']) open @endif wire:key="arc-{{ $arc['start'] }}" wire:ignore.self>
+                    <details class="nf-otree-arc" @if ($arc['open']) open @endif wire:key="arc-{{ $arc['start'] }}-{{ $volumeFilter }}-{{ $unitFilter }}" wire:ignore.self>
                         <summary>
                             <span class="nf-otree-caret"></span>
                             <span class="nf-otree-arc-title">{{ $arc['title'] }}</span>
@@ -105,12 +139,16 @@
                                     <span class="nf-otree-badge nf-otree-badge-done">已写 {{ $arc['written'] }} 章</span>
                                 @endif
                             </span>
-                            <span class="nf-otree-goal">{{ $arc['goal'] }}</span>
+                            <span class="nf-otree-goal">{{ filled($arc['summary'] ?? null) ? $arc['summary'] : $arc['goal'] }}</span>
                         </summary>
-                        @include('filament.resources.novels.partials.outline-tree-chapters', ['chapters' => $arc['chapters'], 'pending' => $arc['outlined'] === 0 ? '第'.$arc['start'].'–'.$arc['end'].'章的章纲还没生成，写到这里前会按卷生成。' : null])
+                        @if ($arc['show_chapters'])
+                            @include('filament.resources.novels.partials.outline-tree-chapters', ['chapters' => $arc['chapters'], 'pending' => $arc['outlined'] === 0 ? '第'.$arc['start'].'–'.$arc['end'].'章的章纲还没生成，写到这里前会按卷生成。' : null])
+                        @endif
                     </details>
                 @empty
-                    @include('filament.resources.novels.partials.outline-tree-chapters', ['chapters' => $volume['chapters'], 'pending' => $volume['outlined'] === 0 ? '章纲还没生成。' : null])
+                    @if ($volume['show_chapters'])
+                        @include('filament.resources.novels.partials.outline-tree-chapters', ['chapters' => $volume['chapters'], 'pending' => $volume['outlined'] === 0 ? '章纲还没生成。' : null])
+                    @endif
                 @endforelse
             </div>
         </details>

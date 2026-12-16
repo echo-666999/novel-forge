@@ -32,7 +32,7 @@ use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Url;
 use UnitEnum;
 
-/** 章节大纲：按章分页的章纲和推进点；章纲可另存修订，不改原产物。全书层面的内容在“全书大纲”页。 */
+/** 章纲：默认只展开当前单元和下一单元。已完成的单元收成一行，其余单元不列出章名；可按卷、单元筛选。 */
 class ViewOutlinePlan extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -41,7 +41,7 @@ class ViewOutlinePlan extends Page implements HasTable
     protected static string $resource = NovelResource::class;
 
     /** 单本小说子导航中的名称。 */
-    protected static ?string $navigationLabel = '章节大纲';
+    protected static ?string $navigationLabel = '章纲';
 
     /** 子导航排序。 */
     protected static ?int $navigationSort = 4;
@@ -49,7 +49,7 @@ class ViewOutlinePlan extends Page implements HasTable
     /** 子导航分组。 */
     protected static string|UnitEnum|null $navigationGroup = '规划';
 
-    protected static ?string $title = '章节大纲';
+    protected static ?string $title = '章纲';
 
     /** 每次组件请求仅查询一次计划，轮询下一请求会重新读取。 */
     private bool $planResolved = false;
@@ -74,18 +74,34 @@ class ViewOutlinePlan extends Page implements HasTable
         return $this->resolvedPlan;
     }
 
-    /** 显示方式：tree 按卷 → 弧 → 章分层折叠（默认），list 为原来的表格。 */
+    /** 显示方式：tree 按卷 → 单元 → 章分层（默认），list 为原来的表格。 */
     #[Url(as: 'view')]
     public string $display = 'tree';
 
-    /** 只放逐章章纲；全书走向、分卷、线索、提醒和请求记录在“全书大纲”页。 */
+    /** 空字符串表示不筛选：只展开当前单元和下一单元。 */
+    #[Url(as: 'volume')]
+    public string $volumeFilter = '';
+
+    /** 指定单元后展开这一单元的章名，含已经写完的单元。 */
+    #[Url(as: 'unit')]
+    public string $unitFilter = '';
+
+    /** 换卷时清掉单元，避免筛到另一卷的单元。 */
+    public function updatedVolumeFilter(): void
+    {
+        $this->unitFilter = '';
+    }
+
+    /** 默认只展开当前单元和下一单元；全书走向在“全书”页，分卷在“卷与单元”页。 */
     public function content(Schema $schema): Schema
     {
         return $schema->components([
             Section::make('章纲')->compact()->visible(fn (): bool => $this->display === 'tree')
                 ->description(fn (): string => $this->progressLine())
                 ->headerActions([Action::make('asList')->label('切换为列表')->link()->icon('heroicon-o-table-cells')->action(fn () => $this->display = 'list')])
-                ->schema([ViewComponent::make('filament.resources.novels.partials.outline-tree')->viewData(fn (): array => ['tree' => $this->tree()])]),
+                ->schema([ViewComponent::make('filament.resources.novels.partials.outline-tree')->viewData(fn (): array => [
+                    'tree' => $this->tree(), 'volumeFilter' => $this->volumeFilter, 'unitFilter' => $this->unitFilter, ...$this->filters(),
+                ])]),
             EmbeddedTable::make()->visible(fn (): bool => $this->display !== 'tree'),
         ]);
     }
@@ -95,10 +111,31 @@ class ViewOutlinePlan extends Page implements HasTable
     {
         $plan = $this->plan();
 
-        return $plan === null ? '尚未生成大纲；大纲进度见“全书大纲”。' : '已生成 '.($plan->next_chapter - 1).' / '.$plan->target_chapters.' 章 · '.$plan->statusLabel().' · 已写到第'.$this->getRecord()->chapters_done.'章。点卷或弧展开，点章名看详情。';
+        return $plan === null ? '尚未生成大纲；大纲进度见“全书”。' : '已生成 '.($plan->next_chapter - 1).' / '.$plan->target_chapters.' 章 · '.$plan->statusLabel().' · 已写到第'.$this->getRecord()->chapters_done.'章。默认展开当前单元和下一单元；已完成的单元只留一行，可用上方筛选看某一卷或某一单元。';
     }
 
-    /** 树形数据：按冻结分卷分卷、按弧分组；没有分卷的旧书只有一个分组。正在写的卷和弧默认展开。
+    /** 卷、单元筛选项。没有冻结分卷的旧书不提供筛选，整表仍按原分组显示。
+     * @return array{volumeOptions: array<string, string>, unitOptions: array<string, string>}
+     */
+    private function filters(): array
+    {
+        $volumes = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure ?? [];
+        $volumeOptions = [];
+        $unitOptions = [];
+        foreach ($volumes as $volume) {
+            $volumeOptions[(string) $volume['start']] = $volume['title'].'（第'.$volume['start'].'–'.$volume['end'].'章）';
+            if ($this->volumeFilter !== '' && (string) $volume['start'] !== $this->volumeFilter) {
+                continue;
+            }
+            foreach ($volume['arcs'] ?? [] as $arc) {
+                $unitOptions[(string) $arc['start']] = $arc['title'].'（第'.$arc['start'].'–'.$arc['end'].'章）';
+            }
+        }
+
+        return ['volumeOptions' => $volumeOptions, 'unitOptions' => $unitOptions];
+    }
+
+    /** 树形数据：有分卷时按卷和单元分组。只有当前单元、下一单元或筛中的单元带章名。
      * @return list<array<string, mixed>>
      */
     private function tree(): array
@@ -106,24 +143,83 @@ class ViewOutlinePlan extends Page implements HasTable
         $plan = $this->plan();
         $chapters = $plan === null ? collect() : NovelOutlineChapter::where('outline_plan_id', $plan->id)->orderBy('chapter_number')->get();
         $revised = OutlineChapterRevision::whereIn('outline_chapter_id', $chapters->pluck('id'))->pluck('outline_chapter_id')->flip();
-        $done = $this->getRecord()->chapters_done;
+        $done = (int) $this->getRecord()->chapters_done;
         $nodes = $chapters->mapWithKeys(fn (NovelOutlineChapter $chapter): array => [$chapter->chapter_number => $this->chapterNode($chapter, $done, $revised->has($chapter->id))]);
-        $volumes = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure
-            ?? [['title' => '全部章节', 'start' => 1, 'end' => max($this->getRecord()->target_chapters, (int) $chapters->max('chapter_number')), 'goal' => '', 'arcs' => []]];
-        $current = $done + 1;
+        $stored = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->where('status', 'frozen')->latest('id')->first()?->structure;
+        $volumes = $stored ?? [['title' => '全部章节', 'start' => 1, 'end' => max($this->getRecord()->target_chapters, (int) $chapters->max('chapter_number')), 'goal' => '', 'arcs' => []]];
+        $cursor = $done + 1;
+        $focus = $this->focusStarts($volumes, $cursor);
         $group = function (int $start, int $end) use ($nodes): array {
             $items = $nodes->filter(fn (array $node, int $number): bool => $number >= $start && $number <= $end)->values()->all();
 
             return ['chapters' => $items, 'outlined' => count($items), 'size' => $end - $start + 1, 'written' => count(array_filter($items, fn (array $node): bool => $node['written']))];
         };
+        $show = function (array $arc, array $volume) use ($focus, $stored): bool {
+            if ($stored === null) {
+                return true;
+            }
+            if ($this->unitFilter !== '') {
+                return (string) $arc['start'] === $this->unitFilter;
+            }
 
-        return array_map(function (array $volume) use ($group, $current): array {
-            $arcs = array_map(fn (array $arc): array => ['title' => $arc['title'], 'start' => $arc['start'], 'end' => $arc['end'], 'goal' => $arc['goal'],
-                'open' => $current >= $arc['start'] && $current <= $arc['end'], ...$group($arc['start'], $arc['end'])], $volume['arcs'] ?? []);
+            return in_array((int) $arc['start'], $focus, true);
+        };
+        $tree = [];
+        foreach ($volumes as $volume) {
+            if ($stored !== null && $this->volumeFilter !== '' && (string) $volume['start'] !== $this->volumeFilter) {
+                continue;
+            }
+            $arcs = [];
+            foreach ($volume['arcs'] ?? [] as $arc) {
+                $packed = $group((int) $arc['start'], (int) $arc['end']);
+                $visible = $show($arc, $volume);
+                $arcs[] = ['title' => $arc['title'], 'start' => $arc['start'], 'end' => $arc['end'], 'goal' => $arc['goal'],
+                    'open' => $visible, 'show_chapters' => $visible, 'chapters' => $visible ? $packed['chapters'] : [],
+                    'outlined' => $packed['outlined'], 'size' => $packed['size'], 'written' => $packed['written'],
+                    'summary' => ! $visible && (int) $arc['end'] <= $done ? '已写完 '.$packed['written'].' 章。'.$arc['goal'] : null];
+            }
+            $packed = $group((int) $volume['start'], (int) $volume['end']);
+            $open = $arcs === [] ? $stored === null : collect($arcs)->contains(fn (array $arc): bool => $arc['show_chapters']);
+            $tree[] = ['title' => $volume['title'], 'start' => $volume['start'], 'end' => $volume['end'], 'goal' => $volume['goal'] ?? '',
+                'open' => $open, 'writing' => $cursor >= (int) $volume['start'] && $cursor <= (int) $volume['end'],
+                'show_chapters' => $arcs === [] && $open, 'chapters' => $arcs === [] && $open ? $packed['chapters'] : [],
+                'outlined' => $packed['outlined'], 'size' => $packed['size'], 'written' => $packed['written'], 'summary' => null, 'arcs' => $arcs];
+        }
 
-            return ['title' => $volume['title'], 'start' => $volume['start'], 'end' => $volume['end'], 'goal' => $volume['goal'] ?? '',
-                'open' => $current >= $volume['start'] && $current <= $volume['end'], 'arcs' => $arcs, ...$group($volume['start'], $volume['end'])];
-        }, $volumes);
+        return $tree;
+    }
+
+    /** 下一章所在单元和紧跟着的那个单元。还没开写时是前两个单元。
+     * @param  list<array<string, mixed>>  $volumes
+     * @return list<int>
+     */
+    private function focusStarts(array $volumes, int $cursor): array
+    {
+        $units = [];
+        foreach ($volumes as $volume) {
+            foreach ($volume['arcs'] ?? [] as $arc) {
+                $units[] = ['start' => (int) $arc['start'], 'end' => (int) $arc['end']];
+            }
+        }
+        if ($units === []) {
+            return [];
+        }
+        $index = 0;
+        foreach ($units as $position => $unit) {
+            if ($cursor >= $unit['start'] && $cursor <= $unit['end']) {
+                $index = $position;
+                break;
+            }
+            if ($cursor > $unit['end']) {
+                $index = $position;
+            }
+        }
+        $starts = [$units[$index]['start']];
+        if (isset($units[$index + 1])) {
+            $starts[] = $units[$index + 1]['start'];
+        }
+
+        return $starts;
     }
 
     /** 单章节点：章名、目标、兑现点、钩子、线索与视角、短切和状态。
@@ -151,8 +247,8 @@ class ViewOutlinePlan extends Page implements HasTable
     public function table(Table $table): Table
     {
         return $table->query(NovelOutlineChapter::query()->where('outline_plan_id', $this->plan()?->id ?? 0))->defaultSort('chapter_number')->paginated([10, 25, 50])->poll('5s')
-            ->heading('章纲')->headerActions([Action::make('asTree')->label('切换为树形')->link()->icon('heroicon-o-bars-3-bottom-left')->action(fn () => $this->display = 'tree')])->description(fn (): ?string => $this->plan() === null ? null : '已生成 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章 · '.$this->plan()->statusLabel().'。全书走向、分卷和提醒见“全书大纲”。')
-            ->emptyStateHeading('尚无章纲')->emptyStateDescription('每批通过结构校验后显示；大纲进度见“全书大纲”。')
+            ->heading('章纲')->headerActions([Action::make('asTree')->label('切换为树形')->link()->icon('heroicon-o-bars-3-bottom-left')->action(fn () => $this->display = 'tree')])->description(fn (): ?string => $this->plan() === null ? null : '已生成 '.($this->plan()->next_chapter - 1).' / '.$this->plan()->target_chapters.' 章 · '.$this->plan()->statusLabel().'。全书走向见“全书”，分卷见“卷与单元”。')
+            ->emptyStateHeading('尚无章纲')->emptyStateDescription('每批通过结构校验后显示；大纲进度见“全书”。')
             ->columns([
                 TextColumn::make('chapter_number')->label('章序'), TextColumn::make('title')->label('章名')->wrap(),
                 TextColumn::make('objective')->label('本章目标')->limit(70)->wrap(),

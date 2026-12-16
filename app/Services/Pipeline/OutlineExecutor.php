@@ -63,8 +63,9 @@ final class OutlineExecutor implements StageExecutorInterface
             $options = $options->withOutlineThreads($threads !== null);
             // 冻结了推进点口径第二版的计划：变化类型多两种，核对方式按读者感受写。
             $readerPoints = ($config['reader_points'] ?? null) === OutlineSchema::READER_POINTS;
-            $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap, MasterOutline::units($config));
-            $prompt = '请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan'])->all());
+            $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap, MasterOutline::units($config))->withUnitReview(isset($stage->input['unit_review']));
+            $prefix = isset($stage->input['unit_review']) ? PlanReview::outlinePromptPrefix() : '';
+            $prompt = $prefix.'请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan', 'unit_review'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
             $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints, $withRoadmap);
             // 节奏只记录提醒，不让本批失败。

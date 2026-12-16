@@ -74,6 +74,7 @@ final class AiTextGenerationService
                 $options->submissionPurpose !== null => new SubmissionAgent($options),
                 $options->chapterStep !== null => new ChapterGenerationAgent($options),
                 $options->storySummary !== null => new StorySummaryAgent($options),
+                $options->volumeReview !== null => new VolumeReviewAgent($options),
                 $options->volumeDetail !== null => new VolumeDetailAgent($options),
                 $options->masterOutline !== null => new MasterOutlineAgent($options),
                 $options->outlineRange !== null => new OutlineGenerationAgent($options),

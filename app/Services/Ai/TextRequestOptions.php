@@ -5,6 +5,7 @@ namespace App\Services\Ai;
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\FormalRevisionContract;
 use App\Services\Pipeline\MasterOutline;
+use App\Services\Pipeline\PlanReview;
 use App\Services\Pipeline\StorySummaries;
 use App\Services\Pipeline\SubmissionContract;
 use InvalidArgumentException;
@@ -23,7 +24,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -55,6 +56,12 @@ final readonly class TextRequestOptions
     public function withVolumePlan(bool $volumePlan, bool $withRoadmap, bool $units = false): self
     {
         return new self(...[...get_object_vars($this), 'volumePlan' => $volumePlan, 'withRoadmap' => $withRoadmap, 'unitRolling' => $volumePlan && $units]);
+    }
+
+    /** 本批章纲带有上一单元的摘要和落点检查。 */
+    public function withUnitReview(bool $unitReview): self
+    {
+        return new self(...[...get_object_vars($this), 'unitReview' => $unitReview]);
     }
 
     /** 冻结了多线编排的大纲计划：首批 roadmap 定义线索，每章标线索、视角与短切镜头。 */
@@ -202,7 +209,16 @@ final readonly class TextRequestOptions
         return new self(4096, 180, 0.2, false, storySummary: ['scope' => $scope, 'start' => (int) $range['start'], 'end' => (int) $range['end'], 'title' => (string) ($range['title'] ?? '')]);
     }
 
-    /** 冻结 B02 输出上限，温度只接受模型支持的有限数值。 */
+    /** 冻结一卷复盘的范围。 */
+    public static function volumeReview(int $start, int $end): self
+    {
+        if ($start < 1 || $end < $start) {
+            throw new InvalidArgumentException('卷复盘范围不合法');
+        }
+
+        return new self(4096, 180, 0.2, false, volumeReview: ['start' => $start, 'end' => $end]);
+    }
+
     /** 扩展人物卡每张约多一倍字段，输出上限与等待时间相应放宽，仍小于设定任务的执行时限。 */
     public static function setting(float $temperature, bool $cards = false, ?int $timeoutSeconds = null, ?int $maxOutputTokens = null): self
     {
@@ -238,7 +254,7 @@ final readonly class TextRequestOptions
     /** 区分结构化文本与原有短文本，不改变 B02 的布尔兼容属性。 */
     public function isStructured(): bool
     {
-        return $this->structuredSetting || $this->volumeDetail !== null || $this->storySummary !== null || $this->masterOutline !== null || $this->outlineRange !== null || $this->chapterStep !== null || $this->submissionPurpose !== null || $this->formalRevisionPurpose !== null;
+        return $this->structuredSetting || $this->volumeDetail !== null || $this->storySummary !== null || $this->volumeReview !== null || $this->masterOutline !== null || $this->outlineRange !== null || $this->chapterStep !== null || $this->submissionPurpose !== null || $this->formalRevisionPurpose !== null;
     }
 
     /** 保存实际非敏感参数，默认请求保持原有三字段结构。
@@ -269,6 +285,11 @@ final readonly class TextRequestOptions
         if ($this->storySummary !== null) {
             return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => StorySummaries::VERSION, 'strict' => true,
                 'summary' => ['scope' => $this->storySummary['scope'], 'start' => $this->storySummary['start'], 'end' => $this->storySummary['end']]];
+        }
+
+        if ($this->volumeReview !== null) {
+            return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => PlanReview::VERSION, 'strict' => true,
+                'volume' => ['start' => $this->volumeReview['start'], 'end' => $this->volumeReview['end']]];
         }
 
         if ($this->volumeDetail !== null) {

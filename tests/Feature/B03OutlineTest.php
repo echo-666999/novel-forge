@@ -7,6 +7,7 @@ use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\Pages\BlueprintVersions;
+use App\Filament\Resources\Novels\Pages\StoryStructurePlan;
 use App\Filament\Resources\Novels\Pages\ViewForeshadows;
 use App\Filament\Resources\Novels\Pages\ViewMasterOutline;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
@@ -622,7 +623,8 @@ class B03OutlineTest extends TestCase
         $second = $novel->stages()->where('stage', 'outline')->latest('id')->firstOrFail();
         $this->assertSame($issues, $second->input['rhythm_feedback']['issues']);
         $this->assertArrayHasKey('rhythm', $second->input['previous_chapters'][0]);
-        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('节奏提醒')->assertSee('第1至5章连续5章没有中兑现或大兑现');
+        Livewire::test(StoryStructurePlan::class, ['record' => $novel->id])->assertSee('节奏提醒')->assertSee('第1至5章连续5章没有中兑现或大兑现');
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertDontSee('节奏提醒');
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('小·揭秘')->assertDontSee('节奏提醒');
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['chapters']['items']['properties']['rhythm'])
             && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '爽点节奏'));
@@ -690,7 +692,8 @@ class B03OutlineTest extends TestCase
         $this->assertSame($issues, $stages[1]->input['thread_feedback']['issues']);
         $this->assertArrayHasKey('threads', $stages[1]->input['previous_chapters'][0]);
         Http::assertSent(fn (Request $request): bool => isset($request['text']['format']['schema']['properties']['roadmap']['properties']['threads']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '多线编排'));
-        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('多线提醒')->assertSee('篡改者的布局');
+        Livewire::test(ViewForeshadows::class, ['record' => $novel->id])->assertSee('线索健康度')->assertSee('篡改者的布局');
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertDontSee('多线提醒')->assertDontSee('线索健康度');
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('短切')->set('display', 'list')->assertSee('B + A · 工头')->assertSee('短切：B 工头连夜改了出港记录');
     }
 
@@ -758,7 +761,8 @@ class B03OutlineTest extends TestCase
         $this->assertSame(['第1卷「灯塔卷」的弧「来信」（第1至10章）没有安排大兑现，弧高潮「来信高潮」落空'], $volumeIssues(1));
         $this->assertSame([], $volumeIssues(31));
         $this->assertSame(['第2卷「港口卷」的弧「工头」（第21至45章）没有安排大兑现，弧高潮「工头高潮」落空'], $volumeIssues(41));
-        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('分卷提醒')->assertSee('弧「工头」');
+        Livewire::test(StoryStructurePlan::class, ['record' => $novel->id])->assertSee('分卷提醒')->assertSee('弧「工头」');
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertDontSee('分卷提醒');
         Http::assertSent(fn (Request $request): bool => ($request['text']['format']['schema']['properties']['chapters']['items']['properties']['chapter_number']['minimum'] ?? null) === 1
             && ! isset($request['text']['format']['schema']['properties']['roadmap']) && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '分卷要求'));
         $this->assertSame(Stage::Content->value, $novel->fresh()->current_stage->value === Stage::FineOutline->value ? Stage::Content->value : $novel->fresh()->current_stage->value);
@@ -778,7 +782,8 @@ class B03OutlineTest extends TestCase
         $this->assertSame('completed', $plan->refresh()->status);
         $this->assertSame(70, $plan->chapters()->count());
         $this->assertSame(['gpt-4.1-nano'], CostLog::where('prompt_version', 'b03-outline-prompt-v1')->where('id', '>', CostLog::where('requested_model', $bookModel)->max('id'))->distinct()->pluck('requested_model')->all());
-        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('港口卷（第21–45章）')->assertSee('全书大纲模型 gpt-4.1 · 章节大纲模型 gpt-4.1-nano');
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('主角成长线')->assertSee('从怕事到担当。')->assertSee('全书大纲模型 gpt-4.1 · 章节大纲模型 gpt-4.1-nano')->assertDontSee('港口卷（第21–45章）');
+        Livewire::test(StoryStructurePlan::class, ['record' => $novel->id])->assertSee('港口卷')->assertSee('第21–45章');
         // 章节大纲树按冻结分卷分组，卷头给出章纲进度。
         Livewire::test(ViewOutlinePlan::class, ['record' => $novel->id])->assertSee('港口卷')->assertSee('第21–45章')->assertSee('章纲 25/25');
         $this->expectException(ValidationException::class);

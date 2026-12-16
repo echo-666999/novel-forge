@@ -45,7 +45,7 @@ class SocialOrderPlan extends Page implements HasTable
     protected static ?int $navigationSort = 8;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '人物与世界';
+    protected static string|UnitEnum|null $navigationGroup = '本书设定';
 
     /** 页面名称。 */
     protected static ?string $title = '世界与社会秩序';

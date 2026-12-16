@@ -35,7 +35,7 @@ class ViewCharacterKnowledge extends Page
     protected static ?int $navigationSort = 6;
 
     /** 子导航分组。 */
-    protected static string|UnitEnum|null $navigationGroup = '人物与世界';
+    protected static string|UnitEnum|null $navigationGroup = '本书设定';
 
     /** 中文页面标题。 */
     protected static ?string $title = '角色知识与时序';

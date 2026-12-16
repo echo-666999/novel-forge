@@ -129,7 +129,7 @@ enum ProductionFailure: string
         $advice = match (true) {
             self::isAutomaticallyRecoverable($error, $step) => '系统会针对这类明确失败自动恢复一次；再次失败时请点击“恢复自动生成”。',
             $case === self::UserPaused => '确认后点击“恢复自动生成”从断点继续。',
-            $case === self::OutlineCanonConflict => '评审要求的改法与本章章纲（推进点或钩子）互相否决，继续重试只会消耗请求。请到“章节大纲”页修订本章章纲，再点击“恢复自动生成”并选择整章重写。',
+            $case === self::OutlineCanonConflict => '评审要求的改法与本章章纲（推进点或钩子）互相否决，继续重试只会消耗请求。请到“章纲”页修订本章章纲，再点击“恢复自动生成”并选择整章重写。',
             in_array($detail, ['insufficient_balance', 'INSUFFICIENT_BALANCE'], true) => '请到模型服务商后台充值，然后点击“恢复自动生成”从当前步骤继续；这次失败不占用自动恢复次数。',
             in_array($detail, ['context_capacity', 'CONTEXT_CAPACITY'], true) => '本次请求在发送前因上下文超限被拦下，未产生费用。点击“恢复自动生成”并选择整章重写，会按当前上下文协议重新冻结前文。',
             $detail === 'REVIEW_NOT_PASSED' => '点击“恢复自动生成”会按评审意见做一次定点修订，再重新评审。',
