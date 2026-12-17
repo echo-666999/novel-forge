@@ -140,4 +140,15 @@ class ContentStyleRulesTest extends TestCase
         $this->assertSame(2, $metrics['dialogue_process_words']);
         $this->assertSame(ContentReadabilityMetrics::VERSION, $metrics['version']);
     }
+
+    /** 手段不是算账时，账本和算账合计超过两次就记一条；靠算账推进的章节不限制。 */
+    public function test_ledger_mentions_are_capped_unless_accounting_is_the_device(): void
+    {
+        $body = "他翻开账本。\n账本又被算账的人拿走。";
+        $this->assertSame([], ContentStyleRules::ledgerIssues($body, '算账'));
+        $this->assertSame([], ContentStyleRules::ledgerIssues('只提一次账本。', '口才'));
+        $issues = ContentStyleRules::ledgerIssues($body, null);
+        $this->assertSame('prop_cap', $issues[0]['type']);
+        $this->assertStringContainsString('3次', $issues[0]['reason']);
+    }
 }

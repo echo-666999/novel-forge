@@ -156,6 +156,42 @@ final class StoryProfile
         return $payload;
     }
 
+    /** 新书才把一两段示范贴进系统指令。默认指令仍只说明去哪里看示范。 */
+    public const SAMPLE_VERSION = 'c-sample-instruction-v1';
+
+    /** 风格化润色的修订意图：有文风时带上写法要求，没有时只要求去套话、对白分出人物腔调。
+     * @param  array<string, mixed>  $profile
+     */
+    public static function polishIntent(array $profile): string
+    {
+        $style = $profile['style'] ?? null;
+        $how = ! is_array($style) ? '' : '按本书文风「'.$style['name'].'」润色：'.self::fragment($style['content']);
+
+        return trim($how.'只改表达：去掉套话、空泛比喻和程式化小动作，句子长短交错，对白带出各人的腔调；不改事实、情节、人物关系、时间、数字和物件归属，不增删情节。');
+    }
+
+    /** 贴进系统指令的示范：最多两段。没有示范时为空，调用方可以不追加。
+     * @param  array<string, mixed>  $profile
+     */
+    public static function sampleInstructions(array $profile): string
+    {
+        $samples = [];
+        foreach (array_slice($profile['style']['content']['samples'] ?? [], 0, 2) as $sample) {
+            if (is_string($sample) && trim($sample) !== '') {
+                $samples[] = trim($sample);
+            }
+        }
+        if ($samples === []) {
+            return '';
+        }
+        $lines = [];
+        foreach ($samples as $index => $sample) {
+            $lines[] = ($index + 1).'. '.$sample;
+        }
+
+        return "\n示范段落（只学语气、节奏和用词，不照搬其中的人物、情节和句子）：\n".implode("\n", $lines);
+    }
+
     /** 首稿、文字修复与修订附加的写法要求。
      * @param  array<string, mixed>  $profile
      */

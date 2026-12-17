@@ -34,6 +34,7 @@ use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use UnitEnum;
 
 /** 作者设定、别名候选及关系版本管理，与正式动态状态分离。 */
@@ -89,7 +90,7 @@ class EntityLibrary extends Page implements HasTable
             // 反复出场却没有人物卡的人物：提示作者补简卡，只用称呼当名字的单独标出。
             Section::make('反复出场、还没有人物卡')->compact()->visible(fn (): bool => $this->recurring() !== [])
                 ->description('在至少'.RecurringCharacters::MIN_CHAPTERS.'章的正式事件里出场，但不在设定人物卡里、也没有作者设定。补一张简卡（名字、欲望、小习惯、代表台词），以后的章节会按卡写他，说话能分辨。')
-                ->headerActions([$this->addCardAction()])->schema([
+                ->headerActions([$this->draftCardAction(), $this->addCardAction()])->schema([
                     RepeatableEntry::make('recurring')->hiddenLabel()->grid(['default' => 1, 'md' => 2, 'xl' => 3])->state(fn (): array => array_map(fn (array $row): array => [...$row,
                         'appearances' => '出场'.count($row['chapters']).'章：第'.implode('、', $row['chapters']).'章', 'flag' => $row['title_only'] ? '只有称呼，没有名字' : '有名字，缺人物卡'], $this->recurring()))->schema([
                             Flex::make([
@@ -138,6 +139,27 @@ class EntityLibrary extends Page implements HasTable
     private function recurring(): array
     {
         return $this->recurringRows ??= app(RecurringCharacters::class)->report($this->getRecord());
+    }
+
+    /** 让模型起草一张简卡。只在新书出现，点击才发请求，保存为候选，不自动批准。 */
+    public function draftCardAction(): Action
+    {
+        return Action::make('draftCard')->label('让模型起草')->visible(fn (): bool => ($this->getRecord()->generation_config['character_card_draft'] ?? null) === RecurringCharacters::DRAFT_VERSION)
+            ->requiresConfirmation()->modalHeading('让模型起草人物简卡')->modalDescription('发一次请求，按这个人物的出场起草一张简卡。保存为候选，不会自动批准。')
+            ->schema([
+                Select::make('entity_id')->label('人物')->required()->native(false)
+                    ->options(fn (): array => collect($this->recurring())->mapWithKeys(fn (array $row): array => [$row['entity_id'] => $row['name'].'（出场'.count($row['chapters']).'章）'])->all()),
+            ])->action(function (array $data): void {
+                try {
+                    app(RecurringCharacters::class)->draft($this->getRecord(), (int) $data['entity_id'], Filament::auth()->user());
+                } catch (InvalidArgumentException|ValidationException $exception) {
+                    Notification::make()->danger()->title($exception instanceof ValidationException ? (collect($exception->errors())->flatten()->first() ?? '起草失败') : $exception->getMessage())->send();
+
+                    return;
+                }
+                $this->recurringRows = null;
+                Notification::make()->success()->title('人物简卡草稿已保存')->body('还没有批准。核对后在下面的版本表里批准，以后的章节才会按这张卡写他。')->send();
+            });
     }
 
     /** 补人物简卡：选人物，填名字、简介、欲望、小习惯和代表台词，保存即以作者身份批准。 */

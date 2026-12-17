@@ -5,6 +5,7 @@ namespace App\Services\Pipeline;
 use App\Models\Chapter;
 use App\Models\Novel;
 use App\Models\NovelOutlineChapter;
+use App\Models\NovelOutlinePlan;
 use App\Models\ScenePlanVersion;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
@@ -14,6 +15,11 @@ use Illuminate\Validation\ValidationException;
 /** 负责场景版本、覆盖和字数校验；作者计划不是正式剧情事实。 */
 final class ScenePlanning
 {
+    /** 新书才提醒：同一组开场地点和收尾人物连续出现的上限。 */
+    public const STREAK_VERSION = 'c-scene-streak-v1';
+
+    public const STREAK_LIMIT = 2;
+
     /** 保存完整场景列表；拆分合并由作者提供新目标和衔接，不自动复制文字凑数。 */
     public function save(int $novelId, int $outlineId, User $actor, array $scenes, bool $freeze, string $reason, ?int $expectedId): ScenePlanVersion
     {
@@ -85,6 +91,36 @@ final class ScenePlanning
 
         return ['version_id' => $version->id, 'content_hash' => $version->content_hash, 'source_hash' => $version->source_hash,
             'visibility' => '作者规划，不代表角色已知或已经发生；细纲与正文应逐项承接场景目标、推进点和禁止变更。', 'scenes' => $version->scenes];
+    }
+
+    /** 前几章开场地点和收尾人物已经连续到上限时，提醒本章换一组。缺场景规划时不提醒。 */
+    public function streakReminder(NovelOutlinePlan $plan, int $chapterNumber): ?string
+    {
+        if ($chapterNumber <= self::STREAK_LIMIT) {
+            return null;
+        }
+        $signatures = [];
+        for ($number = $chapterNumber - self::STREAK_LIMIT; $number < $chapterNumber; $number++) {
+            $outline = $plan->chapters()->where('chapter_number', $number)->first();
+            $scenes = $outline === null ? null : ScenePlanVersion::where('outline_chapter_id', $outline->id)->where('status', 'frozen')->latest('id')->value('scenes');
+            if (! is_array($scenes) || $scenes === []) {
+                return null;
+            }
+            $first = $scenes[0];
+            $last = $scenes[array_key_last($scenes)];
+            $place = trim((string) ($first['place'] ?? ''));
+            $people = trim((string) ($last['participants'] ?? ''));
+            if ($place === '' || $people === '') {
+                return null;
+            }
+            $signatures[] = $place.'|'.$people;
+        }
+        if (count(array_unique($signatures)) !== 1) {
+            return null;
+        }
+        [$place, $people] = explode('|', $signatures[0], 2);
+
+        return '开场地点「'.$place.'」配上收尾人物「'.$people.'」已经连续'.self::STREAK_LIMIT.'章。本章换一个开场地点，或换掉收尾时在场的人。';
     }
 
     /** 源规划或字数政策变化使旧冻结版本失效。 */

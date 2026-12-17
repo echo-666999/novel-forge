@@ -195,10 +195,7 @@ class FormalRevisions extends Page implements HasTable
     /** 风格化润色的修订意图：取本书冻结的文风写法要求；没选文风时只要求去套话、对白分出人物腔调。 */
     private function polishIntent(): string
     {
-        $style = $this->getRecord()->story_profile['style'] ?? null;
-        $how = $style === null ? '' : '按本书文风「'.$style['name'].'」润色：'.StoryProfile::fragment($style['content']);
-
-        return trim($how.'只改表达：去掉套话、空泛比喻和程式化小动作，句子长短交错，对白带出各人的腔调；不改事实、情节、人物关系、时间、数字和物件归属，不增删情节。');
+        return StoryProfile::polishIntent($this->getRecord()->story_profile ?? []);
     }
 
     private function decisionFields(FormalRevisionChapter $record): array

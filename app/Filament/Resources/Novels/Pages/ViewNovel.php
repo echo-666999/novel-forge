@@ -79,7 +79,9 @@ class ViewNovel extends ViewRecord
     {
         $plan = $this->getRecord()->outlinePlans()->usable()->latest('id')->first();
 
-        return (data_get($plan?->config, 'enable_fine_outline', true) ? 3 : 2) + (app(GeneralSettings::class)->auto_revise_on_check_failure ? 2 : 0);
+        $retries = app(GeneralSettings::class)->auto_revise_on_check_failure ? 1 : 0;
+
+        return (data_get($plan?->config, 'enable_fine_outline', true) ? 3 : 2) + 2 * ($retries + ContentGenerationService::extraCycles($this->getRecord()->generation_config));
     }
 
     /** 动作只调用应用服务，禁止直接编辑运行字段或已有产物。

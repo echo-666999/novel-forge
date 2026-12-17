@@ -35,7 +35,7 @@ final class ContentExecutionService
     /** 首稿章名取章纲章名：新运行冻结 config.chapter_title。 */
     public const OUTLINE_TITLE = 'c-outline-title-v1';
 
-    private const LOCAL_FINDING_TYPES = ['plan_copy', 'echoed_dialogue', 'meta_text', 'length', 'readability_dialogue', 'readability_process', 'repeated_text', 'possible_time_order', 'time_opening', 'banned_word'];
+    private const LOCAL_FINDING_TYPES = ['plan_copy', 'echoed_dialogue', 'meta_text', 'length', 'readability_dialogue', 'readability_process', 'repeated_text', 'possible_time_order', 'time_opening', 'banned_word', 'prop_cap'];
 
     /** 每次领用和回写均核对规划、版本、预算、细纲及受检正文。 */
     public function validate(ChapterGenerationRun $run): void
@@ -48,8 +48,9 @@ final class ContentExecutionService
         $imported = $initial === 'check' && isset($config['accepted_comparison']);
         $endingRecheck = $initial === 'check' && isset($config['automated_ending_recheck']);
         $base = ($manual || $imported || $endingRecheck) ? 1 : ($initial === 'fine' ? 3 : 2);
-        // 修订与生成正文都可多留一次请求，用于格式不合格时的运行内补发；生成起点另按设置的重试次数放宽。
-        $cap = $base + ($initial === 'check' ? 2 * ($config['max_retries'] ?? 0) : ($initial === 'revise' ? 1 : 2 * ($config['max_retries'] ?? 0) + 1));
+        // 修订与生成正文都可多留一次请求，用于格式不合格时的运行内补发；生成起点另按设置的重试次数放宽。阅读重写和默认润色只加在冻结了开关的首轮生成上。
+        $extra = in_array($initial, ['fine', 'draft'], true) ? ContentGenerationService::extraCycles($config) : 0;
+        $cap = $base + ($initial === 'check' ? 2 * ($config['max_retries'] ?? 0) : ($initial === 'revise' ? 1 : 2 * (($config['max_retries'] ?? 0) + $extra) + 1));
         if (! ContentExecutionContract::readable($config['version'] ?? null) || $run->request_limit !== ($config['request_cap'] ?? null)
             || ! in_array($config['max_retries'] ?? null, [0, 1], true) || $run->retry_count > $config['max_retries']
             || ! in_array($initial, ['fine', 'draft', 'revise', 'check'], true) || ($initial === 'check' && ((! $manual && ! $imported && ! $endingRecheck) || $config['max_retries'] !== 0 || (($manual || $endingRecheck) && $run->parent_run_id === null) || ($imported && $run->parent_run_id !== null))) || ($initial === 'fine' && ! $config['enable_fine_outline'])
@@ -167,7 +168,8 @@ final class ContentExecutionService
                 ...ContentReadabilityMetrics::issues(ContentReadabilityMetrics::measure($body)),
                 ...($openingRules && self::styleRules($run) ? ContentStyleRules::openingIssues($body) : []),
                 // 禁用词与对白称谓同样只在首稿闸口列出：送一次修订，修不掉也不让运行停下。
-                ...(($wordRules ?? $openingRules) && ($run->config['word_check'] ?? null) === ContentStyleRules::WORD_CHECK ? self::wordIssues($run, $body) : [])];
+                ...(($wordRules ?? $openingRules) && ($run->config['word_check'] ?? null) === ContentStyleRules::WORD_CHECK ? self::wordIssues($run, $body) : []),
+                ...(($wordRules ?? $openingRules) && ($run->config['prop_cap'] ?? null) === ContentStyleRules::PROP_CAP ? ContentStyleRules::ledgerIssues($body, $run->snapshot['source_chapter']['rhythm']['device'] ?? null) : [])];
         }
 
         return $issues;
@@ -223,6 +225,16 @@ final class ContentExecutionService
         // 开篇交代补写：只在为此送修订的运行里列出，检查只记录时不影响其他修订。
         if (self::openingRevisionRequested($run, $version)) {
             $issues = [...$issues, ...OpeningBrief::revisionFindings($result['opening_review'] ?? [], OpeningBrief::chapterItems($run->snapshot['confirmed_setting'], $run->chapter->number))];
+        }
+        // 阅读重写和文风润色只写进为此送修订的那一版，复查不再重复。
+        if (self::passRequested($run, $version, 'reading_rewrite')) {
+            $parsed = ReadingQuality::parse($result['reading_quality'] ?? null);
+            if ($parsed !== null) {
+                $issues[] = ReadingQuality::rewriteFinding($parsed);
+            }
+        }
+        if (self::passRequested($run, $version, 'style_polish')) {
+            $issues[] = ['type' => 'style_polish', 'reason' => StoryProfile::polishIntent($run->snapshot['novel']['story_profile'] ?? [])];
         }
         // 本地检测的段落级问题针对的是产生它的那版正文；正文已换版时旧问题的段号对不上，丢弃后由当前正文重新检测。
         $findings = array_filter($run->config['recovery_findings'] ?? [], fn (array $finding): bool => ! in_array($finding['type'] ?? null, self::LOCAL_FINDING_TYPES, true)
@@ -280,6 +292,9 @@ final class ContentExecutionService
         $profile = $run->snapshot['novel']['story_profile'] ?? null;
         if ($profile !== null && in_array($step, ['draft', 'revise'], true)) {
             $context['story_profile'] = $profile;
+            if (($run->config['sample_instruction'] ?? null) === StoryProfile::SAMPLE_VERSION) {
+                $context['sample_instruction'] = true;
+            }
         }
         // 章纲带爽点节奏时，细纲与首稿写明本章兑现点和情绪最高点；修复与修订不重复。
         if (isset($run->snapshot['source_chapter']['rhythm']) && in_array($step, ['fine', 'draft'], true)) {
@@ -340,6 +355,9 @@ final class ContentExecutionService
         // 情绪调色：细纲与首稿带近章情绪提醒，检查记下本章情绪。
         if (($run->snapshot['emotion_reminders'] ?? []) !== [] && in_array($step, ['fine', 'draft'], true)) {
             $context['emotion_reminders'] = $run->snapshot['emotion_reminders'];
+        }
+        if (($run->snapshot['scene_streak_reminder'] ?? '') !== '' && in_array($step, ['fine', 'draft'], true)) {
+            $context['scene_streak'] = $run->snapshot['scene_streak_reminder'];
         }
         if (EmotionPalette::frozen($run->config) && $step === 'check') {
             $context['emotion_review'] = true;
@@ -1116,13 +1134,15 @@ final class ContentExecutionService
             $reuse = isset($request['context']['reused_draft']) || isset($request['context']['reused_revision']);
             // 修订格式补发须在新建阶段之前判定，否则会被当成第二次修订，也不另计修订次数。
             $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
+            // 阅读重写和文风润色不占用那一次检查失败修订，也不增加修订计数，避免把后面真正的检查失败挡掉。
+            $extraPass = $run->next_step === 'revise' && ! $reuse && ! $formatRetry && $this->pendingExtraPass($run);
             if (! $reuse && ($run->requests_used >= $run->request_limit || $novel->execution_count >= $novel->max_execution_count)) {
                 $this->stop($run, $novel, 'execution_limit');
 
                 return null;
             }
             if ($novel->stages()->where('status', 'running')->exists() || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()
-                || ($run->next_step === 'revise' && ! $reuse && ! ($formatRetry ? $this->hasRepairQuota($run, $novel) : $this->canRevise($run)))) {
+                || ($run->next_step === 'revise' && ! $reuse && ! ($formatRetry ? $this->hasRepairQuota($run, $novel) : ($this->canRevise($run) || $extraPass)))) {
                 $this->stop($run, $novel, 'retry_limit');
 
                 return null;
@@ -1138,7 +1158,7 @@ final class ContentExecutionService
                     ...(isset($request['context']['reused_draft']) ? ['reused_draft' => $request['context']['reused_draft']] : []),
                     ...(isset($request['context']['reused_revision']) ? ['reused_revision' => $request['context']['reused_revision']] : [])], 'started_at' => now()]);
             // 采用已合格的保存草稿不发送请求，不占用运行请求额度和小说执行次数。
-            $run->update(['status' => 'running', 'requests_used' => $run->requests_used + ($reuse ? 0 : 1), 'retry_count' => $run->retry_count + ($step === 'revise' && ! $formatRetry && ! $reuse ? 1 : 0)]);
+            $run->update(['status' => 'running', 'requests_used' => $run->requests_used + ($reuse ? 0 : 1), 'retry_count' => $run->retry_count + ($step === 'revise' && ! $formatRetry && ! $reuse && ! $extraPass ? 1 : 0)]);
             $novel->update(['status' => NovelStatus::Running, 'current_stage' => $stageType, 'execution_count' => $novel->execution_count + ($reuse ? 0 : 1)]);
             $run->chapter->update(['status' => $step === 'check' ? ChapterStatus::Checking : ChapterStatus::Generating]);
 
@@ -1327,6 +1347,14 @@ final class ContentExecutionService
                         $run->control_history = [...$run->control_history, ['action' => 'opening_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
                         $stop = null;
                     }
+                    // 检查已经通过：先补开篇，再按阅读分重写一次，最后按文风润色一次。同一轮只做一件，下一轮检查再做下一件。
+                    if ($stop === 'awaiting_review') {
+                        $continuation = $this->continuationAfterPass($run, $data, $source->body_hash);
+                        if ($continuation !== null) {
+                            $run->control_history = [...$run->control_history, $continuation];
+                            $stop = null;
+                        }
+                    }
                     if ($stop === 'awaiting_review') {
                         $novel->progress = $run->config['enable_fine_outline'] ? '66.67' : '60.00';
                         $run->next_step = 'check';
@@ -1382,7 +1410,68 @@ final class ContentExecutionService
     /** 当前正文正是为开篇交代送修订的那一版：修订请求据此列出补写项。 */
     private static function openingRevisionRequested(ChapterGenerationRun $run, ?ChapterVersion $version): bool
     {
-        return $version !== null && collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === 'opening_revision' && ($control['body_hash'] ?? null) === $version->body_hash);
+        return self::passRequested($run, $version, 'opening_revision');
+    }
+
+    /** 当前正文正是为此额外修订送出的那一版。 */
+    private static function passRequested(ChapterGenerationRun $run, ?ChapterVersion $version, string $action): bool
+    {
+        return $version !== null && collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === $action && ($control['body_hash'] ?? null) === $version->body_hash);
+    }
+
+    /** 检查已通过、开篇补写也不再占用这一轮时，决定是否再送一次阅读重写或文风润色。
+     * @param  array<string, mixed>  $check
+     * @return array{action: string, body_hash: string, requests_used: int, at: string}|null
+     */
+    public function continuationAfterPass(ChapterGenerationRun $run, array $check, string $bodyHash): ?array
+    {
+        if (! $this->canExtraPass($run)) {
+            return null;
+        }
+        $parsed = ReadingQuality::parse($check['reading_quality'] ?? null);
+        if (($run->config['reading_rewrite'] ?? null) === ReadingQuality::REWRITE_VERSION && ReadingQuality::needsRewrite($parsed) && ! self::controlDone($run, 'reading_rewrite')) {
+            return ['action' => 'reading_rewrite', 'body_hash' => $bodyHash, 'requests_used' => $run->requests_used, 'at' => now()->toIso8601String()];
+        }
+        if (($run->config['style_polish'] ?? null) === ContentStyleRules::POLISH_VERSION && ! self::controlDone($run, 'style_polish')) {
+            return ['action' => 'style_polish', 'body_hash' => $bodyHash, 'requests_used' => $run->requests_used, 'at' => now()->toIso8601String()];
+        }
+
+        return null;
+    }
+
+    /** 本运行是否已经做过这一次额外修订。 */
+    private static function controlDone(ChapterGenerationRun $run, string $action): bool
+    {
+        return collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === $action);
+    }
+
+    /** 刚记下的阅读重写或文风润色还没领用：请求次数仍停在记下时的数字。 */
+    private function pendingExtraPass(ChapterGenerationRun $run): bool
+    {
+        if (! $this->canExtraPass($run)) {
+            return false;
+        }
+        $version = ChapterVersion::find($run->chapter->fresh()->current_candidate_version_id);
+        foreach (array_reverse($run->control_history) as $control) {
+            if (in_array($control['action'] ?? null, ['reading_rewrite', 'style_polish'], true)
+                && ($control['body_hash'] ?? null) === $version?->body_hash
+                && ($control['requests_used'] ?? null) === $run->requests_used) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** 额外修订不看修订次数，只看正文还能改、请求额度和本书额度还够一轮修订加复查。 */
+    private function canExtraPass(ChapterGenerationRun $run): bool
+    {
+        $id = $run->chapter->fresh()->current_candidate_version_id;
+        $version = $id === null ? null : ChapterVersion::find($id);
+
+        return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
+            && $run->request_limit - $run->requests_used >= 2
+            && $run->chapter->novel->max_execution_count - $run->chapter->novel->execution_count >= 2;
     }
 
     /** 所有修订共享同一运行计数，并为独立复查预留一次请求。 */

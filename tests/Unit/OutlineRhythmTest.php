@@ -111,4 +111,22 @@ class OutlineRhythmTest extends TestCase
         $this->assertStringContainsString('本章主角主要靠「算账」解决冲突', OutlineRhythm::chapterInstructions([...$valid, 'device' => '算账']));
         $this->assertStringContainsString('device写本章主角主要靠什么解决冲突', OutlineRhythm::instructions($rhythm));
     }
+
+    /** 铺垫起点只在新书节奏配置里出现：间隔超过十五章记提醒，填错或旧计划都不当不合格。 */
+    public function test_setup_chapter_is_optional_and_only_reminds(): void
+    {
+        $rhythm = OutlineRhythm::config([], true);
+        $this->assertSame(OutlineRhythm::PAYOFF_GAP_CHAPTERS, $rhythm['setup_gap']);
+        $this->assertArrayNotHasKey('setup_gap', OutlineRhythm::config([]));
+        $valid = ['payoff' => ['type' => '打脸', 'size' => 'small', 'description' => '当众打脸', 'setup_chapter' => 1], 'emotional_peak' => '她笑了', 'hook_type' => 'crisis'];
+        $this->assertSame(1, OutlineRhythm::parse($valid, $rhythm, 20)['payoff']['setup_chapter']);
+        $this->assertArrayNotHasKey('setup_chapter', OutlineRhythm::parse($valid, OutlineRhythm::config([]), 20)['payoff']);
+        $late = $valid;
+        $late['payoff']['setup_chapter'] = 20;
+        $this->assertArrayNotHasKey('setup_chapter', OutlineRhythm::parse($late, $rhythm, 20)['payoff']);
+        $chapter = ['chapter_number' => 20, 'rhythm' => OutlineRhythm::parse($valid, $rhythm, 20)];
+        $this->assertSame(['第20章的兑现从第1章铺垫，隔了19章，超过15章'], OutlineRhythm::issues([$chapter], 20));
+        $this->assertStringContainsString('setup_chapter', OutlineRhythm::instructions($rhythm));
+        $this->assertStringNotContainsString('setup_chapter', OutlineRhythm::instructions(OutlineRhythm::config([])));
+    }
 }

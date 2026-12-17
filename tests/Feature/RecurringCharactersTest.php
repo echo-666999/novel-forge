@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Filament\Resources\Novels\Pages\EntityLibrary;
 use App\Models\CanonicalCommit;
 use App\Models\Chapter;
+use App\Models\EntityDefinitionVersion;
 use App\Models\Novel;
 use App\Models\StoryEntity;
 use App\Models\StoryEvent;
@@ -14,6 +15,7 @@ use App\Services\Pipeline\RecurringCharacters;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -76,6 +78,7 @@ class RecurringCharactersTest extends TestCase
         $this->actingAs($author);
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(EntityLibrary::class, ['record' => $novel->id])->assertSee('反复出场、还没有人物卡')->assertSee('只有称呼，没有名字')->assertSee('出场3章：第1、2、3章')
+            ->assertActionHidden('draftCard')
             ->callAction('addCard', ['entity_id' => $steward->id, 'real_name' => '周福', 'description' => '方员外的管家，替主子跑腿递话', 'desire' => '在方家站稳脚跟，给儿子谋个差事', 'quirks' => ['说话先赔笑'], 'voice_samples' => ['老爷吩咐的，小的哪敢不办。']])
             ->assertHasNoActionErrors()->assertNotified('人物简卡已保存并批准');
         $this->assertSame([$named->id], array_column(app(RecurringCharacters::class)->report($novel), 'entity_id'));
@@ -84,5 +87,41 @@ class RecurringCharactersTest extends TestCase
         $this->assertStringContainsString('欲望：在方家站稳脚跟', $definition['traits']);
         $this->assertStringContainsString('名字：周福（正文里称呼他时用这个名字', $definition['traits']);
         $this->assertSame($steward->id, app(EntityDefinitions::class)->context($novel->id, 5)[0]['entity_id']);
+    }
+
+    public function test_model_drafts_a_card_as_a_candidate(): void
+    {
+        config(['ai.providers.openai.key' => 'sk-card-draft', 'ai.providers.openai.url' => 'https://api.openai.com/v1']);
+        Http::preventStrayRequests();
+        $commit = CanonicalCommit::factory()->create();
+        $novel = Novel::findOrFail($commit->novel_id);
+        $novel->update(['budget_amount' => null, 'generation_config' => [...($novel->generation_config ?? []), 'character_card_draft' => RecurringCharacters::DRAFT_VERSION]]);
+        $first = Chapter::findOrFail($commit->chapter_id);
+        $first->update(['number' => 1, 'canonical_commit_id' => $commit->id]);
+        DB::statement('PRAGMA foreign_keys = OFF');
+        $chapters = [$first, ...array_map(fn (int $number): Chapter => Chapter::factory()->create(['novel_id' => $novel->id, 'number' => $number, 'canonical_commit_id' => $commit->id]), [2, 3])];
+        $steward = StoryEntity::factory()->create(['novel_id' => $novel->id, 'name' => '方家管家', 'normalized_name' => '方家管家', 'origin' => ['kind' => 'canonical_commit']]);
+        $order = 0;
+        foreach ($chapters as $chapter) {
+            $order++;
+            StoryEvent::factory()->create(['commit_id' => $commit->id, 'novel_id' => $novel->id, 'chapter_id' => $chapter->id, 'event_key' => 'draft-'.$order, 'narrative_order' => $order,
+                'actor_entity_id' => $steward->id, 'payload' => ['time_scope' => 'present', 'summary' => '隔离事件', 'target_refs' => []]]);
+        }
+        DB::statement('PRAGMA foreign_keys = ON');
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(B02SettingTest::response(json_encode([
+            'real_name' => '周福', 'description' => '方员外的管家，替主子跑腿递话', 'desire' => '在方家站稳脚跟', 'quirks' => ['说话先赔笑'], 'voice_samples' => ['老爷吩咐的，小的哪敢不办。'],
+        ], JSON_UNESCAPED_UNICODE)))]);
+        $this->actingAs(User::factory()->create());
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        Livewire::test(EntityLibrary::class, ['record' => $novel->id])
+            ->callAction('draftCard', ['entity_id' => $steward->id])
+            ->assertHasNoActionErrors()->assertNotified('人物简卡草稿已保存');
+        Http::assertSentCount(1);
+        $version = EntityDefinitionVersion::query()->where('novel_id', $novel->id)->where('entity_id', $steward->id)->sole();
+        $this->assertSame(['candidate', '模型起草人物简卡，待作者批准'], [$version->status, $version->reason]);
+        $this->assertSame(['周福'], $version->definition['aliases']);
+        $this->assertStringContainsString('欲望：在方家站稳脚跟', $version->definition['traits']);
+        $this->assertSame([$steward->id], array_column(app(RecurringCharacters::class)->report($novel), 'entity_id'));
+        $this->assertSame(0, EntityDefinitionVersion::query()->where('novel_id', $novel->id)->where('status', 'approved')->count());
     }
 }

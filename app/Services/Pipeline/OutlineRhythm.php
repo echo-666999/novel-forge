@@ -41,13 +41,14 @@ final class OutlineRhythm
 
     /** 计划启动时冻结的节奏配置：爽点类型取本书题材包，没有题材包时用默认列表。
      * @param  array<string, mixed>  $planningInput
-     * @return array{version: string, payoff_types: list<string>}
+     * @return array{version: string, payoff_types: list<string>, devices: list<string>, setup_gap?: int}
      */
-    public static function config(array $planningInput): array
+    public static function config(array $planningInput, bool $payoffGap = false): array
     {
         $names = array_column($planningInput['story_profile']['genre']['content']['payoff_types'] ?? [], 'name');
 
-        return ['version' => self::VERSION, 'payoff_types' => $names === [] ? self::DEFAULT_TYPES : array_values(array_unique([...$names, '笑点', '危机解除'])), 'devices' => self::DEFAULT_DEVICES];
+        return ['version' => self::VERSION, 'payoff_types' => $names === [] ? self::DEFAULT_TYPES : array_values(array_unique([...$names, '笑点', '危机解除'])), 'devices' => self::DEFAULT_DEVICES,
+            ...($payoffGap ? ['setup_gap' => self::PAYOFF_GAP_CHAPTERS] : [])];
     }
 
     /** 冻结的节奏配置；版本不符或未冻结时返回 null。
@@ -71,6 +72,8 @@ final class OutlineRhythm
                 'type' => $schema->string()->enum([...$rhythm['payoff_types'], self::NONE])->required(),
                 'size' => $schema->string()->enum(array_keys(self::SIZES))->required(),
                 'description' => $schema->string()->required(),
+                // 只在新书节奏配置里出现：没填表示这一章没有长铺垫。
+                ...(isset($rhythm['setup_gap']) ? ['setup_chapter' => $schema->integer()->min(1)] : []),
             ])->withoutAdditionalProperties()->required(),
             'emotional_peak' => $schema->string()->required(),
             'hook_type' => $schema->string()->enum(array_keys(self::HOOK_TYPES))->required(),
@@ -99,9 +102,23 @@ final class OutlineRhythm
         if (isset($rhythm['devices'])) {
             $parsed['device'] = in_array($value['device'] ?? null, $rhythm['devices'], true) ? $value['device'] : '';
         }
+        // 铺垫起点可省略；填了就必须是本章之前的章号，填错就当没填，不让整批不合格。
+        $setup = $payoff['setup_chapter'] ?? null;
+        if (isset($rhythm['setup_gap']) && is_int($setup) && $setup >= 1 && $setup < $chapterNumber) {
+            $parsed['payoff']['setup_chapter'] = $setup;
+        }
 
         return $parsed;
     }
+
+    /** 新书才把过长的宏观目标间隔当成全书大纲失败，而不只是提醒。 */
+    public const MACRO_BLOCK = 'c-macro-goal-block-v1';
+
+    /** 新书才要求章纲标出铺垫起点；超过间隔只记提醒，不让这一批失败。 */
+    public const PAYOFF_GAP = 'c-payoff-gap-v1';
+
+    /** 铺垫到兑现超过这么多章就提醒。 */
+    public const PAYOFF_GAP_CHAPTERS = 15;
 
     /** 两次主要转折之间最多隔多少章（含开篇到第一次、最后一次到结尾）。 */
     public const TURNING_GAP = 25;
@@ -135,7 +152,8 @@ final class OutlineRhythm
             .'每章都要有兑现，实在没有才填none，一批里none不超过三成；每连续'.self::MEDIUM_WINDOW.'章至少一次medium或large。'
             .'emotional_peak写本章情绪最高点：谁、什么情绪、因为什么。hook_type为章末钩子类型：'.implode('、', array_map(fn (string $key, string $label): string => $key.'（'.$label.'）', array_keys(self::HOOK_TYPES), self::HOOK_TYPES)).'，不要连续三章相同。'
             .'宏观目标不能一拖几十章：每个大段落内主角的阶段目标要达成或明确改变。'
-            .(isset($rhythm['devices']) ? 'device写本章主角主要靠什么解决冲突，从'.implode('、', $rhythm['devices']).'中选；连续'.self::DEVICE_WINDOW.'章里同一手段最多'.self::DEVICE_LIMIT.'章。作者创意里主角的口头禅和特长（例如会算账）是人物特征，不是每章推进剧情的手段，不要每章都靠它，也不要拿它当章名。' : '');
+            .(isset($rhythm['devices']) ? 'device写本章主角主要靠什么解决冲突，从'.implode('、', $rhythm['devices']).'中选；连续'.self::DEVICE_WINDOW.'章里同一手段最多'.self::DEVICE_LIMIT.'章。作者创意里主角的口头禅和特长（例如会算账）是人物特征，不是每章推进剧情的手段，不要每章都靠它，也不要拿它当章名。' : '')
+            .(isset($rhythm['setup_gap']) ? '铺垫到兑现不要超过'.$rhythm['setup_gap'].'章：payoff可另填setup_chapter，写这次兑现从第几章开始铺；没有长铺垫就省略。' : '');
     }
 
     /** 本地节奏检查：只返回提醒，不让大纲停下。章节按章序排列，可包含前批章节以检查跨批窗口。
@@ -160,6 +178,10 @@ final class OutlineRhythm
         // 同一手段在连续若干章里用得太多：每种手段每批只报一次。
         $reported = [];
         foreach ($rated as $position => $chapter) {
+            $setup = $chapter['rhythm']['payoff']['setup_chapter'] ?? null;
+            if (is_int($setup) && $chapter['chapter_number'] >= $from && $chapter['chapter_number'] - $setup > self::PAYOFF_GAP_CHAPTERS) {
+                $issues[] = '第'.$chapter['chapter_number'].'章的兑现从第'.$setup.'章铺垫，隔了'.($chapter['chapter_number'] - $setup).'章，超过'.self::PAYOFF_GAP_CHAPTERS.'章';
+            }
             $device = $chapter['rhythm']['device'] ?? '';
             if ($device === '' || $chapter['chapter_number'] < $from || isset($reported[$device])) {
                 continue;

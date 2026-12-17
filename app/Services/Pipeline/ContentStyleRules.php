@@ -82,6 +82,15 @@ final class ContentStyleRules
     /** 禁用词本地检查：新运行冻结 config.word_check，首稿时命中就送一次修订。 */
     public const WORD_CHECK = 'c-word-check-v1';
 
+    /** 新书才默认润色：检查通过后，在本运行里按文风改一次表达。 */
+    public const POLISH_VERSION = 'c-style-polish-v1';
+
+    /** 新书才限制账本、算账的出现次数：本章手段不是算账时，正文里点到太多次就送一次修订。 */
+    public const PROP_CAP = 'c-prop-cap-v1';
+
+    /** 手段不是算账时，「账本」「算账」合计最多出现这么多次。 */
+    public const LEDGER_LIMIT = 2;
+
     /** 禁用词与不合口语的称谓：$anywhere 全文都不用（文风禁用词、时代不用的词），$dialogue 只在对白引号里不用（称谓，键为不用的叫法、值为口语叫法）。
      * 按段列出命中的词和改法；同一段只报一次。
      *
@@ -108,6 +117,22 @@ final class ContentStyleRules
         }
 
         return $issues;
+    }
+
+    /** 本章不靠算账推进时，账本和算账出现太多次就记一条，送一次修订。手段是算账时不限制。
+     * @return list<array{type: string, reason: string}>
+     */
+    public static function ledgerIssues(string $body, ?string $device): array
+    {
+        if ($device === '算账') {
+            return [];
+        }
+        $count = preg_match_all('/账本|算账/u', $body);
+        if ($count <= self::LEDGER_LIMIT) {
+            return [];
+        }
+
+        return [['type' => 'prop_cap', 'reason' => '本章手段不是算账，正文里「账本」「算账」出现了'.$count.'次，超过'.self::LEDGER_LIMIT.'次。压到背景，最多点到两次，不拿账本当推进手段。']];
     }
 
     /** 整章超过上限的高频套话及次数；只供作者阅读，不触发修复。

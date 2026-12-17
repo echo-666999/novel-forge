@@ -2,6 +2,7 @@
 
 namespace Tests\Unit;
 
+use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\StoryProfile;
 use PHPUnit\Framework\TestCase;
 
@@ -36,6 +37,12 @@ class StoryProfileTest extends TestCase
         $text = StoryProfile::instructions($profile);
         $this->assertStringContainsString('本书文风「泼辣」：叙述口吻：大姐讲古。', $text);
         $this->assertStringContainsString('不照搬其中的人物、情节和句子', $text);
+        $this->assertStringNotContainsString('示范一。', $text);
+        $this->assertStringContainsString('1. 示范一。', StoryProfile::sampleInstructions($profile));
+        $this->assertSame('', StoryProfile::sampleInstructions(['version' => StoryProfile::VERSION]));
+        $this->assertStringContainsString('1. 示范一。', ContentExecutionContract::draftWriting(['story_profile' => $profile, 'sample_instruction' => true]));
+        $this->assertStringNotContainsString('1. 示范一。', ContentExecutionContract::draftWriting(['story_profile' => $profile]));
+        $this->assertStringContainsString('换一个开场地点', ContentExecutionContract::draftWriting(['scene_streak' => '开场地点「灯塔」配上收尾人物「工头」已经连续2章。本章换一个开场地点，或换掉收尾时在场的人。']));
         $this->assertStringContainsString('给读者的承诺是日子越过越红火。', $text);
         $this->assertStringContainsString('题材禁忌：受辱不反击。', $text);
         $this->assertSame(['name' => '泼辣', 'samples' => ['示范一。']], StoryProfile::bodyPayload($profile)['style']);

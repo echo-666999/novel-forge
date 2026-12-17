@@ -104,6 +104,16 @@ final class CreateNovelService
             'story_summary' => StorySummaries::VERSION,
             // 新书单元写完后，下一单元章纲从实际结局接上；卷写完后给出后续卷纲建议，作者确认才改。
             'plan_review' => PlanReview::VERSION,
+            // 新书：阅读分过低重写一次，检查通过后按文风润色一次。旧书和已经开始的运行不补。
+            'reading_rewrite' => ReadingQuality::REWRITE_VERSION,
+            'style_polish' => ContentStyleRules::POLISH_VERSION,
+            // 新书才做的本地提醒和起草：开场地点与收尾人物、宏观目标间隔、铺垫间隔、示范段落、人物简卡草稿、账本出现次数。
+            'scene_streak' => ScenePlanning::STREAK_VERSION,
+            'macro_goal_block' => OutlineRhythm::MACRO_BLOCK,
+            'payoff_gap' => OutlineRhythm::PAYOFF_GAP,
+            'sample_instruction' => StoryProfile::SAMPLE_VERSION,
+            'character_card_draft' => RecurringCharacters::DRAFT_VERSION,
+            'prop_cap' => ContentStyleRules::PROP_CAP,
             ...TextRequestOptions::setting($settings->temperature, cards: true, timeoutSeconds: TextRequestOptions::SETTING_LONG_TIMEOUT, maxOutputTokens: TextRequestOptions::SETTING_LONG_OUTPUT)->toArray(),
             'prompt_version' => 'b02-setting-prompt-v1',
             // 模板正文、版本与变量在小说根运行创建时冻结，恢复和后续章节沿用此快照。

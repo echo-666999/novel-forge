@@ -216,6 +216,19 @@ final class ContentExecutionContract
             : '本章必须处理的伏笔：'.$items.'。chapter_plan已安排的按安排写出；未安排的也要放进合适的场景，用人物的行动、对白和发现写出来，只提到名字不算处理。';
     }
 
+    /** 文风与题材要求；新书另把一两段示范贴在后面。
+     * @param  array<string, mixed>  $context
+     */
+    private static function profileInstructions(array $context): string
+    {
+        if (! isset($context['story_profile'])) {
+            return '';
+        }
+
+        return StoryProfile::instructions($context['story_profile'])
+            .((($context['sample_instruction'] ?? false) === true) ? StoryProfile::sampleInstructions($context['story_profile']) : '');
+    }
+
     /** 提示词重排：新运行冻结 config.prompt_order，首稿写法要求在前、输出契约在后。 */
     public const WRITING_FIRST = 'c-writing-first-v1';
 
@@ -227,7 +240,7 @@ final class ContentExecutionContract
     public static function draftWriting(array $context): string
     {
         return (isset($context['opening_mode']) ? ContentStyleRules::draftInstructions($context['opening_mode']) : '')
-            .(isset($context['story_profile']) ? StoryProfile::instructions($context['story_profile']) : '')
+            .self::profileInstructions($context)
             .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
             .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
             .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
@@ -238,6 +251,7 @@ final class ContentExecutionContract
             .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft', isset($context['handoff_whereabouts'])) : '')
             .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
             .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
+            .(isset($context['scene_streak']) && ! isset($context['draft_repair_slot']) ? "\n".$context['scene_streak'] : '')
             .(isset($context['coherence']) ? ChapterCoherence::draftInstructions($context['coherence']['chapter']) : '');
     }
 
@@ -257,7 +271,7 @@ final class ContentExecutionContract
             $instructions .= '问题带有段号时，范围只能落在这些段及前后'.self::REVISION_SLACK.'段之内；所有范围合计最多覆盖'.$limit.'段，超出整次修订无效。';
             $instructions .= self::textRules();
             $instructions .= ($context['style_rules'] ?? false) === true ? ContentStyleRules::reviseInstructions() : '';
-            $instructions .= isset($context['story_profile']) ? StoryProfile::instructions($context['story_profile']) : '';
+            $instructions .= self::profileInstructions($context);
             $instructions .= ($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '';
             $instructions .= '每个range的text是替换后的自然段列表，与正文分段规则相同：叙述段写完一个动作、场面或情绪节拍再分段，不要一句一段，不夹带人物说出口的原话；对白段是一个人的一次发言，用中文引号写出原话，只带说话人紧邻的一两句动作或神态，引号外不超过'.self::DIALOGUE_ACTION.'字，换人开口另起一段。每段text不含换行和Markdown，以完整句末标点结束。前文固定指令把text说成整段正文时，以此处的段落列表为准。';
         }
@@ -278,6 +292,7 @@ final class ContentExecutionContract
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine', isset($context['handoff_whereabouts'])) : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .(isset($context['emotion_reminders']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
+                .(isset($context['scene_streak']) ? "\n".$context['scene_streak'] : '')
                 .(isset($context['coherence']) ? ChapterCoherence::fineInstructions($context['coherence']['chapter']) : '')
                 .self::foreshadowInstructions('fine', $context['foreshadow_obligations'] ?? [])
                 .self::openItemInstructions('fine', $context);
@@ -317,7 +332,7 @@ final class ContentExecutionContract
                     // 文字问题修复的slot_plan已去掉叙述字段，照搬判定改按清单逐句对照。
                     .'本次slot_plan只保留时间、地点、台词要点和推进点；plan_sentences_to_avoid列出细纲中所有会被判为照搬的分句，改写和保留的每一句都不能原样包含清单中的任何一句。'
                     .(isset($context['opening_mode']) ? ContentStyleRules::repairInstructions($context['opening_mode']) : '')
-                    .(isset($context['story_profile']) ? StoryProfile::instructions($context['story_profile']) : '');
+                    .self::profileInstructions($context);
             }
             // 多场景篇幅修复：各场景给出各自的实测字数与净增或净删范围。
             if (($context['repair_direction'] ?? null) === 'length') {

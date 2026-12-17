@@ -57,9 +57,9 @@ final class ContentGenerationService
             $this->assertIdle($novel, false);
             $settings = app(GeneralSettings::class);
             // 按步骤选模型：主模型用于检查、提取与评审；本书单独指定的检查模型优先，其次本次指定的模型、本书模型。
-            $config = $this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason);
+            $config = $this->withGenerationPasses($this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason), $novel->generation_config);
             $base = $fine ? 3 : 2;
-            $limit = $this->limit($requestLimit, $base, $config['max_retries']);
+            $limit = $this->limit($requestLimit, $base, $config['max_retries'], self::extraCycles($config));
             $snapshot = ['novel' => $novel->planningInput(),
                 'confirmation_id' => $plan->confirmation->id, 'confirmation_hash' => $plan->confirmation->content_hash,
                 'confirmed_setting' => $plan->confirmation->setting, 'decisions' => $plan->confirmation->decisions,
@@ -124,6 +124,13 @@ final class ContentGenerationService
             $emotionReminders = EmotionPalette::reminders($novel, $chapterNumber);
             if ($emotionReminders !== []) {
                 $snapshot['emotion_reminders'] = $emotionReminders;
+            }
+            // 开场地点和收尾人物已经连续到上限时提醒本章换一组；只在新运行冻结。
+            if (($config['scene_streak'] ?? null) === ScenePlanning::STREAK_VERSION) {
+                $streak = app(ScenePlanning::class)->streakReminder($plan, $chapterNumber);
+                if ($streak !== null) {
+                    $snapshot['scene_streak_reminder'] = $streak;
+                }
             }
             // 单元与卷摘要：更早的卷和单元用摘要回顾前情；只在新运行冻结。
             $summaries = StorySummaries::frozen($novel->generation_config) ? app(StorySummaries::class)->context($novel, $chapterNumber) : null;
@@ -296,7 +303,11 @@ final class ContentGenerationService
                 throw new InvalidArgumentException('设置禁止修订，不能新建修订运行');
             }
             $base = $step === 'fine' ? 3 : 2;
-            $limit = $step === 'revise' ? ($requestLimit ?? 3) : $this->limit($requestLimit, $base, $config['max_retries']);
+            // 整章重写沿用父运行的新书开关；定点修订和人工复查预算很紧，不把润色和阅读重写带过去。
+            if (in_array($step, ['fine', 'draft'], true)) {
+                $config = $this->withGenerationPasses($config, $parent->config);
+            }
+            $limit = $step === 'revise' ? ($requestLimit ?? 3) : $this->limit($requestLimit, $base, $config['max_retries'], in_array($step, ['fine', 'draft'], true) ? self::extraCycles($config) : 0);
             if ($endingRecheck) {
                 $config['max_retries'] = 0;
                 $limit = 1;
@@ -693,10 +704,45 @@ final class ContentGenerationService
         return json_decode(json_encode($config, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
     }
 
-    /** 硬上限不能通过表单或CLI增大；允许明确选择更小预算。默认按“生成 + 自动修订复查”预留，作者可多授权一次，供正文格式不合格时运行内补发后仍能自动修订。 */
-    private function limit(?int $requested, int $base, int $retries): int
+    /** 阅读重写和默认润色各要一轮「修订 + 复查」，只加在冻结了对应开关的运行上。
+     * @param  array<string, mixed>|null  $config
+     */
+    public static function extraCycles(?array $config): int
     {
-        $maximum = $base + 2 * $retries + 1;
+        if ($config === null) {
+            return 0;
+        }
+
+        return (int) (($config['reading_rewrite'] ?? null) === ReadingQuality::REWRITE_VERSION)
+            + (int) (($config['style_polish'] ?? null) === ContentStyleRules::POLISH_VERSION);
+    }
+
+    /** 从本书或父运行抄上新书开关；没有的键保持原样，旧运行不会凭空打开。
+     * @param  array<string, mixed>  $config
+     * @param  array<string, mixed>|null  $source
+     * @return array<string, mixed>
+     */
+    private function withGenerationPasses(array $config, ?array $source): array
+    {
+        foreach ([
+            'reading_rewrite' => ReadingQuality::REWRITE_VERSION,
+            'style_polish' => ContentStyleRules::POLISH_VERSION,
+            'sample_instruction' => StoryProfile::SAMPLE_VERSION,
+            'scene_streak' => ScenePlanning::STREAK_VERSION,
+            'prop_cap' => ContentStyleRules::PROP_CAP,
+        ] as $key => $version) {
+            if (($source[$key] ?? null) === $version) {
+                $config[$key] = $version;
+            }
+        }
+
+        return $config;
+    }
+
+    /** 硬上限不能通过表单或CLI增大；允许明确选择更小预算。默认按“生成 + 自动修订复查”预留，作者可多授权一次，供正文格式不合格时运行内补发后仍能自动修订。阅读重写和默认润色另加轮次，只对冻结了开关的书。 */
+    private function limit(?int $requested, int $base, int $retries, int $extraCycles = 0): int
+    {
+        $maximum = $base + 2 * ($retries + $extraCycles) + 1;
         $limit = $requested ?? $maximum - 1;
         if ($limit < $base || $limit > $maximum) {
             throw new InvalidArgumentException('请求额度超出本次有限生成范围');

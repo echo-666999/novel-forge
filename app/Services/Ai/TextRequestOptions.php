@@ -172,6 +172,12 @@ final readonly class TextRequestOptions
         return new self(128, 30, null, false);
     }
 
+    /** 人物简卡草稿：一次短请求，返回文本，由人物卡服务自己校验。 */
+    public static function cardDraft(): self
+    {
+        return new self(1024, 60, 0.2, false);
+    }
+
     /** 全书大纲：单次结构化请求，输出总纲与分卷；章数越多分卷越多，输出上限放到16384。
      */
     public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180, bool $units = false, bool $coarse = false): self

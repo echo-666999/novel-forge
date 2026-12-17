@@ -71,7 +71,7 @@ final class OutlineGenerationService
                 'snapshot' => ['confirmation_hash' => $confirmation->content_hash, 'novel' => $novel->planningInput(), 'confirmed_setting' => $confirmation->setting, 'decisions' => $confirmation->decisions],
                 // 新计划冻结爽点节奏：每章标兑现点、情绪最高点与钩子类型，爽点类型取本书题材包。
                 'config' => [...$config, 'model' => $model, 'batch_size' => 10, 'prompt_version' => 'b03-outline-prompt-v1', 'enable_fine_outline' => data_get($novel->generation_config, 'enable_fine_outline'),
-                    'payoff_rhythm' => OutlineRhythm::config($novel->planningInput()),
+                    'payoff_rhythm' => OutlineRhythm::config($novel->planningInput(), ($novel->generation_config['payoff_gap'] ?? null) === OutlineRhythm::PAYOFF_GAP),
                     // 新计划冻结自动登记伏笔：首批列出长程伏笔，接纳时登记进伏笔账本。
                     'outline_foreshadows' => OutlineForeshadows::VERSION,
                     // 新计划冻结多线编排：首批定义线索，每章标线索、视角与短切镜头。
@@ -86,7 +86,8 @@ final class OutlineGenerationService
                         // 新书粗卷纲与细卷纲两段生成：全书大纲只写粗卷纲，进入每卷前再细化出单元。
                         ...(MasterOutline::detail($novel->generation_config) ? ['volume_detail' => MasterOutline::DETAIL_VERSION] : []),
                         // 新书单元写完后，下一单元章纲带上前一单元摘要和落点；卷写完后的调整由作者确认。已启动的计划不补这个标记。
-                        ...(PlanReview::enabled($novel->generation_config) ? ['plan_review' => PlanReview::VERSION] : [])]
+                        ...(PlanReview::enabled($novel->generation_config) ? ['plan_review' => PlanReview::VERSION] : []),
+                        ...(($novel->generation_config['macro_goal_block'] ?? null) === OutlineRhythm::MACRO_BLOCK ? ['macro_goal_block' => OutlineRhythm::MACRO_BLOCK] : [])]
                         // 旧流程：带故事根基的书首批另要安排开篇交代、全书走向、节奏和伏笔，10章会超出8192输出上限，首批只排5章。
                         : (isset($confirmation->setting['opening_brief']) ? ['first_batch_size' => self::FIRST_BATCH_SIZE] : []))],
                 'next_chapter' => 1, 'status' => 'pending', 'invocation_id' => $token,

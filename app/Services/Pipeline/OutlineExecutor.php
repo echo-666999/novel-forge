@@ -122,9 +122,17 @@ final class OutlineExecutor implements StageExecutorInterface
         // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
         $parsed = MasterOutline::parse($log->response_text, $total, $threads, $foreshadows, $units, $coarse);
+        $turning = OutlineRhythm::frozen($config) === null ? [] : OutlineRhythm::turningPointIssues($parsed['roadmap'], $total);
+        // 新书把过长的宏观目标间隔当成失败：不保存这版分卷。旧计划仍只记提醒。
+        if (($config['macro_goal_block'] ?? null) === OutlineRhythm::MACRO_BLOCK && $turning !== []) {
+            return StageResult::failed('宏观目标间隔过长，全书大纲未通过：'.implode('；', $turning), [
+                'schema_version' => MasterOutline::VERSION, 'rhythm_issues' => $turning, 'cost_log_id' => $log->id,
+                'error_category' => 'macro_goal_gap', 'outcome' => 'failed',
+            ], self::cost($log));
+        }
 
         return StageResult::completed(['schema_version' => MasterOutline::VERSION, 'candidate_status' => 'candidate', 'chapters' => [], 'handoff' => null, ...$parsed,
-            ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => OutlineRhythm::turningPointIssues($parsed['roadmap'], $total)]),
+            ...(OutlineRhythm::frozen($config) === null ? [] : ['rhythm_issues' => $turning]),
             // 按单元滚动：单元章数不在建议区间时记分卷提醒。
             ...($units && ! $coarse ? ['volume_issues' => MasterOutline::unitIssues($parsed['volumes'])] : []), 'cost_log_id' => $log->id], self::cost($log));
     }

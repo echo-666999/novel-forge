@@ -6,12 +6,18 @@ use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
 
 /**
- * 阅读体验评审（只记录）：新运行冻结 config.reading_quality，独立检查顺带给六个维度打 1–5 分，并写一句最该改的地方。
- * 不影响检查结论，也不触发修订；作者可在章节页给同样的维度打分，用来校准模型评分，校准后再决定是否启用自动重写。
+ * 阅读体验评审：新运行冻结 config.reading_quality，独立检查顺带给六个维度打 1–5 分，并写一句最该改的地方。
+ * 分数本身不改变检查结论。新书另冻结 config.reading_rewrite 时，爽感和情绪都不超过 2 分就在本运行里重写一次。
  */
 final class ReadingQuality
 {
     public const VERSION = 'c-reading-quality-v1';
+
+    /** 新书才自动重写：爽感与情绪都偏低时，检查通过后送一次修订。 */
+    public const REWRITE_VERSION = 'c-reading-rewrite-v1';
+
+    /** 触发一次重写的分数上限（含）。 */
+    public const REWRITE_SCORE = 2;
 
     /** 维度：键 => 中文名与评分说明。AI腔一项分数越高越不像 AI 写的。 */
     public const DIMENSIONS = [
@@ -58,6 +64,31 @@ final class ReadingQuality
         }
 
         return $scores === [] ? null : ['scores' => $scores, 'top_fix' => is_string($value['top_fix'] ?? null) ? trim($value['top_fix']) : ''];
+    }
+
+    /** 爽感和情绪都有分，且都不超过上限：缺一维或更高分都不重写。
+     * @param  array{scores: array<string, int>, top_fix: string}|null  $parsed
+     */
+    public static function needsRewrite(?array $parsed): bool
+    {
+        $scores = $parsed['scores'] ?? [];
+
+        return isset($scores['payoff'], $scores['emotion'])
+            && $scores['payoff'] <= self::REWRITE_SCORE
+            && $scores['emotion'] <= self::REWRITE_SCORE;
+    }
+
+    /** 送去重写的那一条意见：只改写法，不改已经发生的情节。
+     * @param  array{scores: array<string, int>, top_fix: string}  $parsed
+     * @return array{type: string, reason: string}
+     */
+    public static function rewriteFinding(array $parsed): array
+    {
+        $fix = trim($parsed['top_fix']);
+
+        return ['type' => 'reading_rewrite', 'reason' => '阅读体验里爽感'.$parsed['scores']['payoff'].'、情绪'.$parsed['scores']['emotion'].'，都偏低。'
+            .($fix === '' ? '' : $fix.'。')
+            .'只改这一处的写法，让这一章有一次让人想追的兑现和跟着走的情绪，不改已有情节和事实。'];
     }
 
     /** 检查附加说明。 */
