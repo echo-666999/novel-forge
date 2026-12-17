@@ -29,13 +29,13 @@
             @vite(['resources/css/app.css'])
         @endif
     </head>
-    <body class="min-h-screen overflow-x-hidden bg-[#faf7f2] text-stone-900 antialiased dark:bg-[#12100d] dark:text-stone-100">
+    <body class="min-h-screen overflow-x-hidden bg-[#faf7f2] text-base leading-relaxed tracking-[0.012em] text-stone-900 antialiased dark:bg-[#12100d] dark:text-stone-100">
         <div aria-hidden="true" class="pointer-events-none fixed inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(60rem_28rem_at_70%_-10%,rgba(217,119,6,0.14),transparent)] dark:bg-[radial-gradient(60rem_28rem_at_70%_-10%,rgba(251,191,36,0.10),transparent)]"></div>
 
         <header class="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
             <a href="{{ url('/') }}" class="flex items-center gap-2.5">
                 <span class="grid size-9 place-items-center rounded-lg bg-stone-900 font-serif text-lg text-amber-300 dark:bg-amber-400 dark:text-stone-900">工</span>
-                <span class="font-medium tracking-tight">NovelForge <span class="text-stone-500 dark:text-stone-400">· 小说工坊</span></span>
+                <span class="font-medium tracking-[0.02em]">NovelForge <span class="text-stone-500 dark:text-stone-400">· 小说工坊</span></span>
             </a>
             <a href="{{ $adminUrl }}" class="rounded-full px-4 py-2 text-sm text-stone-600 transition hover:bg-stone-900/5 hover:text-stone-900 dark:text-stone-300 dark:hover:bg-white/10 dark:hover:text-white">
                 {{ $signedIn ? '管理后台' : '登录' }}
@@ -51,7 +51,7 @@
                     <p class="mb-5 inline-flex items-center gap-2 rounded-full border border-amber-700/20 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-800 dark:border-amber-300/20 dark:bg-amber-300/10 dark:text-amber-200">
                         <span class="size-1.5 rounded-full bg-amber-600 dark:bg-amber-300"></span>AI 长篇小说创作工作台
                     </p>
-                    <h1 class="font-serif text-4xl leading-tight font-semibold tracking-tight sm:text-5xl lg:text-6xl">
+                    <h1 class="font-serif text-4xl leading-snug font-semibold tracking-[0.02em] sm:text-5xl lg:text-6xl">
                         把一个创意，<br>锻造成一部<span class="text-amber-700 dark:text-amber-300">长篇</span>。
                     </h1>
                     <p class="mt-6 max-w-xl text-lg leading-8 text-stone-600 dark:text-stone-300">
@@ -106,7 +106,7 @@
             <section class="border-y border-stone-900/5 bg-white/60 py-24 dark:border-white/5 dark:bg-white/[0.02]">
                 <div class="mx-auto max-w-6xl px-6">
                     <div class="max-w-2xl">
-                        <h2 class="font-serif text-3xl font-semibold tracking-tight">长篇写作里最难的部分，交给系统</h2>
+                        <h2 class="font-serif text-3xl font-semibold tracking-[0.02em]">长篇写作里最难的部分，交给系统</h2>
                         <p class="mt-4 text-stone-600 dark:text-stone-300">不需要编写提示词，也不需要操作数据库；在中文后台里确认、调整、验收即可。</p>
                     </div>
                     <div class="mt-14 grid gap-px overflow-hidden rounded-2xl border border-stone-900/10 bg-stone-900/10 sm:grid-cols-2 lg:grid-cols-3 dark:border-white/10 dark:bg-white/10">
@@ -129,7 +129,7 @@
                 </div>
                 <div class="order-1 lg:order-2">
                     <p class="text-sm font-medium text-amber-700 dark:text-amber-300">一章是怎样写成的</p>
-                    <h2 class="mt-3 font-serif text-3xl font-semibold tracking-tight">像老编辑一样，逐段批注</h2>
+                    <h2 class="mt-3 font-serif text-3xl font-semibold tracking-[0.02em]">像老编辑一样，逐段批注</h2>
                     <p class="mt-4 leading-7 text-stone-600 dark:text-stone-300">正文写完后，系统先对照细纲检查：本章承诺的推进点是否真的发生，章末钩子是否立得住。评审意见落到具体段落，修订也只改这些段落。</p>
                     <ul class="mt-8 space-y-4">
                         @foreach ([['推进检查', '对照细纲逐条核对，不通过就不能提交。'], ['证据式评审', '每条意见都引用原文，说清问题在哪里。'], ['定稿入档', '通过验收的版本才会盖章成为正式剧情。']] as [$title, $body])
@@ -148,7 +148,7 @@
                 <div class="mx-auto max-w-6xl px-6">
                     <div class="max-w-2xl">
                         <p class="text-sm font-medium text-amber-700 dark:text-amber-300">跨章记忆</p>
-                        <h2 class="mt-3 font-serif text-3xl font-semibold tracking-tight">第 3 章埋下的伏笔，第 100 章依然记得</h2>
+                        <h2 class="mt-3 font-serif text-3xl font-semibold tracking-[0.02em]">第 3 章埋下的伏笔，第 100 章依然记得</h2>
                         <p class="mt-4 leading-7 text-stone-600 dark:text-stone-300">每条伏笔都记录埋设、强化与揭示的原文证据。写到后面的章节时，系统会主动提醒哪些线索该推进、哪些该收束。</p>
                     </div>
                     <div class="mt-12 overflow-x-auto rounded-2xl border border-stone-900/10 bg-[#faf7f2] p-6 sm:p-10 dark:border-white/10 dark:bg-[#12100d]">
@@ -158,7 +158,7 @@
             </section>
 
             <section id="flow" class="mx-auto max-w-6xl scroll-mt-8 px-6 py-24">
-                <h2 class="font-serif text-3xl font-semibold tracking-tight">从一句话到一本书</h2>
+                <h2 class="font-serif text-3xl font-semibold tracking-[0.02em]">从一句话到一本书</h2>
                 <p class="mt-4 max-w-2xl text-stone-600 dark:text-stone-300">每个阶段的结果都会保存，可单独重跑；任何一步出错都停在原地等你处理，不会擅自重试或改写已确认的内容。</p>
                 <ol class="relative mt-16 grid grid-cols-4 gap-x-2 gap-y-10 lg:grid-cols-8">
                     <div aria-hidden="true" class="absolute inset-x-[6.25%] top-7 hidden h-0.5 rounded-full bg-gradient-to-r from-stone-900/10 via-amber-500/60 to-amber-600 lg:block dark:from-white/10 dark:via-amber-300/50 dark:to-amber-300"></div>
@@ -170,7 +170,7 @@
                                 <span class="relative z-10 grid size-14 place-items-center rounded-full bg-white text-lg font-bold text-amber-600 tabular-nums shadow-sm ring-1 ring-stone-900/10 transition group-hover:-translate-y-0.5 group-hover:ring-amber-500/60 dark:bg-stone-900 dark:text-amber-300 dark:ring-white/10">{{ str_pad($loop->iteration, 2, '0', STR_PAD_LEFT) }}</span>
                             @endif
                             <p class="mt-4 font-serif text-lg font-semibold">{{ $step }}</p>
-                            <p class="mt-1 text-xs leading-5 text-stone-500 dark:text-stone-400">{{ $hint }}</p>
+                            <p class="mt-1 text-sm leading-6 text-stone-500 dark:text-stone-400">{{ $hint }}</p>
                         </li>
                     @endforeach
                 </ol>
@@ -192,7 +192,7 @@
                         <path class="fill-amber-900/[0.06] dark:fill-white/[0.04]" d="M0 110 C120 70 220 40 320 70 C420 100 480 50 600 45 C720 40 780 100 900 95 C1020 90 1100 60 1200 70 V160 H0Z" />
                         <path class="fill-amber-900/[0.08] dark:fill-white/[0.06]" d="M0 140 C160 110 300 100 440 120 C580 140 700 100 860 110 C1000 118 1100 140 1200 130 V160 H0Z" />
                     </svg>
-                    <h2 class="relative font-serif text-3xl font-semibold tracking-tight sm:text-4xl">下一章，从这里开始</h2>
+                    <h2 class="relative font-serif text-3xl font-semibold tracking-[0.02em] sm:text-4xl">下一章，从这里开始</h2>
                     <p class="relative mx-auto mt-4 max-w-xl text-stone-600 dark:text-stone-300">打开后台，查看每本书的进度、阻塞原因与下一步操作。</p>
                     <a href="{{ $adminUrl }}" class="relative mt-8 inline-flex items-center gap-2 rounded-full bg-stone-900 px-6 py-3 text-sm font-medium text-white shadow-lg shadow-stone-900/10 transition hover:bg-amber-700 dark:bg-amber-400 dark:text-stone-900 dark:hover:bg-amber-300">
                         {{ $signedIn ? '继续创作' : '进入管理后台' }}

@@ -21,7 +21,7 @@
                     <x-filament::button type="submit" color="gray" wire:loading.attr="disabled" wire:target="saveDraft">仅保存草稿</x-filament::button>
                     <x-filament::button tag="a" color="gray" outlined :href="\App\Filament\Pages\ManagePromptTemplates::getUrl()">取消</x-filament::button>
                 </div>
-                <p style="margin: 0; font-size: .8125rem; color: var(--gray-500);">“保存并发布”会先做本地变量与渲染回归（不发送 AI 请求），通过后立即生效；只影响此后新建的小说。</p>
+                <p style="margin: 0; font-size: .875rem; line-height: 1.7; color: var(--gray-500);">“保存并发布”会先做本地变量与渲染回归（不发送 AI 请求），通过后立即生效；只影响此后新建的小说。</p>
             </form>
         </x-filament::section>
 
@@ -50,7 +50,7 @@
             @php($assembly = $this->assembly())
             <x-filament::section :heading="'拼接后的模板部分 · '.$assembly['stage']" collapsible collapsed compact>
                 @if ($scope === 'common')
-                    <div style="display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; font-size: .8125rem;">
+                    <div style="display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; font-size: .875rem; line-height: 1.7;">
                         <span style="color: var(--gray-500);">公共补充会拼进全部 {{ count($this->assemblyStages()) }} 个阶段，示例阶段：</span>
                         <x-filament::input.wrapper>
                             <x-filament::input.select wire:model.live="assemblyStage">
@@ -64,7 +64,7 @@
                 <div style="display: grid; gap: .75rem;">
                     @foreach ($assembly['parts'] as $index => $part)
                         @if ($index === 1)
-                            <div style="font-size: .8125rem; color: var(--gray-500);">程序引导语：{{ \App\Services\Ai\PromptTemplateManager::SUPPLEMENT_HEADING }}</div>
+                            <div style="font-size: .875rem; line-height: 1.7; color: var(--gray-500);">程序引导语：{{ \App\Services\Ai\PromptTemplateManager::SUPPLEMENT_HEADING }}</div>
                         @endif
                         <div>
                             <div style="display: flex; align-items: center; gap: .5rem; margin-bottom: .25rem;">
@@ -86,7 +86,7 @@
                         <p style="margin: 0; color: var(--gray-400); font-size: .875rem;">本阶段没有生效的补充要求，只发送固定文本。</p>
                     @endunless
                 </div>
-                <p style="margin: .75rem 0 0; font-size: .8125rem; color: var(--gray-500);">运行时程序还会追加输出格式要求、硬约束和本书上下文，这里不展示。</p>
+                <p style="margin: .75rem 0 0; font-size: .875rem; line-height: 1.7; color: var(--gray-500);">运行时程序还会追加输出格式要求、硬约束和本书上下文，这里不展示。</p>
             </x-filament::section>
         </div>
     </div>

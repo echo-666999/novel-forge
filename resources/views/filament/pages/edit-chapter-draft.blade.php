@@ -7,7 +7,7 @@
                 <li style="{{ $index + 1 === $step ? 'font-weight: 600; color: var(--primary-600);' : 'color: var(--gray-500);' }}">{{ $index + 1 }}. {{ $label }}</li>
             @endforeach
         </ol>
-        <p style="margin-top: .5rem; font-size: .8125rem; color: var(--gray-500);">第 3、4 步自动进行；任何一关没过会停下，再打开本页即可看到新的问题。旧正文、评审与费用都会保留。</p>
+        <p style="margin-top: .75rem; font-size: .875rem; line-height: 1.7; color: var(--gray-500);">第 3、4 步自动进行；任何一关没过会停下，再打开本页即可看到新的问题。旧正文、评审与费用都会保留。</p>
         <p role="status" aria-live="polite" style="margin-top: .5rem;">{{ $message }}</p>
         @foreach ($errors->all() as $error)<p role="alert">{{ $error }}</p>@endforeach
     </x-filament::section>

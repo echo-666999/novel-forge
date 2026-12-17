@@ -122,7 +122,7 @@ class ViewNovelRun extends Page implements HasTable
                     TextEntry::make('automation_raw')->label('原始步骤 / 状态 / 错误码')->color('gray')->visible(fn (): bool => $this->automation() !== null)
                         ->state(fn (): string => ($this->automation()?->step ?? '').' / '.($this->automation()?->status ?? '').' / '.($this->automation()?->error ?? '无')),
                     TextEntry::make('automation_evidence')->label('自动授权与完整断点证据（非人工阅读）')->visible(fn (): bool => $this->automation() !== null)
-                        ->state(fn (): string => PlanningJson::encode($this->automation()?->only(['id', 'author_id', 'start_chapter', 'chapter_limit', 'policy', 'policy_hash', 'artifacts', 'history']) ?? []))->extraAttributes(['style' => 'white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8125rem;']),
+                        ->state(fn (): string => PlanningJson::encode($this->automation()?->only(['id', 'author_id', 'start_chapter', 'chapter_limit', 'policy', 'policy_hash', 'artifacts', 'history']) ?? []))->extraAttributes(['style' => 'white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.7;']),
                     EmbeddedTable::make(),
                 ]),
         ]);

@@ -4,6 +4,7 @@ namespace App\Providers\Filament;
 
 use App\Filament\Auth\EditProfile;
 use App\Filament\Pages\ProductionOverview;
+use Filament\FontProviders\LocalFontProvider;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -38,6 +39,9 @@ class AdminPanelProvider extends PanelProvider
             ->colors([
                 'primary' => Color::Amber,
             ])
+            // 中文界面用系统黑体，拉丁字母和汉字同一套字形；不再加载只含拉丁字母的 Inter。
+            ->font('PingFang SC', provider: LocalFontProvider::class)
+            ->serifFont('Songti SC', provider: LocalFontProvider::class)
             // PRD 22.1 导航分组：创作 → 生产与质量 → 配置与运维。
             ->navigationGroups(['创作工作台', '生产与质量', '配置与运维'])
             ->discoverResources(in: app_path('Filament/Resources'), for: 'App\Filament\Resources')
@@ -58,8 +62,11 @@ class AdminPanelProvider extends PanelProvider
             ->renderHook(PanelsRenderHook::PAGE_SUB_NAVIGATION_SIDEBAR_AFTER, fn (): string => view('filament.resources.novels.partials.sub-navigation-more')->render())
             // 首页“最近的书”表格：标题与搜索、筛选工具栏同排，窄屏自动换行。
             ->renderHook(TablesRenderHook::HEADER_BEFORE, fn (): string => view('filament.partials.inline-table-toolbar')->render(), scopes: ProductionOverview::class)
+            // 字号、行距和区块间距。样式放在 Filament 主题之后，才能盖过各页写死的字号。
+            ->renderHook(PanelsRenderHook::STYLES_AFTER, fn (): string => view('filament.partials.type-scale')->render())
             // ->sidebarWidth('sm')
-            ->maxContentWidth('full')
+            // 超宽屏不再把每一块拉到窗口边缘；表格和章纲在 1536px 内仍够用。
+            ->maxContentWidth('screen-2xl')
             ->authMiddleware([
                 Authenticate::class,
             ]);
