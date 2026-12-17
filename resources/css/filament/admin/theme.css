@@ -1,0 +1,78 @@
+@import '../../../../vendor/filament/filament/resources/css/theme.css';
+@import '../../../../vendor/andreia/filament-nord-theme/resources/css/theme.css';
+
+@source '../../../../app/Filament/**/*';
+@source '../../../../resources/views/filament/**/*';
+
+/* Filament 5 的类名已改成 fi-active、fi-sidebar-item-btn。主题仍写旧类名，这里把胶囊按钮和选中态补到现行类名上。 */
+.fi-sidebar-item-btn,
+.fi-topbar-item-btn {
+    border-radius: var(--radius-lg);
+}
+
+.fi-sidebar-item-btn:hover,
+.fi-topbar-item-btn:hover {
+    background-color: #d8dee9;
+}
+
+.dark .fi-sidebar-item-btn:hover,
+.dark .fi-topbar-item-btn:hover {
+    background-color: rgb(255 255 255 / 5%);
+}
+
+.fi-sidebar-item.fi-active .fi-sidebar-item-btn,
+.fi-topbar-item.fi-active .fi-topbar-item-btn {
+    background-color: #eceff4;
+}
+
+.dark .fi-sidebar-item.fi-active .fi-sidebar-item-btn,
+.dark .fi-topbar-item.fi-active .fi-topbar-item-btn {
+    background-color: rgb(255 255 255 / 5%);
+}
+
+.fi-sidebar-item.fi-active .fi-sidebar-item-icon,
+.fi-sidebar-item.fi-active .fi-sidebar-item-label,
+.fi-topbar-item.fi-active .fi-topbar-item-icon,
+.fi-topbar-item.fi-active .fi-topbar-item-label {
+    color: var(--primary-800);
+}
+
+.dark .fi-sidebar-item.fi-active .fi-sidebar-item-label,
+.dark .fi-topbar-item.fi-active .fi-topbar-item-label {
+    color: var(--primary-400);
+}
+
+.fi-tabs-item.fi-active {
+    background-color: var(--primary-100);
+}
+
+.fi-tabs-item.fi-active .fi-tabs-item-label {
+    color: var(--color-secondary-900);
+}
+
+.dark .fi-tabs-item.fi-active .fi-tabs-item-label {
+    color: var(--color-gray-100);
+}
+
+.fi-btn:not(.fi-btn-group .fi-btn) {
+    border-radius: calc(infinity * 1px);
+}
+
+.fi-btn-group {
+    border-radius: calc(infinity * 1px);
+}
+
+.fi-btn-group > .fi-btn:first-of-type {
+    border-start-start-radius: calc(infinity * 1px);
+    border-end-start-radius: calc(infinity * 1px);
+}
+
+.fi-btn-group > .fi-btn:last-of-type {
+    border-start-end-radius: calc(infinity * 1px);
+    border-end-end-radius: calc(infinity * 1px);
+}
+
+.fi-btn.fi-color-primary {
+    background-color: #88c0d0;
+    color: var(--primary-950);
+}

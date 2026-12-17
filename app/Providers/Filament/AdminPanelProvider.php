@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use Andreia\FilamentNordTheme\FilamentNordThemePlugin;
 use App\Filament\Auth\EditProfile;
 use App\Filament\Pages\ProductionOverview;
 use Filament\FontProviders\LocalFontProvider;
@@ -11,7 +12,6 @@ use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
 use Filament\Panel;
 use Filament\PanelProvider;
-use Filament\Support\Colors\Color;
 use Filament\Tables\View\TablesRenderHook;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -31,14 +31,14 @@ class AdminPanelProvider extends PanelProvider
             ->default()
             ->id('admin')
             ->path('admin')
+            ->viteTheme('resources/css/filament/admin/theme.css')
             ->brandName(config('app.name'))
             // 矢量图标随主色绘制；不支持SVG的浏览器回退到根目录favicon.ico。
             ->favicon(asset('favicon.svg'))
             ->login()
             ->profile(EditProfile::class)
-            ->colors([
-                'primary' => Color::Amber,
-            ])
+            // Nord 极光色板：霜蓝主色、雪灰背景、极夜深色。中文仍用系统黑体，不改回 Inter。
+            ->plugin(FilamentNordThemePlugin::make())
             // 中文界面用系统黑体，拉丁字母和汉字同一套字形；不再加载只含拉丁字母的 Inter。
             ->font('PingFang SC', provider: LocalFontProvider::class)
             ->serifFont('Songti SC', provider: LocalFontProvider::class)
