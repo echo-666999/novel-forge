@@ -18,7 +18,8 @@ use JsonException;
 
 /**
  * 复盘（新书冻结 generation_config.plan_review，大纲计划启动时冻结到 config.plan_review）：
- * - 生成下一单元章纲时带上前一单元的摘要和落点检查；实际结局与计划不同时，从实际结局接上。
+ * - 生成下一段章纲时带上最近一个已经写完的单元的摘要和落点检查；实际结局与计划不同时，从实际结局接上。
+ *   章纲领先一个尚未写的单元时，用的仍是再往前那个已经写完的单元。
  * - 一卷写完后对照粗卷纲给出后续各卷的调整建议；作者确认后另存冻结版本，只改还没写到的卷，已提交章位不变。
  */
 final class PlanReview
@@ -41,7 +42,7 @@ final class PlanReview
         return self::frozen($config) && MasterOutline::units($config) && StorySummaries::frozen($config);
     }
 
-    /** 下一单元章纲要吸收的前一单元：本批正好从新单元开头写，且上一单元已经全部正式提交、有摘要。没有时为 null。
+    /** 下一段章纲要吸收的已写单元：本批正好从新单元开头写。紧挨着的上一单元已全部提交时用它；章纲还领先一个尚未写的单元时，用最近一个已经写完且有摘要的单元。没有时为 null。
      * @param  array<string, mixed>|null  $config  大纲计划冻结的配置
      * @return array{unit: array<string, mixed>, summary: string, ending_state: string, carry_over: list<string>, landing: ?array{achievement: string, reason: string, planned_ending: string}}|null
      */
@@ -52,8 +53,28 @@ final class PlanReview
         }
         $structure = app(StoryStructure::class);
         $unit = $structure->unitAt($novel, $start);
-        $previous = $structure->unitAt($novel, $start - 1);
-        if ($unit === null || $previous === null || (int) $unit['start'] !== $start || (int) $novel->chapters_done < (int) $previous['end']) {
+        if ($unit === null || (int) $unit['start'] !== $start) {
+            return null;
+        }
+        $previous = null;
+        $cursor = $start - 1;
+        while ($cursor >= 1) {
+            $candidate = $structure->unitAt($novel, $cursor);
+            if ($candidate === null) {
+                return null;
+            }
+            $candidateStart = (int) $candidate['start'];
+            if ((int) $novel->chapters_done >= (int) $candidate['end']) {
+                $previous = $candidate;
+                break;
+            }
+            $nextCursor = $candidateStart - 1;
+            if ($candidateStart <= 1 || $nextCursor >= $cursor) {
+                return null;
+            }
+            $cursor = $nextCursor;
+        }
+        if ($previous === null) {
             return null;
         }
         $summary = app(StorySummaries::class)->current($novel, 'unit', (int) $previous['start'], (int) $previous['end']);
@@ -72,14 +93,15 @@ final class PlanReview
     /** 章纲指令：有上一单元复盘时，从实际结局接上。 */
     public static function outlineInstructions(): string
     {
-        return "\n单元复盘：unit_review是上一个已经写完的单元。summary、ending_state、carry_over按正式正文写成，landing.achievement为reached、partial或missing，表示计划的结束状态有没有写到。"
+        return "\n单元复盘：unit_review是最近一个已经写完的单元。summary、ending_state、carry_over按正式正文写成，landing.achievement为reached、partial或missing，表示计划的结束状态有没有写到。"
+            .'本批与这份复盘之间如果还有已生成、尚未写正文的章纲，那些章仍在已有章纲里，不要把它们当成已经发生。'
             .'本单元章纲从这里的实际结局接上。landing不是reached，或摘要和unit.planned_ending不一致时，不要按过时的计划结束状态往下写，把已经发生的偏差写进本单元的目标和冲突。';
     }
 
-    /** 章纲用户提示前缀：本批带有上一单元复盘时加在冻结输入前面。 */
+    /** 章纲用户提示前缀：本批带有已写单元复盘时加在冻结输入前面。 */
     public static function outlinePromptPrefix(): string
     {
-        return '本批若是新单元的开头，unit_review是上一单元按正式正文写的摘要和落点检查；实际结局与计划不同时，从实际结局接上，不要按过时的结束状态往下写。';
+        return '本批若是新单元的开头，unit_review是最近一个已经写完的单元按正式正文写的摘要和落点检查；它和本批之间若还有已生成、尚未写正文的章纲，那些章仍在已有章纲里。实际结局与计划不同时，从实际结局接上，不要按过时的结束状态往下写。';
     }
 
     /** 已写完、还没有待确认或已采纳复盘的卷。

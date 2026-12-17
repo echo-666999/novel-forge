@@ -2,17 +2,23 @@
 
 namespace Tests\Feature;
 
+use App\Enums\NovelStatus;
 use App\Filament\Resources\Novels\Pages\VolumeReviewPlan;
 use App\Jobs\GenerateVolumeReviewJob;
 use App\Models\Chapter;
+use App\Models\ChapterGenerationRun;
+use App\Models\ChapterVersion;
 use App\Models\Novel;
+use App\Models\NovelOutlinePlan;
 use App\Models\NovelSettingConfirmation;
+use App\Models\ProductionRun;
 use App\Models\StoryStructureVersion;
 use App\Models\StorySummary;
 use App\Models\User;
 use App\Models\VolumePlanReview;
 use App\Services\Ai\OutlineGenerationAgent;
 use App\Services\Ai\TextRequestOptions;
+use App\Services\Pipeline\ChapterProductionStepper;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\OutlineGenerationService;
@@ -23,6 +29,8 @@ use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use Livewire\Livewire;
@@ -53,6 +61,9 @@ class PlanReviewTest extends TestCase
     {
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
         B04ContentTest::clearFixtures();
+        if (Schema::hasTable('production_runs')) {
+            DB::table('production_runs')->delete();
+        }
         parent::tearDown();
     }
 
@@ -185,7 +196,7 @@ class PlanReviewTest extends TestCase
         $this->assertStringContainsString('从这里的实际结局接上', $withReview);
         $this->assertStringContainsString('把已经发生的偏差写进本单元的目标和冲突', $withReview);
         $this->assertStringNotContainsString('单元复盘', (new OutlineGenerationAgent(TextRequestOptions::outline(0.7, 11, 20, 30, 180)))->instructions());
-        $this->assertSame('本批若是新单元的开头，unit_review是上一单元按正式正文写的摘要和落点检查；实际结局与计划不同时，从实际结局接上，不要按过时的结束状态往下写。', PlanReview::outlinePromptPrefix());
+        $this->assertSame('本批若是新单元的开头，unit_review是最近一个已经写完的单元按正式正文写的摘要和落点检查；它和本批之间若还有已生成、尚未写正文的章纲，那些章仍在已有章纲里。实际结局与计划不同时，从实际结局接上，不要按过时的结束状态往下写。', PlanReview::outlinePromptPrefix());
 
         $options = TextRequestOptions::volumeReview(1, 20);
         $this->assertTrue($options->isStructured());
@@ -194,6 +205,81 @@ class PlanReviewTest extends TestCase
         $this->assertSame(['start' => 1, 'end' => 20], $options->toArray()['volume']);
         $this->expectException(InvalidArgumentException::class);
         TextRequestOptions::volumeReview(5, 4);
+    }
+
+    /** 章纲领先一个尚未写的单元时，复盘用再往前那个已经写完的单元；紧挨着的单元已经提交时仍用它，没有摘要则为空。 */
+    public function test_unit_review_uses_the_latest_written_unit_across_an_unwritten_lead(): void
+    {
+        $novel = $this->book(10);
+        $this->summary($novel);
+        $review = app(PlanReview::class)->unitReview($novel, 21, $this->planConfig());
+        $this->assertSame([1, 10, '执照没办下来，摊子已经开张。'], [$review['unit']['start'], $review['unit']['end'], $review['ending_state']]);
+
+        $novel->update(['chapters_done' => 20]);
+        $this->assertNull(app(PlanReview::class)->unitReview($novel->refresh(), 21, $this->planConfig()));
+
+        StorySummary::factory()->create([
+            'novel_id' => $novel->id, 'scope' => 'unit', 'start_chapter' => 11, 'end_chapter' => 20, 'title' => '站稳',
+            'summary' => '摊子站稳了。', 'ending_state' => '摊子站稳了。', 'carry_over' => [],
+        ]);
+        $later = app(PlanReview::class)->unitReview($novel->refresh(), 21, $this->planConfig());
+        $this->assertSame([11, 20], [$later['unit']['start'], $later['unit']['end']]);
+    }
+
+    /** 自动生产开写最后一个已有章纲的单元前，先补刚写完的单元摘要，再去生成下一段章纲。 */
+    public function test_production_summarizes_the_finished_unit_before_the_next_outline(): void
+    {
+        $novel = Novel::factory()->create([
+            'target_chapters' => 6,
+            'status' => NovelStatus::Paused,
+            'max_execution_count' => 20,
+            'generation_config' => [
+                'model' => 'gpt-4.1-mini',
+                'plan_review' => PlanReview::VERSION,
+                'unit_rolling' => MasterOutline::UNIT_VERSION,
+                'story_summary' => StorySummaries::VERSION,
+            ],
+        ]);
+        $arc = fn (string $title, int $start, int $end, string $ending): array => [
+            'title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'的目标',
+            'turning_point' => '转折', 'climax' => '高潮', 'ending_state' => $ending,
+        ];
+        app(StoryStructure::class)->save($novel->id, User::firstOrFail(), [[
+            ...$arc('第一卷', 1, 6, '本卷结束'),
+            'arcs' => [$arc('起摊', 1, 2, '计划拿到执照'), $arc('站稳', 3, 4, '摊子站稳'), $arc('邻镇', 5, 6, '邻镇站稳')],
+        ]], true, '测试分卷', null);
+        $novel->update(['chapters_done' => 2]);
+        foreach ([1, 2] as $number) {
+            $body = ChapterGenerationRun::factory()->create();
+            $body->chapter->update(['novel_id' => $novel->id, 'number' => $number, 'title' => '第'.$number.'章']);
+            $version = ChapterVersion::factory()->create(['run_id' => $body->id]);
+            $body->chapter->update(['formal_version_id' => $version->id]);
+        }
+        $plan = NovelOutlinePlan::factory()->create([
+            'novel_id' => $novel->id,
+            'status' => 'volume_ready',
+            'next_chapter' => 5,
+            'outline_through' => 4,
+            'target_chapters' => 6,
+            'config' => ['model' => 'gpt-4.1-mini', 'unit_rolling' => MasterOutline::UNIT_VERSION, 'plan_review' => PlanReview::VERSION, 'enable_fine_outline' => true],
+        ]);
+        $run = ProductionRun::factory()->create([
+            'novel_id' => $novel->id, 'status' => 'running', 'step' => 'content',
+            'start_chapter' => 1, 'chapter_limit' => 4, 'artifacts' => ['chapter_number' => 3],
+        ]);
+        config(['ai.providers.openai.key' => 'sk-plan-review-isolated', 'ai.providers.openai.url' => 'https://api.openai.com/v1']);
+        Http::fake(['https://api.openai.com/v1/responses' => Http::response(B02SettingTest::response(json_encode([
+            'summary' => '执照没办下来，摊子先开了。', 'ending_state' => '摊子已经开张。', 'carry_over' => ['工商还在等通知'],
+        ], JSON_UNESCAPED_UNICODE)))]);
+
+        $artifacts = app(ChapterProductionStepper::class)->perform($run, $novel->refresh(), User::firstOrFail(), $run->artifacts);
+
+        $this->assertSame('outline', $run->step);
+        $this->assertSame('pending', $plan->fresh()->status);
+        $this->assertArrayHasKey('summary_id', $artifacts['summaries_checked']['3'][0]);
+        $review = app(PlanReview::class)->unitReview($novel->refresh(), 5, $plan->fresh()->config);
+        $this->assertSame([1, 2, '摊子已经开张。'], [$review['unit']['start'], $review['unit']['end'], $review['ending_state']]);
+        Http::assertSentCount(1);
     }
 
     /** 大纲计划启动时才抄上复盘标记；旧书没有这个标记，已启动的计划也不会补。 */

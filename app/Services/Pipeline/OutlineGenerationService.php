@@ -272,7 +272,7 @@ final class OutlineGenerationService
                 'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'previous_chapters' => $previousChapters,
                 // 本批所在卷与弧的要求，以及下一卷方向；来自冻结的卷弧规划（作者可能已修改）。
                 ...($volume !== null ? ['volume_plan' => app(StoryStructure::class)->volumePlan($novel, $start, $end)] : []),
-                // 本批正好从新单元开头写，且上一单元已全部提交并有摘要时，带上实际结局；缺摘要不拦这一批。
+                // 本批正好从新单元开头写时，带上最近一个已写完且有摘要的单元；章纲领先的那个单元还没写时，用再往前一个。缺摘要不拦这一批。
                 ...(($unitReview = app(PlanReview::class)->unitReview($novel, $start, $plan->config)) === null ? [] : ['unit_review' => $unitReview]),
                 // 作者在卷弧上标了在走线索的弧，交给本批作为多线安排的依据。
                 ...($threaded && ($arcs = app(StoryStructure::class)->arcThreads($novel, $start, $end)) !== [] ? ['author_arcs' => $arcs] : []),

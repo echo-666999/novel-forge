@@ -35,18 +35,21 @@ final class ChapterProductionStepper
         switch ($run->step) {
             case 'content':
                 // 按卷滚动：本章进入已生成章节的最后一卷、还没有正文运行时，先生成下一卷的章节大纲。
+                // 下一段章纲要带上刚写完的单元，所以先补摘要再扩展；摘要失败只记下，不拦章纲。
                 $plan = $novel->outlinePlans()->latest('id')->first();
-                if ($plan !== null && ! ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->exists()
-                    && app(OutlineGenerationService::class)->needsNextVolume($plan, $number)) {
-                    app(OutlineGenerationService::class)->extendVolume($plan->id, $author->id);
-                    $artifacts['outline_plan_id'] = $plan->id;
-                    $run->step = 'outline';
-                    break;
-                }
-                // 单元或卷刚写完：开写本章前先补摘要，本章运行才能冻结它。每章只尝试一次，失败只记下，不让生产停下（缺摘要时前文仍有完整事件）。
-                if (StorySummaries::frozen($novel->generation_config) && ! isset($artifacts['summaries_checked'][(string) $number])
-                    && ! ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->exists()) {
+                $hasBody = ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->exists();
+                $extendPlan = $plan !== null && ! $hasBody && app(OutlineGenerationService::class)->needsNextVolume($plan, $number) ? $plan : null;
+                // 单元或卷刚写完：开写本章前先补摘要，本章运行和下一段章纲才能用上它。每章只尝试一次，失败只记下，不让生产停下（缺摘要时前文仍有完整事件）。
+                if (StorySummaries::frozen($novel->generation_config) && ! isset($artifacts['summaries_checked'][(string) $number]) && ! $hasBody) {
                     $artifacts['summaries_checked'][(string) $number] = $this->summarize($novel, $number);
+                    if ($extendPlan === null) {
+                        break;
+                    }
+                }
+                if ($extendPlan !== null) {
+                    app(OutlineGenerationService::class)->extendVolume($extendPlan->id, $author->id);
+                    $artifacts['outline_plan_id'] = $extendPlan->id;
+                    $run->step = 'outline';
                     break;
                 }
                 $body = ChapterGenerationRun::whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id)->where('number', $number))->latest('id')->first()
