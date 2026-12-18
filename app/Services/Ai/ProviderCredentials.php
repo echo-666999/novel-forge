@@ -49,6 +49,16 @@ final class ProviderCredentials
         }
     }
 
+    /** 该供应商当前能发请求：有密钥，且地址在官方白名单内。 */
+    public function ready(string $provider): bool
+    {
+        if ($this->status($provider)['source'] === '未配置') {
+            return false;
+        }
+
+        return in_array(rtrim((string) config("ai.providers.{$provider}.url"), '/'), self::URLS[$provider] ?? [], true);
+    }
+
     /** 当前生效密钥的来源与掩码，页面只显示掩码，不回传明文。
      * @return array{source: string, masked: ?string}
      */

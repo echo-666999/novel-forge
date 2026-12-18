@@ -7,6 +7,7 @@ use App\Models\ModelPrice;
 use App\Services\Ai\ModelPrices;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Ai\OfficialPriceFetcher;
+use App\Services\Ai\ProviderCredentials;
 use App\Services\Search\EmbeddingService;
 use BackedEnum;
 use Filament\Actions\Action;
@@ -70,12 +71,17 @@ class ManageModelPrices extends Page implements HasTable
         ]);
     }
 
-    /** 可登记的模型：后台可选的正文模型加检索用的嵌入模型。
+    /** 可登记的模型：已配置密钥的正文模型；OpenAI 密钥可用时再加上检索用的嵌入模型。
      * @return array<string, string>
      */
     public static function modelOptions(): array
     {
-        return [...ModelProfiles::options(), EmbeddingService::MODEL => '嵌入（'.EmbeddingService::MODEL.'）'];
+        $options = ModelProfiles::options();
+        if (app(ProviderCredentials::class)->ready('openai')) {
+            $options[EmbeddingService::MODEL] = '嵌入（'.EmbeddingService::MODEL.'）';
+        }
+
+        return $options;
     }
 
     /** 当前没有生效单价的可登记模型。

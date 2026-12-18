@@ -44,7 +44,7 @@ class ManageGeneralSettings extends SettingsPage
                             ->label('默认模型')
                             ->options(fn (?string $state): array => ModelProfiles::options($state))
                             ->native(false)
-                            ->helperText('可选模型来自 config/ai.php 的 models；各供应商密钥在“模型供应商”页面维护。')
+                            ->helperText('只列出已在“模型供应商”或本机环境变量中配好密钥的模型。当前已保存、但密钥还没配的模型会留在这一项里，方便原样保存。')
                             ->required(),
                         TextInput::make('temperature')
                             ->label('采样温度')

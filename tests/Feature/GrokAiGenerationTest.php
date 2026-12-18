@@ -91,6 +91,8 @@ class GrokAiGenerationTest extends TestCase
     public function test_missing_key_does_not_send(): void
     {
         config(['ai.providers.xai.key' => '']);
+        $this->assertArrayNotHasKey('grok-4.7', ModelProfiles::options());
+        $this->assertStringContainsString('尚未配置密钥', ModelProfiles::options('grok-4.7')['grok-4.7']);
         try {
             app(AiTextGenerationService::class)->generate('测试', 'real', 'grok-4.7');
             $this->fail('缺少密钥仍发出了请求');
@@ -105,6 +107,7 @@ class GrokAiGenerationTest extends TestCase
     public function test_unofficial_url_does_not_send(): void
     {
         config(['ai.providers.xai.url' => 'https://proxy.invalid/v1']);
+        $this->assertArrayNotHasKey('grok-4.7', ModelProfiles::options());
         try {
             app(AiTextGenerationService::class)->generate('测试', 'real', 'grok-4.7');
             $this->fail('非官方地址仍发出了请求');

@@ -23,6 +23,7 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
+use Filament\Schemas\Components\EmbeddedSchema;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\View as ViewComponent;
@@ -32,6 +33,7 @@ use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Validation\ValidationException;
 use UnitEnum;
 
 /** 卷与单元：卷 → 单元。每个节点标状态、进度、落点、复盘摘要，并把节奏和分卷提醒挂在所属节点上。 */
@@ -55,6 +57,13 @@ class StoryStructurePlan extends Page implements HasTable
     /** 页面名称。 */
     protected static ?string $title = '卷与单元';
 
+    /**
+     * 正在编辑的新版本。null 表示这一页只读。
+     *
+     * @var array<string, mixed>|null
+     */
+    public ?array $editor = null;
+
     /** 解析授权小说。 */
     public function mount(int|string $record): void
     {
@@ -66,6 +75,7 @@ class StoryStructurePlan extends Page implements HasTable
     public function content(Schema $schema): Schema
     {
         return $schema->components([
+            EmbeddedSchema::make('structureEditor')->visible(fn (): bool => is_array($this->editor)),
             Section::make('当前分卷')->compact()
                 ->description('章节大纲和正文按最新冻结的版本生成。每个节点标已完成、在写、已细化或只有粗纲；节奏和分卷上的问题挂在对应的卷或单元下。旧书没有分卷时，列在下面。')
                 ->headerActions([HelpHint::action('编辑、调整顺序和改章范围都另存新版本，历史版本保留。冻结的版本必须覆盖全部目标章数，单元的范围须落在所属卷内。冻结后只影响之后新建的大纲批次和章节运行，已开始的运行和已提交章节不变。')])
@@ -256,26 +266,95 @@ class StoryStructurePlan extends Page implements HasTable
         ])->emptyStateHeading('尚无分卷版本')->emptyStateDescription('草稿只保存不生效；勾选冻结且通过范围校验的版本才用于之后的生成。');
     }
 
-    /** 表单支持增加、细化、拖动顺序；服务端最终校验章范围和并发版本。 */
+    /** 在页面上展开编辑。弹窗装不下整本书的卷和单元，点开后窗口在表单画出来之前就关了。 */
     protected function getHeaderActions(): array
     {
-        return [Action::make('edit')->label('编辑并保存新版本')->fillForm(function (): array {
-            $latest = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->latest('id')->first();
+        return [Action::make('edit')->label(fn (): string => is_array($this->editor) ? '取消编辑' : '编辑并保存新版本')
+            ->color(fn (): string => is_array($this->editor) ? 'gray' : 'primary')
+            ->action(function (): void {
+                if (is_array($this->editor)) {
+                    $this->editor = null;
 
-            return ['expected_id' => $latest?->id, 'volumes' => $latest?->structure ?? [], 'freeze' => false, 'acknowledged' => false];
-        })->schema([
+                    return;
+                }
+                $latest = StoryStructureVersion::where('novel_id', $this->getRecord()->id)->latest('id')->first();
+                $this->getSchema('structureEditor')->fill([
+                    'expected_id' => $latest?->id,
+                    'volumes' => $latest?->structure ?? [],
+                    'reason' => null,
+                    'freeze' => true,
+                    'acknowledged' => false,
+                ]);
+            })];
+    }
+
+    /** 编辑区：直接改卷和单元，保存时另存一个版本。 */
+    public function structureEditor(Schema $schema): Schema
+    {
+        return $schema->statePath('editor')->components([
+            Section::make('编辑新版本')->description('改下面的卷和单元，保存后另存一个版本，旧版本还在。勾选冻结后，这一页和之后新建的大纲、正文才改用新版本；不勾选只存草稿。')
+                ->headerActions([
+                    Action::make('saveVersion')->label('保存新版本')->action(fn () => $this->saveEditor()),
+                    Action::make('cancelEdit')->label('取消')->color('gray')->action(fn () => $this->editor = null),
+                ])
+                ->schema($this->editorFields()),
+        ]);
+    }
+
+    /** 校验后另存版本。范围不合法或和已写章节冲突时留在编辑区，不写新版本。 */
+    public function saveEditor(): void
+    {
+        $editor = $this->getSchema('structureEditor')->getState();
+        $expected = $editor['expected_id'] ?? null;
+        try {
+            $version = app(StoryStructure::class)->save(
+                $this->getRecord()->id,
+                Filament::auth()->user(),
+                array_values($editor['volumes'] ?? []),
+                (bool) ($editor['freeze'] ?? false),
+                (string) ($editor['reason'] ?? ''),
+                ($expected === null || $expected === '') ? null : (int) $expected,
+            );
+        } catch (ValidationException $exception) {
+            Notification::make()->danger()->title('没有保存新版本')->body(collect($exception->errors())->flatten()->implode(' '))->send();
+
+            return;
+        }
+        $this->editor = null;
+        Notification::make()->success()->title('分卷新版本已保存')->body($version->status === 'frozen'
+            ? '版本 #'.$version->id.' 已冻结。这一页和之后新建的大纲、正文都按它。'
+            : '版本 #'.$version->id.' 先存成草稿。这一页仍显示原来的冻结版本，生成也不会改用它。')->send();
+    }
+
+    /** 卷、单元、原因和是否冻结。
+     * @return list<Hidden|Repeater|Textarea|Checkbox>
+     */
+    private function editorFields(): array
+    {
+        return [
             Hidden::make('expected_id'),
-            Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->schema([
-                ...$this->editFields(), $this->threadsField(),
-                Repeater::make('arcs')->label('单元')->minItems(1)->maxItems(100)->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
-            ])->columns(2),
-            Textarea::make('reason')->label('修订原因')->required()->maxLength(2000),
-            Checkbox::make('freeze')->label('冻结：之后生成的章节大纲和正文按此版本')->default(false),
+            Textarea::make('reason')->label('修订原因')->required()->maxLength(2000)->helperText('写清这次改了什么。保存后旧版本还在，可以对照。'),
+            Checkbox::make('freeze')->label('冻结：这一页和之后生成的章节大纲、正文按此版本')->default(true)
+                ->helperText('不勾选只存草稿。草稿出现在下面的版本记录里，这一页和之后的生成仍用现在的冻结版本。'),
             Checkbox::make('acknowledged')->label('我确认此版本；冻结不改写旧运行或已正式提交章节。')->accepted(),
-        ])->action(function (array $data): void {
-            app(StoryStructure::class)->save($this->getRecord()->id, Filament::auth()->user(), array_values($data['volumes']), (bool) ($data['freeze'] ?? false), $data['reason'], isset($data['expected_id']) ? (int) $data['expected_id'] : null);
-            Notification::make()->success()->title('分卷新版本已保存')->send();
-        })];
+            Repeater::make('volumes')->label('卷')->minItems(1)->maxItems(100)->defaultItems(0)->addActionLabel('加一卷')
+                ->itemLabel(fn (array $state): ?string => $this->nodeLabel($state))->collapsible()->schema([
+                    ...$this->editFields(), $this->threadsField(),
+                    Repeater::make('arcs')->label('单元')->minItems(1)->maxItems(100)->defaultItems(0)->addActionLabel('加一个单元')
+                        ->itemLabel(fn (array $state): ?string => $this->nodeLabel($state))->collapsible()->schema([...$this->editFields(), $this->threadsField()])->columns(2)->columnSpanFull(),
+                ])->columns(2)->columnSpanFull(),
+        ];
+    }
+
+    /** 折叠后的卷或单元标题。 */
+    private function nodeLabel(array $state): ?string
+    {
+        $title = trim((string) ($state['title'] ?? ''));
+        if ($title === '') {
+            return null;
+        }
+
+        return $title.' · 第'.($state['start'] ?? '?').'–'.($state['end'] ?? '?').'章';
     }
 
     /** 卷弧共用范围、目标、转折、高潮和结束状态字段。 */

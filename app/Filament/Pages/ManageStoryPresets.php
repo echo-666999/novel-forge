@@ -89,7 +89,17 @@ class ManageStoryPresets extends Page implements HasTable
             Action::make('samples')->label('AI 写示范段落')->icon(Heroicon::OutlinedSparkles)->visible(fn (StoryPreset $record): bool => $record->kind === 'style')
                 ->modalHeading(fn (StoryPreset $record): string => '让模型为「'.$record->name.'」起草示范段落')
                 ->modalDescription('发送 1 次模型请求，按本预设各项写 3 段原创示范，替换现有示范段落，版本号加一。费用记在“费用明细”（不属于任何一本书）。写完可以在“修改”里逐段改。')
-                ->schema([Select::make('model')->label('模型')->options(ModelProfiles::options())->native(false)->default(fn (): string => app(GeneralSettings::class)->default_model)->required()])
+                ->schema([Select::make('model')->label('模型')->options(fn (): array => ModelProfiles::options())->native(false)
+                    ->default(function (): ?string {
+                        $options = ModelProfiles::options();
+                        $default = app(GeneralSettings::class)->default_model;
+                        if (array_key_exists($default, $options)) {
+                            return $default;
+                        }
+                        $fallback = array_key_first($options);
+
+                        return is_string($fallback) ? $fallback : null;
+                    })->required()])
                 ->action(function (StoryPreset $record, array $data): void {
                     try {
                         $samples = self::draftSamples($record, $data['model']);

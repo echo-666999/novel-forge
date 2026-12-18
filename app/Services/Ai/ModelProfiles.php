@@ -37,20 +37,23 @@ final class ModelProfiles
         return self::profile($model)['provider'];
     }
 
-    /** 后台可选择的模型，键为模型标识；当前值不在列表中时一并列出，避免旧设置无法保存。
+    /** 后台可选择的模型：只含已配置密钥且地址可用的供应商。当前值不在其中时仍保留，避免旧设置无法保存。
      * @return array<string, string>
      */
     public static function options(?string $current = null): array
     {
+        $credentials = app(ProviderCredentials::class);
         $options = [];
         foreach (array_keys((array) config('ai.models', [])) as $model) {
             $profile = self::profile($model);
-            if ($profile['selectable']) {
+            if ($profile['selectable'] && $credentials->ready($profile['provider'])) {
                 $options[$model] = $profile['label'].'（'.$model.'）';
             }
         }
         if (filled($current) && ! isset($options[$current])) {
-            $options[$current] = self::profile($current)['label'].'（'.$current.'，未列入可选模型）';
+            $profile = self::profile($current);
+            $note = $profile['selectable'] && ! $credentials->ready($profile['provider']) ? '尚未配置密钥' : '未列入可选模型';
+            $options[$current] = $profile['label'].'（'.$current.'，'.$note.'）';
         }
 
         return $options;

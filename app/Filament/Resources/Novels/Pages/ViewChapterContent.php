@@ -19,6 +19,7 @@ use App\Models\IssueDisposition;
 use App\Models\NovelStage;
 use App\Models\ProductionRun;
 use App\Models\StoryEntity;
+use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\CanonicalBaselines;
 use App\Services\Pipeline\CanonicalCommitService;
 use App\Services\Pipeline\ChapterCoherence;
@@ -1176,6 +1177,14 @@ class ViewChapterContent extends Page implements HasTable
             });
     }
 
+    /** 本次改用的模型：只列出已配置密钥的模型，这次运行正在用的模型仍留在列表里。 */
+    private function modelChoice(string $label): Select
+    {
+        return Select::make('model')->label($label)->native(false)->required()
+            ->options(fn (?string $state): array => ModelProfiles::options($state))
+            ->default(fn (): ?string => data_get($this->run()?->config, 'model'));
+    }
+
     /** 按提交评审意见修订：评审问题随运行冻结，定点修订后重新检查，通过后再做一键提交；勾选整章重写时按冻结场景重写。 */
     private function reviewRevisionAction(string $name): Action
     {
@@ -1187,7 +1196,7 @@ class ViewChapterContent extends Page implements HasTable
                     ->afterStateUpdated(function (?bool $state, Set $set): void {
                         $set('request_limit', $this->recoveryCap((bool) $state));
                     }),
-                TextInput::make('model')->label('仅本次修订使用的模型')->required()->default(fn (): ?string => data_get($this->run()?->config, 'model')),
+                $this->modelChoice('仅本次修订使用的模型'),
                 TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap())->required(),
                 Textarea::make('reason')->label('修订原因')->default('根据独立提交评审修订当前候选')->required(),
                 Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
@@ -1543,7 +1552,7 @@ class ViewChapterContent extends Page implements HasTable
                         ->afterStateUpdated(function (?bool $state, Set $set): void {
                             $set('request_limit', $this->recoveryCap((bool) $state));
                         }),
-                    TextInput::make('model')->label('仅本次恢复使用的模型')->required()->default(fn (): ?string => data_get($this->run()?->config, 'model')),
+                    $this->modelChoice('仅本次恢复使用的模型'),
                     TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap())->required(),
                     Textarea::make('reason')->label('恢复原因与待解决问题')->required(),
                     Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
@@ -1560,7 +1569,7 @@ class ViewChapterContent extends Page implements HasTable
                     && $this->run()?->chapter->formal_version_id === null && ! ChapterGenerationRun::where('parent_run_id', $this->run()?->id)->exists())
                 ->modalDescription('定点修订每次只能替换问题附近的几段，跨越多段的重复或时序问题容易越修越乱。整章重写按本章冻结的细纲和最新前文重新生成完整正文，再做独立推进检查；不合格时在本运行额度内修复。旧版本与费用全部保留，不占用修订轮次。')
                 ->schema([
-                    TextInput::make('model')->label('仅本次重写使用的模型')->required()->default(fn (): ?string => data_get($this->run()?->config, 'model')),
+                    $this->modelChoice('仅本次重写使用的模型'),
                     TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap(true))->required(),
                     Textarea::make('reason')->label('重写原因')->default('定点修订多轮未解决跨段重复与时序问题，整章重写')->required(),
                     Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
