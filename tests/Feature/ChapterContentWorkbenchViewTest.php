@@ -139,12 +139,16 @@ class ChapterContentWorkbenchViewTest extends TestCase
     public function test_unsubmitted_chapter_shows_candidate_body(): void
     {
         $run = $this->createRun();
-        $run->chapter->update(['current_candidate_version_id' => $this->createVersion($run, '候选正文段落。')->id]);
+        $run->chapter->update(['current_candidate_version_id' => $this->createVersion($run, "第一段候选。\n第二段候选。")->id]);
 
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
             ->assertSee('当前正文候选')
             ->assertSee('本运行已保存的候选版本')
-            ->assertSee('候选正文段落。')
+            ->assertSeeHtml('<p style="margin:0 0 .9em;text-indent:2em">第一段候选。</p>')
+            ->assertSeeHtml('<p style="margin:0 0 .9em;text-indent:2em">第二段候选。</p>')
+            ->assertSeeHtml('max-width:none;margin-top:1rem;overflow-wrap:anywhere;line-height:1.9')
+            ->assertDontSeeHtml('max-width:42em')
+            ->assertDontSeeHtml('font-size:20px')
             ->assertDontSee('正式稿正文');
     }
 

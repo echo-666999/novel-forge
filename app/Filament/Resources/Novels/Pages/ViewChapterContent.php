@@ -75,6 +75,7 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Facades\Schema as DatabaseSchema;
+use Illuminate\Support\HtmlString;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Livewire\Attributes\Url;
@@ -491,7 +492,9 @@ class ViewChapterContent extends Page implements HasTable
                             $this->candidate()?->run_id === $this->run()?->id => '本运行已保存的候选版本',
                             default => '保留的源版本；新扩写候选保存后才切换',
                         }),
-                        TextEntry::make('body')->label('正文')->state(fn (): ?string => $this->displayedVersion()?->body)->extraAttributes(['style' => 'white-space: pre-wrap; line-height: 1.9']),
+                        TextEntry::make('body')->label('正文')->state(fn (): ?string => $this->displayedVersion()?->body)
+                            ->formatStateUsing(fn (?string $state): HtmlString => ReadChapter::prose($state))
+                            ->extraAttributes(['style' => 'max-width:none;margin-top:1rem;overflow-wrap:anywhere;line-height:1.9']),
                         TextEntry::make('count')->label('正文可见非空白字符数')->state(fn (): ?int => $this->displayedVersion()?->character_count),
                         RepeatableEntry::make('readability')->label('可读性指标')->state(fn (): array => $this->readabilityRows())->placeholder('尚无正文')
                             ->helperText('对白低于'.round(100 * ContentReadabilityMetrics::MIN_DIALOGUE_SHARE).'%或流程词每千字超过'.ContentReadabilityMetrics::MAX_PROCESS_DENSITY.'时自动送修订；其余指标只作观察。')->schema([

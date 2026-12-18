@@ -92,6 +92,17 @@ class ReadChapter extends Page
         return ChapterVersion::where('chapter_id', $chapter?->id)->findOrFail($id);
     }
 
+    /** 正文按段落排版：每段首行缩进，先转义，不渲染作者或模型 HTML。字号由调用方自己决定。 */
+    public static function prose(?string $body): HtmlString
+    {
+        $paragraphs = collect(preg_split('/\R/u', $body ?? ''))
+            ->filter(fn (string $paragraph): bool => trim($paragraph) !== '')
+            ->map(fn (string $paragraph): string => '<p style="margin:0 0 .9em;text-indent:2em">'.e(trim($paragraph)).'</p>')
+            ->implode('');
+
+        return new HtmlString($paragraphs);
+    }
+
     /** 正文按段落排版并自动转义；版本、字数与阅读状态压成标题下一排标签，历史记录不暴露其他账号私有阅读备注。 */
     public function content(Schema $schema): Schema
     {
@@ -109,9 +120,7 @@ class ReadChapter extends Page
                             ->tooltip('阅读标记只记录你读完此版本，不代表验收通过或正式提交批准。'),
                     ])->extraAttributes(['style' => 'flex-wrap: wrap']),
                     TextEntry::make('body')->hiddenLabel()->state(fn (): ?string => $this->version()?->body)->placeholder('本章尚无正文，请先在工作台生成候选。')
-                        // 每个原文段落独立成段并首行缩进；正文先完整转义，不渲染任何作者或模型 HTML。
-                        ->formatStateUsing(fn (?string $state): HtmlString => new HtmlString(collect(preg_split('/\R/u', $state ?? ''))->filter(fn (string $paragraph): bool => trim($paragraph) !== '')
-                            ->map(fn (string $paragraph): string => '<p style="margin:0 0 .9em;text-indent:2em">'.e(trim($paragraph)).'</p>')->implode('')))
+                        ->formatStateUsing(fn (?string $state): HtmlString => self::prose($state))
                         ->extraAttributes(fn (): array => ['style' => 'max-width:42em;margin:1rem auto 0;overflow-wrap:anywhere;line-height:1.9;font-size:'.(in_array($this->fontSize, [16, 20, 24, 28], true) ? $this->fontSize : 20).'px']),
                 ]),
             Section::make('正文区段对照')->compact()->description('旧版为选择的对照版本，新版为当前阅读版本；未变化的段落默认折叠。')->visible(fn (): bool => $this->compareVersionId !== null)->schema([
