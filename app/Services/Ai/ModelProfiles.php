@@ -21,6 +21,7 @@ final class ModelProfiles
             'provider' => (string) ($profile['provider'] ?? match (true) {
                 str_starts_with($model, 'deepseek-') => 'deepseek',
                 str_starts_with($model, 'claude-') => 'anthropic',
+                str_starts_with($model, 'grok-') => 'xai',
                 default => 'openai',
             }),
             'selectable' => (bool) ($profile['selectable'] ?? false),

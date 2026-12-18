@@ -26,6 +26,12 @@ return [
             'key'    => env('ANTHROPIC_API_KEY'),
             'url'    => env('ANTHROPIC_URL', 'https://api.anthropic.com/v1'),
         ],
+        // Grok 使用 SDK 的 xAI 驱动（Responses 协议）。推理不能关闭，适配器固定为 low。
+        'xai' => [
+            'driver' => 'xai',
+            'key'    => env('XAI_API_KEY'),
+            'url'    => env('XAI_URL', 'https://api.x.ai/v1'),
+        ],
     ],
     // 模型配置：供应商、可选性与能力在新运行创建时冻结进运行配置，旧运行不受修改影响。
     // extended_output_tokens：正文、修订、复查可用的扩展输出容量（含推理），空值表示保持8192，最大32768。
@@ -97,6 +103,14 @@ return [
             'label'                  => 'GPT-4.1 Mini',
             'provider'               => 'openai',
             'selectable'             => true
+        ],
+        // 官方文本模型（2026-12-07 文档）。推理不能关闭，默认 high；请求里固定 low。输出上限含推理。
+        'grok-4.7' => [
+            'label'                  => 'Grok 4.7',
+            'provider'               => 'xai',
+            'selectable'             => true,
+            'extended_output_tokens' => 32768,
+            'review_reasoning'       => 'low',
         ],
         // 历史验收曾返回 model_not_found，仅保留供旧记录识别，不再提供选择。
         'gpt-4' => [

@@ -7,6 +7,7 @@ use App\Models\StoryPreset;
 use App\Services\Ai\CostForecast;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\CreateNovelService;
+use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\StageModels;
 use App\Settings\GeneralSettings;
@@ -14,11 +15,11 @@ use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
-use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
+use Filament\Schemas\Components\View;
 use Filament\Schemas\Components\Wizard\Step;
 
 /** 建书向导：创意输入 → 篇幅 → 生产方式 → 确认启动。运行字段不进入作者输入，模拟流程只保留给命令行自检。 */
@@ -110,45 +111,76 @@ class NovelForm
                     ->default(ReviewStrictness::Loose->value)->required()->helperText('决定提交评审拦下哪些问题。没拦下的问题仍会列在章节页，可以事后手改。之后可在小说页修改。'),
             ]),
             Step::make('确认启动')->schema([
-                TextEntry::make('summary')->label('即将启动')->state(fn (Get $get): array => self::summary($get))->listWithLineBreaks(),
-                TextEntry::make('cost_notice')->hiddenLabel()->state('启动后会立即调用模型并产生费用。当前未配置模型单价，金额会显示为“未知”，不代表免费。所有请求和失败都会记录在“费用明细”。'),
+                Section::make('即将启动')->schema([
+                    View::make('filament.resources.novels.partials.launch-summary')
+                        ->viewData(fn (Get $get): array => self::summary($get)),
+                ]),
             ]),
         ];
     }
 
-    /** 启动前的冻结配置摘要与预计请求次数。
-     * @return list<string>
+    /** 启动前的确认摘要：按组给出标签、值和补充说明。
+     * @return array{groups: list<array{title: string, rows: list<array{label: string, value: string, note?: string}>}>, notice: string}
      */
     public static function summary(Get $get): array
     {
         $chapters = (int) $get('target_chapters');
-        $mode = $get('production_mode') ?? 'manual';
+        $mode = (string) ($get('production_mode') ?? 'manual');
         $model = $get('automatic_model') ?: app(GeneralSettings::class)->default_model;
         $batches = OutlineGenerationService::batchCount(max(1, $chapters));
-        $lines = [
-            '书名：'.($get('title') ?: '（未填写）'),
-            '篇幅：'.$chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字',
-            '生产方式：'.(self::MODES[$mode] ?? $mode),
-            '题材与文风：'.(StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包').' · '.(StoryPreset::options('style')[$get('style_preset')] ?? '未选文风')
-                .(($elements = array_values(array_intersect_key(StoryPreset::options('genre'), array_flip((array) $get('story_elements'))))) === [] ? '' : ' · 叠加'.implode('、', $elements))
-                .(filled($get('era_preset')) ? ' · 时代资料：'.(StoryPreset::options('era')[$get('era_preset')] ?? $get('era_preset')) : ''),
-            '模型：'.$model.(($stages = self::stageModelLines($get, $model)) === '' ? '' : ' · '.$stages),
-            '评审严格度：'.(ReviewStrictness::tryFrom((string) $get('review_strictness')) ?? ReviewStrictness::Loose)->label(),
-            '预算：'.(filled($get('budget_amount')) ? $get('budget_amount').' '.$get('budget_currency') : '未设（只受执行次数上限约束）'),
+        $modeText = self::MODES[$mode] ?? $mode;
+        [$modeTitle, $modeDetail] = array_pad(explode('：', $modeText, 2), 2, '');
+        $book = [
+            ['label' => '书名', 'value' => $get('title') ?: '（未填写）'],
+            ['label' => '篇幅', 'value' => $chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字'],
+            ['label' => '题材', 'value' => StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包'],
+            ['label' => '文风', 'value' => StoryPreset::options('style')[$get('style_preset')] ?? '未选文风'],
         ];
-        $lines[] = match ($mode) {
-            'auto_first' => '预计请求：设定、设定决策约2次，大纲'.$batches.'批，第1章约5～7次；失败会自动恢复一次，再失败则停下等你处理。',
-            'auto_ten' => '预计请求：设定、设定决策约2次，大纲'.$batches.'批，前10章每章约5～7次（合计约50～70次）；失败会自动恢复一次，再失败则停下等你处理。',
-            default => '本次只发送1次设定请求；之后每一步都由你在工作台确认再启动。',
-        };
+        if (filled($get('genre'))) {
+            $book[] = ['label' => '题材补充', 'value' => (string) $get('genre')];
+        }
+        $elements = array_values(array_intersect_key(StoryPreset::options('genre'), array_flip((array) $get('story_elements'))));
+        if ($elements !== []) {
+            $book[] = ['label' => '叠加设定', 'value' => implode('、', $elements)];
+        }
+        if (filled($get('era_preset'))) {
+            $book[] = ['label' => '时代资料', 'value' => StoryPreset::options('era')[$get('era_preset')] ?? (string) $get('era_preset')];
+        }
+        $production = [
+            ['label' => '生产方式', 'value' => $modeTitle, 'note' => $modeDetail],
+            ['label' => '模型', 'value' => (string) $model],
+        ];
+        if (($stages = self::stageModelLines($get, (string) $model)) !== '') {
+            $production[] = ['label' => '各步骤', 'value' => $stages];
+        }
+        $production[] = ['label' => '评审严格度', 'value' => (ReviewStrictness::tryFrom((string) $get('review_strictness')) ?? ReviewStrictness::Loose)->label()];
+        $production[] = ['label' => '预算', 'value' => filled($get('budget_amount')) ? $get('budget_amount').' '.(self::CURRENCIES[$get('budget_currency')] ?? $get('budget_currency')) : '未设（只受执行次数上限约束）'];
         $requests = match ($mode) {
             'auto_first' => [2 + $batches + 5, 2 + $batches + 7],
             'auto_ten' => [2 + $batches + 50, 2 + $batches + 70],
             default => [1, 1],
         };
-        $lines[] = '预计费用：'.app(CostForecast::class)->range($model, $requests[0], $requests[1], $mode === 'manual' ? 4096 : 8192)['text'];
+        $forecast = app(CostForecast::class)->range((string) $model, $requests[0], $requests[1], $mode === 'manual' ? 4096 : 8192);
+        $requestNote = $requests[0] === $requests[1] ? $requests[0].'次请求' : '约'.$requests[0].'～'.$requests[1].'次请求';
+        $cost = $forecast['known']
+            ? ['label' => '预计费用', 'value' => '约'.NovelBudget::money($forecast['low'], $forecast['currency']).'～'.NovelBudget::money($forecast['high'], $forecast['currency']), 'note' => $requestNote.'。按已登记单价和该模型历史平均用量估算，上限按输出上限计；实际以账单为准。']
+            : ['label' => '预计费用', 'value' => '金额无法估算', 'note' => $requestNote.'。模型'.$model.'尚未登记单价，不代表免费，可在“模型单价”登记。'];
 
-        return $lines;
+        return [
+            'groups' => [
+                ['title' => '这本书', 'rows' => $book],
+                ['title' => '生产安排', 'rows' => $production],
+                ['title' => '本次启动', 'rows' => [
+                    ['label' => '这一步', 'value' => match ($mode) {
+                        'auto_first' => '设定、设定决策约2次，大纲'.$batches.'批，第1章约5～7次。失败会自动恢复一次，再失败则停下等你处理。',
+                        'auto_ten' => '设定、设定决策约2次，大纲'.$batches.'批，前10章每章约5～7次（合计约50～70次）。失败会自动恢复一次，再失败则停下等你处理。',
+                        default => '只发送1次设定请求。之后每一步都由你在工作台确认再启动。',
+                    }],
+                    $cost,
+                ]],
+            ],
+            'notice' => '启动后会立即调用模型并产生费用。所有请求和失败都会记录在“费用明细”。',
+        ];
     }
 
     /** 各步骤模型的选择框，字段为 stage_models.<步骤>；建书向导与小说页共用。
@@ -172,7 +204,7 @@ class NovelForm
             }
         }
 
-        return implode(' · ', $parts);
+        return implode("\n", $parts);
     }
 
     /** 统一正整数边界与中文反馈，JSON 内的数值在应用服务中转换为整数。 */

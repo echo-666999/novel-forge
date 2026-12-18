@@ -14,10 +14,11 @@ final class ProviderCredentials
         'openai' => ['https://api.openai.com/v1'],
         'deepseek' => ['https://api.deepseek.com', 'https://api.deepseek.com/v1'],
         'anthropic' => ['https://api.anthropic.com/v1'],
+        'xai' => ['https://api.x.ai/v1'],
     ];
 
     /** 各供应商的显示名称。 */
-    public const LABELS = ['openai' => 'OpenAI', 'deepseek' => 'DeepSeek', 'anthropic' => 'Claude'];
+    public const LABELS = ['openai' => 'OpenAI', 'deepseek' => 'DeepSeek', 'anthropic' => 'Claude', 'xai' => 'Grok'];
 
     /** 环境变量中的原始值，首次覆盖前记录。
      * @var array<string, array{key: mixed, url: mixed}>
@@ -97,6 +98,6 @@ final class ProviderCredentials
     {
         $value = is_string($value) ? trim($value) : '';
 
-        return $value === '' || in_array($value, ['sk-...', 'sk-ant-...', 'your-api-key', 'your_deepseek_api_key'], true) ? null : $value;
+        return $value === '' || in_array($value, ['sk-...', 'sk-ant-...', 'xai-...', 'your-api-key', 'your_deepseek_api_key', 'your_xai_api_key'], true) ? null : $value;
     }
 }

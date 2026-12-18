@@ -184,7 +184,9 @@ class BudgetAndPricingTest extends TestCase
         $this->price();
         Livewire::test(CreateNovel::class)->fillForm([...B02SettingTest::input(), 'production_mode' => 'manual', 'budget_amount' => '5', 'budget_currency' => 'CNY',
             'creative_brief' => ['target_readers' => '成年读者', 'forbidden_content' => '不写穿越和重生', 'style' => '', 'selling_points' => null, 'ending_preference' => '主线必须解决']])
-            ->assertSee('预计费用')->call('create')->assertHasNoFormErrors();
+            ->assertSee('灯塔来信')->assertSee('逐章确认（推荐）')->assertSee('预计费用')->assertSee('¥')
+            ->assertDontSee('当前未配置模型单价')->assertSeeHtml('class="nf-launch"')
+            ->call('create')->assertHasNoFormErrors();
         $novel = Novel::sole();
         $this->assertSame(['target_readers' => '成年读者', 'forbidden_content' => '不写穿越和重生', 'ending_preference' => '主线必须解决'], $novel->creative_brief);
         $this->assertSame(['5.00000000', 'CNY'], [$novel->budget_amount, $novel->budget_currency]);

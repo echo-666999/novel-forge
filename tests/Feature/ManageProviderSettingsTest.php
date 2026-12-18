@@ -32,8 +32,8 @@ class ManageProviderSettingsTest extends TestCase
         $this->app->forgetInstance(ProviderCredentials::class);
         // 设置迁移会按本机环境变量初始化密钥，测试先清空，只使用下面的假密钥。
         $settings = app(ProviderSettings::class);
-        $settings->fill(['openai_api_key' => null, 'deepseek_api_key' => null, 'anthropic_api_key' => null, 'openai_url' => 'https://api.openai.com/v1', 'deepseek_url' => 'https://api.deepseek.com', 'anthropic_url' => 'https://api.anthropic.com/v1'])->save();
-        config(['ai.providers.openai.key' => 'sk-env-openai-000011112222', 'ai.providers.deepseek.key' => null, 'ai.providers.deepseek.url' => 'https://api.deepseek.com']);
+        $settings->fill(['openai_api_key' => null, 'deepseek_api_key' => null, 'anthropic_api_key' => null, 'xai_api_key' => null, 'openai_url' => 'https://api.openai.com/v1', 'deepseek_url' => 'https://api.deepseek.com', 'anthropic_url' => 'https://api.anthropic.com/v1', 'xai_url' => 'https://api.x.ai/v1'])->save();
+        config(['ai.providers.openai.key' => 'sk-env-openai-000011112222', 'ai.providers.deepseek.key' => null, 'ai.providers.deepseek.url' => 'https://api.deepseek.com', 'ai.providers.xai.key' => null, 'ai.providers.xai.url' => 'https://api.x.ai/v1']);
         app(ProviderCredentials::class)->apply();
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actingAs(User::factory()->create());
@@ -90,5 +90,16 @@ class ManageProviderSettingsTest extends TestCase
         $this->assertSame(['sk-ant-admin-99990000', 'https://api.anthropic.com/v1'], [config('ai.providers.anthropic.key'), config('ai.providers.anthropic.url')]);
         $this->assertStringNotContainsString('sk-ant-admin', DB::table('settings')->where('group', 'providers')->where('name', 'anthropic_api_key')->value('payload'));
         Http::assertSent(fn ($request): bool => $request->hasHeader('x-api-key', 'sk-ant-admin-99990000') && $request->hasHeader('anthropic-version', '2023-06-01') && ! $request->hasHeader('Authorization'));
+    }
+
+    /** Grok 分区：密钥加密保存后生效，连接测试使用 Bearer 访问官方模型列表。 */
+    public function test_grok_key_is_saved_and_checked_with_bearer_token(): void
+    {
+        Http::fake(['api.x.ai/v1/models' => Http::response(['data' => [['id' => 'grok-4.7']]])]);
+        Livewire::test(ManageProviderSettings::class)->assertSee('Grok')->fillForm(['xai_api_key' => 'xai-admin-11112222'])->call('save')->assertHasNoFormErrors()
+            ->callAction(['name' => 'check_xai', 'context' => ['schemaComponent' => 'form.xai_api_key']])->assertNotified('Grok 密钥有效，可用模型 1 个。');
+        $this->assertSame(['xai-admin-11112222', 'https://api.x.ai/v1'], [config('ai.providers.xai.key'), config('ai.providers.xai.url')]);
+        $this->assertStringNotContainsString('xai-admin', DB::table('settings')->where('group', 'providers')->where('name', 'xai_api_key')->value('payload'));
+        Http::assertSent(fn ($request): bool => $request->url() === 'https://api.x.ai/v1/models' && $request->hasHeader('Authorization', 'Bearer xai-admin-11112222'));
     }
 }

@@ -71,7 +71,7 @@
         line-height: 1.8;
     }
 
-    .fi-body :where(.nf-otree, .nf-vol, .nf-setting, .nf-scene, .nf-outline, .nf-prompt, .nf-fields, .nf-diff, .nf-hl) {
+    .fi-body :where(.nf-otree, .nf-vol, .nf-setting, .nf-scene, .nf-outline, .nf-prompt, .nf-fields, .nf-diff, .nf-hl, .nf-launch) {
         font-size: 0.9375rem;
         line-height: 1.8;
         letter-spacing: 0.015em;

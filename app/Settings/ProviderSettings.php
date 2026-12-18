@@ -19,6 +19,10 @@ class ProviderSettings extends BaseSettings
 
     public string $anthropic_url = 'https://api.anthropic.com/v1';
 
+    public ?string $xai_api_key = null;
+
+    public string $xai_url = 'https://api.x.ai/v1';
+
     /** 设置分组。 */
     public static function group(): string
     {
@@ -30,6 +34,6 @@ class ProviderSettings extends BaseSettings
      */
     public static function encrypted(): array
     {
-        return ['openai_api_key', 'deepseek_api_key', 'anthropic_api_key'];
+        return ['openai_api_key', 'deepseek_api_key', 'anthropic_api_key', 'xai_api_key'];
     }
 }
