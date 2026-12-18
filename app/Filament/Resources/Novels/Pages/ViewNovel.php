@@ -10,6 +10,7 @@ use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Schemas\NovelForm;
 use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
+use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\ProductionRun;
 use App\Models\User;
@@ -248,8 +249,8 @@ class ViewNovel extends ViewRecord
                     Checkbox::make('accept_request')->label('我确认按上述批次数和剩余额度调用真实模型，产生费用；失败即停。')->accepted(),
                 ])
                 ->action(function (array $data): void {
-                    $plan = app(OutlineGenerationService::class)->start($this->getRecord(), (int) $data['confirmation_id'], Filament::auth()->user());
-                    Notification::make()->title('计划状态：'.$plan->statusLabel())->body('每批最多10章；投递未确认时请检查状态，不要重复创建。')->send();
+                    app(OutlineGenerationService::class)->start($this->getRecord(), (int) $data['confirmation_id'], Filament::auth()->user());
+                    $this->outlineNotice();
                     $this->redirect(NovelResource::getUrl(MasterOutline::frozen($this->getRecord()->generation_config) ? 'master' : 'outline', ['record' => $this->getRecord()]));
                 }),
             // 按卷滚动：当前卷和下一卷的章节大纲已生成，写到最后一卷时再生成后面一卷。
@@ -271,22 +272,33 @@ class ViewNovel extends ViewRecord
 
                         return;
                     }
-                    Notification::make()->success()->title('已开始生成下一卷章节大纲')->send();
-                    $this->getRecord()->refresh();
+                    $this->outlineNotice();
+                    $this->redirect(NovelResource::getUrl('master', ['record' => $this->getRecord()]));
                 }),
             Action::make('continueOutline')->label('继续大纲')->modalHeading('显式继续现有大纲')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->whereIn('status', ['paused', 'error'])->exists())
-                ->modalDescription('已成功章节不会重跑。未知结果须先核查费用；提高上限仅作用于本小说并记录原因。')
+                ->modalDescription(fn (): string => $this->outlineResultUnknown()
+                    ? '上一次请求没有返回结果，可能已经计费。勾选下面的确认后，只会重发这一次，已完成的全书大纲和章纲不会重跑。'
+                    : '已完成的全书大纲和章纲不会重跑。提高上限仅作用于本小说并记录原因。')
                 ->schema([
-                    Checkbox::make('confirm_unknown')->label('已核查未知调用，接受可能重复计费。')->default(false),
+                    Checkbox::make('confirm_unknown')->label('已核查未知调用，接受可能重复计费。')
+                        ->default(false)
+                        ->rules(fn (): array => $this->outlineResultUnknown() ? ['accepted'] : [])
+                        ->helperText(fn (): ?string => $this->outlineResultUnknown() ? '不勾选就不能继续。这一次可能已经计费。' : null),
                     TextInput::make('max_execution_count')->label('本小说执行上限（不自动增加）')->numeric()->integer()->minValue(1)->maxValue(2147483647)->required()->default(fn (): int => $this->getRecord()->max_execution_count),
                     Textarea::make('reason')->label('提高上限的原因')->rows(2),
                 ])
                 ->action(function (array $data): void {
                     $plan = $this->getRecord()->outlinePlans()->latest('id')->firstOrFail();
-                    $result = app(OutlineGenerationService::class)->continue($plan->id, (bool) ($data['confirm_unknown'] ?? false), (int) $data['max_execution_count'], $data['reason'] ?? null, Filament::auth()->id());
-                    Notification::make()->title('计划状态：'.$result->statusLabel())->send();
-                    $this->getRecord()->refresh();
+                    try {
+                        app(OutlineGenerationService::class)->continue($plan->id, (bool) ($data['confirm_unknown'] ?? false), (int) $data['max_execution_count'], $data['reason'] ?? null, Filament::auth()->id());
+                    } catch (ValidationException $exception) {
+                        Notification::make()->danger()->title('还不能继续')->body(collect($exception->errors())->flatten()->first() ?? '请先核查后再继续。')->send();
+
+                        return;
+                    }
+                    $this->outlineNotice();
+                    $this->redirect(NovelResource::getUrl(MasterOutline::frozen($this->getRecord()->generation_config) ? 'master' : 'outline', ['record' => $this->getRecord()]));
                 }),
         ];
         // 自动小说同样保留检索实验室及只读产物入口，推进与恢复仍经独占编排器。
@@ -310,6 +322,24 @@ class ViewNovel extends ViewRecord
             ...array_values(array_filter($actions, fn (Action $action): bool => ! in_array($action->getName(), $secondary, true))),
             ActionGroup::make($more)->label('更多')->icon('heroicon-m-ellipsis-horizontal')->button()->color('gray'),
         ];
+    }
+
+    /** 大纲请求发出后，用当前步骤的标题和说明提示作者，并让目标页自己刷新。 */
+    private function outlineNotice(): void
+    {
+        $this->getRecord()->refresh();
+        $progress = app(NovelProgressQuery::class)->for($this->getRecord());
+        Notification::make()->title($progress['headline'])->body($progress['detail'])->send();
+    }
+
+    /** 上一次大纲请求没有返回可确认的结果时，继续前必须勾选核查。与继续服务的拦截条件一致。 */
+    private function outlineResultUnknown(): bool
+    {
+        $novel = $this->getRecord();
+        $uncertain = CostLog::query()->where('novel_id', $novel->id)->whereIn('status', ['unknown', 'pending'])->exists();
+        $latest = $novel->stages()->where('stage', 'outline')->latest('id')->first();
+
+        return $uncertain || data_get($latest?->output, 'data.outcome') === 'unknown';
     }
 
     /** 确认弹窗先给一句结论，计费与额度细则放进可展开段落，原文完整保留。 */

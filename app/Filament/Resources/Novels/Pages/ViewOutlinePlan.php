@@ -8,6 +8,7 @@ use App\Models\NovelOutlinePlan;
 use App\Models\OutlineChapterRevision;
 use App\Models\StoryStructureVersion;
 use App\Services\Pipeline\FieldDiff;
+use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
 use Filament\Actions\Action;
@@ -97,6 +98,7 @@ class ViewOutlinePlan extends Page implements HasTable
     {
         return $schema->components([
             Section::make('章纲')->compact()->visible(fn (): bool => $this->display === 'tree')
+                ->extraAttributes(fn (): array => app(NovelProgressQuery::class)->for($this->getRecord())['running'] ? ['wire:poll.5s' => ''] : [])
                 ->description(fn (): string => $this->progressLine())
                 ->headerActions([Action::make('asList')->label('切换为列表')->link()->icon('heroicon-o-table-cells')->action(fn () => $this->display = 'list')])
                 ->schema([ViewComponent::make('filament.resources.novels.partials.outline-tree')->viewData(fn (): array => [
@@ -110,8 +112,13 @@ class ViewOutlinePlan extends Page implements HasTable
     private function progressLine(): string
     {
         $plan = $this->plan();
+        $line = $plan === null ? '尚未生成大纲；大纲进度见“全书”。' : '已生成 '.($plan->next_chapter - 1).' / '.$plan->target_chapters.' 章 · '.$plan->statusLabel().' · 已写到第'.$this->getRecord()->chapters_done.'章。默认展开当前单元和下一单元；已完成的单元只留一行，可用上方筛选看某一卷或某一单元。';
+        $progress = app(NovelProgressQuery::class)->for($this->getRecord());
+        if ($progress['running'] || $plan?->status === 'error') {
+            return $progress['headline'].' '.$progress['detail'].' '.$line;
+        }
 
-        return $plan === null ? '尚未生成大纲；大纲进度见“全书”。' : '已生成 '.($plan->next_chapter - 1).' / '.$plan->target_chapters.' 章 · '.$plan->statusLabel().' · 已写到第'.$this->getRecord()->chapters_done.'章。默认展开当前单元和下一单元；已完成的单元只留一行，可用上方筛选看某一卷或某一单元。';
+        return $line;
     }
 
     /** 卷、单元筛选项。没有冻结分卷的旧书不提供筛选，整表仍按原分组显示。

@@ -12,6 +12,7 @@ use App\Models\ChapterGenerationRun;
 use App\Models\ChapterSubmissionRun;
 use App\Models\Novel;
 use App\Models\NovelOutlinePlan;
+use App\Models\NovelStage;
 use App\Models\ProductionRun;
 
 /** 只读汇总一本书“在哪一步、为什么停、下一步做什么”，供工作台、列表与总览共用；不改变任何状态。 */
@@ -74,13 +75,13 @@ final class NovelProgressQuery
                 : $this->result('setting', '等你确认设定', '审阅模型生成的世界观、人物和待确认问题，修改后保存为确认版本。', action: 'confirmSetting');
         }
         if (in_array($plan->status, ['pending', 'running'], true)) {
-            return $this->result('outline', '正在生成大纲：已完成'.($plan->next_chapter - 1).'/'.$plan->target_chapters.'章', '大纲生成中，可以离开页面。', url: NovelResource::getUrl('master', ['record' => $novel]), running: true);
+            return $this->result('outline', '正在调用模型：'.$this->outlineRequest($novel, $plan), '请求已经提交，这一页会自动刷新，不必手动刷新。可以离开页面，回来时会看到结果或下一步。', url: NovelResource::getUrl('master', ['record' => $novel]), running: true);
         }
         if ($plan->status === 'paused' && $plan->stop_reason === 'master_ready') {
-            return $this->result('outline', '全书大纲与分卷已生成', '到“卷与单元”页审阅或修改分卷，然后点“继续大纲”按卷生成章节大纲。', action: 'continueOutline');
+            return $this->result('outline', '全书大纲与分卷已生成', '下一步：到“卷与单元”页审阅或修改分卷，然后点“继续大纲”。继续后会先为第一卷划分单元，再按单元生成章节大纲。', action: 'continueOutline');
         }
         if (! in_array($plan->status, NovelOutlinePlan::USABLE, true)) {
-            return $this->result('outline', '大纲已暂停：'.(ProductionFailure::detailLabel($plan->stop_reason) ?? $plan->statusLabel()), '点击“继续大纲”从断点继续，已完成的批次不会重跑。', action: 'continueOutline');
+            return $this->stoppedOutline($novel, $plan);
         }
         $pending = Chapter::where('novel_id', $novel->id)->where('number', '>', $novel->chapters_done)->orderBy('number')->first();
         if ($pending !== null) {
@@ -145,6 +146,100 @@ final class NovelProgressQuery
         }
 
         return $this->result('production', $title.'：正文生成停止', (ProductionFailure::detailLabel($body->stop_reason) ?? '').'。可在正文工作台查看原因并恢复。', url: $url);
+    }
+
+    /** 大纲停住时写出停在哪一步、模型原话，以及继续时会重做的那一次请求。
+     * @return array{step: string, headline: string, detail: string, action: ?string, url: ?string, running: bool}
+     */
+    private function stoppedOutline(Novel $novel, NovelOutlinePlan $plan): array
+    {
+        $stage = $this->latestOutlineStage($novel, $plan);
+        $what = $stage === null ? $this->outlineRequest($novel, $plan) : $this->stageRequest($stage);
+        $unknown = data_get($stage?->output, 'data.outcome') === 'unknown';
+        $headline = match ($plan->stop_reason) {
+            'batch_failed' => $what.'：'.($unknown ? '没有得到模型响应' : '没有通过'),
+            'budget_exhausted' => $what.'：预算不足，请求没有发出',
+            'execution_limit' => '执行次数已用完，大纲停在第'.$plan->next_chapter.'章前',
+            'user_paused' => '大纲已暂停，下一批从第'.$plan->next_chapter.'章起',
+            'queue_interrupted' => '大纲任务中断，先核查费用',
+            'dispatch_unconfirmed' => '大纲投递没有确认，请先核查后再继续',
+            default => '大纲已暂停：'.(ProductionFailure::detailLabel($plan->stop_reason) ?? $plan->statusLabel()),
+        };
+        $detail = match ($plan->stop_reason) {
+            'batch_failed' => trim((string) ($stage?->error_message ?? '本批失败，前面成功的部分已保留。'))
+                .' 点“继续大纲”只会重做「'.$what.'」，已完成的全书大纲和章纲不会重跑。'
+                .($unknown ? '上一次没有返回结果，可能已经计费，弹窗里要勾选“已核查未知调用”。' : ''),
+            'budget_exhausted' => '补足预算或登记单价后，点“继续大纲”再发这一次。已完成的部分会保留。',
+            'execution_limit' => '在“继续大纲”里调高本书执行总上限，并填写原因。已完成的部分会保留。',
+            'user_paused' => '点“继续大纲”从断点接着生成。已完成的批次不会重跑。',
+            'queue_interrupted' => '任务中断时结果未知。先看费用记录，再点“继续大纲”并勾选“已核查未知调用”。',
+            'dispatch_unconfirmed' => '队列可能没有收到任务，也可能已经在跑。先看全书页的请求记录，确认没有进行中的请求后再点“继续大纲”。',
+            default => '点“继续大纲”从断点继续，已完成的批次不会重跑。',
+        };
+
+        return $this->result('outline', $headline, $detail, action: 'continueOutline');
+    }
+
+    /** 正在发出或即将发出的那一次大纲请求。阶段还没领用时按计划下一步推断。 */
+    private function outlineRequest(Novel $novel, NovelOutlinePlan $plan): string
+    {
+        $stage = $this->latestOutlineStage($novel, $plan);
+        if ($stage !== null && $stage->status === StageStatus::Running) {
+            return $this->stageRequest($stage);
+        }
+        if (MasterOutline::frozen($plan->config) && $plan->roadmap === null) {
+            return '生成全书大纲与分卷';
+        }
+        if (MasterOutline::detail($plan->config) && $plan->roadmap !== null) {
+            $volume = app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
+            $done = $volume !== null && $novel->stages()->where('stage', Stage::Outline->value)->where('status', StageStatus::Completed->value)
+                ->where('input->outline_plan_id', $plan->id)->where('input->mode', 'volume_detail')->where('input->range->start', (int) $volume['start'])->exists();
+            if ($volume !== null && ! $done) {
+                return $this->volumeDetailRequest($volume);
+            }
+        }
+        $start = $plan->next_chapter;
+        $end = min($start + ($start === 1 ? (int) ($plan->config['first_batch_size'] ?? 10) : 10) - 1, $plan->target_chapters);
+        $volume = MasterOutline::frozen($plan->config) ? app(StoryStructure::class)->volumeAt($novel, $start) : null;
+        if ($volume !== null) {
+            $end = min($end, (int) $volume['end'], $plan->outline_through ?? $plan->target_chapters);
+            if (MasterOutline::units($plan->config) && ($unit = app(StoryStructure::class)->unitAt($novel, $start)) !== null) {
+                $end = min($end, (int) $unit['end']);
+            }
+        }
+
+        return '生成第'.$start.'至'.$end.'章章纲';
+    }
+
+    /** 已经领用的那一次请求，用阶段上冻结的范围，不按后来的进度重算。 */
+    private function stageRequest(NovelStage $stage): string
+    {
+        $start = (int) data_get($stage->input, 'range.start');
+        $end = (int) data_get($stage->input, 'range.end');
+        if (data_get($stage->input, 'mode') === 'master' || ($start === 0 && $end === 0)) {
+            return '生成全书大纲与分卷';
+        }
+        if (data_get($stage->input, 'mode') === 'volume_detail') {
+            return $this->volumeDetailRequest(['start' => $start, 'end' => $end, 'title' => data_get($stage->input, 'volume_detail.volume.title')]);
+        }
+
+        return '生成第'.$start.'至'.$end.'章章纲';
+    }
+
+    /** 细卷纲请求的一句说明。
+     * @param  array<string, mixed>  $volume
+     */
+    private function volumeDetailRequest(array $volume): string
+    {
+        $title = trim((string) ($volume['title'] ?? ''));
+
+        return '为第'.$volume['start'].'至'.$volume['end'].'章'.($title === '' ? '' : '「'.$title.'」').'划分单元';
+    }
+
+    /** 本计划最近一次大纲阶段。 */
+    private function latestOutlineStage(Novel $novel, NovelOutlinePlan $plan): ?NovelStage
+    {
+        return $novel->stages()->where('stage', Stage::Outline->value)->where('input->outline_plan_id', $plan->id)->latest('id')->first();
     }
 
     /** 步骤条文字：已完成 ✓、当前 ●、未开始 ○，不只依靠颜色区分。 */

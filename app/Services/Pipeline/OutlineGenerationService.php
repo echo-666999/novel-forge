@@ -129,8 +129,10 @@ final class OutlineGenerationService
                 $this->reject('提高执行上限必须填写原因。');
             }
             $switch = $this->switchModel($plan, $novel);
+            // 全书大纲走 330 秒任务，章节批次也要等满计划里的 180 秒。手动继续若改回 60 秒，章纲会在模型还没写完时被掐断，并记成“结果无法确认”。
+            $timeout = MasterOutline::frozen($plan->config) || ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60;
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $oldLimit, $newLimit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60, ...$switch]]]);
+                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $oldLimit, $newLimit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => $timeout, ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'max_execution_count' => $newLimit]);
 
             return $plan;
@@ -366,9 +368,8 @@ final class OutlineGenerationService
             $plan->stop_reason = null;
             $plan->invocation_id = (string) Str::uuid7();
         }
-        $novel->status = match ($plan->status) {
-            'pending' => NovelStatus::Pending, 'error' => NovelStatus::Error, default => NovelStatus::Paused
-        };
+        // 这一批失败仍可从断点继续，书保持暂停。整本书标成“运行异常”会让作者以为程序崩溃。
+        $novel->status = $plan->status === 'pending' ? NovelStatus::Pending : NovelStatus::Paused;
         $stageCount = $plan->config['enable_fine_outline'] ? 6 : 5;
         $novel->progress = number_format((1 + ($plan->next_chapter - 1) / $plan->target_chapters) * 100 / $stageCount, 2, '.', '');
         $plan->saveOrFail();

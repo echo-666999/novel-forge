@@ -27,6 +27,7 @@ use App\Models\User;
 use App\Services\Pipeline\ConfirmSettingService;
 use App\Services\Pipeline\ForeshadowLedger;
 use App\Services\Pipeline\MasterOutline;
+use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineExecutor;
 use App\Services\Pipeline\OutlineForeshadows;
 use App\Services\Pipeline\OutlineGenerationService;
@@ -43,6 +44,7 @@ use Filament\Facades\Filament;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\Bus;
@@ -749,6 +751,9 @@ class B03OutlineTest extends TestCase
         app(OutlineGenerationService::class)->continue($plan->id);
         $this->drain();
         $plan->refresh();
+        // 手动继续不得把全书大纲计划的 180 秒等待改成 60 秒，否则章节批次会在模型写完前被掐断。
+        $this->assertSame(180, collect($plan->control_history)->last()['timeout_seconds']);
+        $this->assertSame(180, $novel->stages()->where('stage', 'outline')->where('input->range->start', 1)->sole()->input['generation_config']['timeout_seconds']);
         $this->assertSame(['volume_ready', 'awaiting_next_volume'], [$plan->status, $plan->stop_reason]);
         $this->assertSame(46, $plan->next_chapter);
         $ranges = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->orderBy('id')->get()->map(fn ($stage): array => [$stage->input['range']['start'], $stage->input['range']['end']])->all();
@@ -775,7 +780,7 @@ class B03OutlineTest extends TestCase
 
         // 写到第二卷时生成第三卷，生成完即全部完成；其间作者改了章节大纲模型，从这一卷起改用新模型并记进操作记录。
         $novel->update(['generation_config' => [...$novel->fresh()->generation_config, 'stage_models' => ['master_outline' => 'gpt-4.1', 'outline' => 'gpt-4.1-nano']]]);
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionVisible('extendVolume')->callAction('extendVolume')->assertNotified('已开始生成下一卷章节大纲');
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionVisible('extendVolume')->callAction('extendVolume')->assertNotified('正在调用模型：生成第46至55章章纲');
         $this->assertSame(['from' => $bookModel, 'to' => 'gpt-4.1-nano'], collect($plan->refresh()->control_history)->last()['model_change']);
         $this->assertSame(70, $plan->refresh()->outline_through);
         $this->drain();
@@ -944,6 +949,55 @@ class B03OutlineTest extends TestCase
         $this->assertSame([2, 41], [$detail->input['volume_detail']['volume_number'], $detail->input['range']['start']]);
         $this->assertSame(40, collect($detail->input['previous_chapters'])->last()['chapter_number']);
         $this->assertSame([[41, 60], [61, 80]], array_map(fn (array $item): array => [$item['start'], $item['end']], StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail()->structure[1]['arcs']));
+    }
+
+    /** 全书页在请求期间自己刷新，并写明正在调用的那一步；细卷纲连接失败时书保持暂停，说明失败的那一次，继续前必须确认未知结果。 */
+    public function test_master_page_follows_the_request_and_a_dropped_connection_stays_paused(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 40, 'max_execution_count' => 20, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION, 'volume_detail' => MasterOutline::DETAIL_VERSION]]);
+        $calls = 0;
+        $master = [...self::masterOutline(40), 'volumes' => [['title' => '灯塔卷', 'start' => 1, 'end' => 40, 'goal' => '找到师父', 'opponent' => '篡改者', 'climax' => '对质', 'ending_state' => '拿到原档', 'threads_in_play' => ['A']]]];
+        Http::fake(['https://api.openai.com/v1/responses' => function () use (&$calls, $master) {
+            $calls++;
+            if ($calls === 1) {
+                return Http::response(B02SettingTest::response(json_encode($master)));
+            }
+
+            throw new ConnectionException('Connection refused');
+        }]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $page = Livewire::test(ViewMasterOutline::class, ['record' => $novel->id]);
+        $page->assertSee('正在调用模型：生成全书大纲与分卷')->assertSee('这一页会自动刷新')->assertSeeHtml('wire:poll.5s');
+        $this->drain();
+        $this->assertSame(['paused', 'master_ready'], [$plan->fresh()->status, $plan->fresh()->stop_reason]);
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('全书大纲与分卷已生成')->assertSee('下一步：到“卷与单元”页审阅')->assertDontSeeHtml('wire:poll.5s');
+        app(OutlineGenerationService::class)->continue($plan->id);
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('正在调用模型：为第1至40章「灯塔卷」划分单元')->assertSeeHtml('wire:poll.5s');
+        $this->drain();
+        $plan->refresh();
+        $novel->refresh();
+        $this->assertSame(['error', 'batch_failed', NovelStatus::Paused], [$plan->status, $plan->stop_reason, $novel->status]);
+        $progress = app(NovelProgressQuery::class)->for($novel);
+        $this->assertSame('为第1至40章「灯塔卷」划分单元：没有得到模型响应', $progress['headline']);
+        $this->assertStringContainsString('供应商请求结果无法确认', $progress['detail']);
+        $this->assertStringContainsString('已核查未知调用', $progress['detail']);
+        Livewire::test(ViewMasterOutline::class, ['record' => $novel->id])->assertSee('没有得到模型响应')->assertSee('供应商请求结果无法确认')->assertDontSee('运行异常');
+        try {
+            app(OutlineGenerationService::class)->continue($plan->id);
+            $this->fail('未知结果应先确认');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('未知', $exception->errors()['outline'][0]);
+        }
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->callAction('continueOutline', ['confirm_unknown' => false, 'max_execution_count' => $novel->max_execution_count])
+            ->assertHasActionErrors(['confirm_unknown' => 'accepted']);
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->callAction('continueOutline', ['confirm_unknown' => true, 'max_execution_count' => $novel->max_execution_count])
+            ->assertNotified('正在调用模型：为第1至40章「灯塔卷」划分单元');
+        $this->assertSame('pending', $plan->fresh()->status);
     }
 
     /** 带故事根基的设定：首批只排5章，之后每批10章。 */

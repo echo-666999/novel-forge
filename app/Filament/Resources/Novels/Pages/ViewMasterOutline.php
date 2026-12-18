@@ -7,6 +7,7 @@ use App\Models\CostLog;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
 use App\Services\Pipeline\MasterOutline;
+use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\OutlineThreads;
 use Filament\Actions\Action;
@@ -39,9 +40,6 @@ class ViewMasterOutline extends Page
     /** 列表条目间距加大，长句换行后也容易分清条目（条目自带字号行高，只能加条目间距）。 */
     private const LIST_STYLE = ['style' => 'display: flex; flex-direction: column; row-gap: .625rem'];
 
-    /** 流程交接而非故障的停止码，显示为“下一步”。 */
-    private const NEXT_STEPS = ['master_ready', 'awaiting_next_volume'];
-
     /** 每次组件请求仅查询一次计划。 */
     private bool $planResolved = false;
 
@@ -71,10 +69,19 @@ class ViewMasterOutline extends Page
         $roadmap = fn (string $key): mixed => data_get($this->plan()?->roadmap, $key);
         $link = fn (string $page, string $label): Action => Action::make('to_'.$page)->label($label)->link()->url(fn (): string => NovelResource::getUrl($page, ['record' => $this->getRecord()]));
 
+        $progress = fn (): array => app(NovelProgressQuery::class)->for($this->getRecord());
+
         return $schema->components([
-            Section::make('大纲进度')->compact()->description('规划用，不是正文；写作时以正式提交的正文为准。')
+            Section::make('大纲进度')->compact()->description('规划用，不是正文；写作时以正式提交的正文为准。调用模型时这一区会自动刷新。')
+                ->extraAttributes(fn (): array => $progress()['running'] ? ['wire:poll.5s' => ''] : [])
                 ->headerActions([$link('outline', '查看章纲 →'), $link('structure', '查看卷与单元 →')])
                 ->schema([
+                    TextEntry::make('step_headline')->hiddenLabel()->weight('bold')->size('lg')
+                        ->color(fn (): string => match ($this->plan()?->status) {
+                            'pending', 'running' => 'info', 'error' => 'danger', 'paused' => 'warning', default => 'primary'
+                        })
+                        ->state(fn (): string => $progress()['headline']),
+                    TextEntry::make('step_detail')->hiddenLabel()->state(fn (): string => $progress()['detail'])->extraAttributes(['style' => 'line-height: 1.8']),
                     Flex::make([
                         TextEntry::make('plan_status')->hiddenLabel()->badge()->grow(false)->state(fn (): string => $this->plan()?->statusLabel() ?? '尚未生成大纲')
                             ->color(fn (): string => match ($this->plan()?->status) {
@@ -89,15 +96,6 @@ class ViewMasterOutline extends Page
                                 default => '下批从第'.$this->plan()->next_chapter.'章起',
                             }),
                     ])->extraAttributes(['style' => 'flex-wrap: wrap']),
-                    TextEntry::make('stop_reason')->hiddenLabel()->weight('medium')
-                        ->color(fn (): string => in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? 'info' : 'warning')
-                        // 大纲已完成时停止码只是流程交接标记，状态标签已说明“全部完成”。
-                        ->visible(fn (): bool => filled($this->plan()?->stop_reason) && $this->plan()?->status !== 'completed')
-                        ->state(fn (): string => (in_array($this->plan()?->stop_reason, self::NEXT_STEPS, true) ? '下一步：' : '停止原因：').match ($this->plan()?->stop_reason) {
-                            'user_paused' => '作者已暂停，成功批次保留，可显式继续', 'execution_limit' => '执行额度耗尽，请显式调整后继续', 'batch_failed' => '本批失败，前面成功章节已保留', 'queue_interrupted' => '任务中断，先核查未知费用', 'dispatch_unconfirmed' => '投递未确认，请先核查状态', 'awaiting_next_stage' => '大纲完成，等待后续阶段', 'master_ready' => '全书大纲与分卷已生成：请到“卷与单元”页审阅或修改分卷，然后在概览页点“继续大纲”生成章节大纲', 'awaiting_next_volume' => '先写正文；写到已生成的最后一卷时，自动生成会接着生成下一卷，逐章写作时在概览页点“生成下一卷章节大纲”', default => (string) $this->plan()?->stop_reason
-                        }),
-                    TextEntry::make('empty')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->plan() === null)
-                        ->state('确认设定后，在概览页点“生成大纲”：先生成全书大纲与分卷，再按卷生成章节大纲。'),
                 ]),
             Section::make('故事走向')->compact()->visible(fn (): bool => filled($roadmap('whole_story_summary')))->schema([
                 TextEntry::make('roadmap')->label('全书走向')->state(fn (): ?string => $roadmap('whole_story_summary'))->extraAttributes(['style' => 'line-height: 1.8']),
