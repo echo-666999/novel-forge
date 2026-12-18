@@ -929,6 +929,23 @@ class B04ExecutionTest extends TestCase
         Http::assertSentCount(3);
     }
 
+    /** 最后一次调用结果未知时，恢复仍把同一步骤更早的具体校验问题交给下一次请求。 */
+    public function test_recovery_keeps_the_earlier_validation_error_after_an_unknown_attempt(): void
+    {
+        $this->scenario = 'schema';
+        $parent = $this->start(false);
+        $this->drain();
+        $failed = NovelStage::where('input->run_id', $parent->id)->where('status', 'failed')->sole();
+        $error = $failed->output['data']['validation_error'];
+        NovelStage::factory()->create(['novel_id' => $parent->chapter->novel_id, 'stage' => $failed->stage, 'status' => 'failed',
+            'input' => ['run_id' => $parent->id, 'step' => $failed->input['step']], 'output' => ['data' => ['outcome' => 'unknown']], 'error_message' => 'unknown']);
+
+        $child = app(ContentGenerationService::class)->recover($parent->id, User::firstOrFail(), '继续处理上次的结构问题');
+
+        $this->assertSame($error, $child->config['recovery_validation_error']);
+        $this->assertStringContainsString('section_1实际2字', $child->config['recovery_validation_error']);
+    }
+
     /** 冻结版本运行升版后仍可只读核验；旧槽位或旧文本格式的失败草稿不能逐场景修复，恢复后改为按段落列表整章重写。 */
     #[DataProvider('frozenDrafts')]
     public function test_previous_protocol_run_recovers_to_scene_slots(string $version, array $paragraphs): void

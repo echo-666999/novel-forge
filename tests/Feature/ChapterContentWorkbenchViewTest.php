@@ -2,6 +2,8 @@
 
 namespace Tests\Feature;
 
+use App\Enums\Stage;
+use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\Pages\ChapterDirectory;
 use App\Filament\Resources\Novels\Pages\ViewChapterContent;
 use App\Models\Chapter;
@@ -11,6 +13,7 @@ use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
+use App\Models\NovelStage;
 use App\Models\User;
 use App\Services\Pipeline\ContentExecutionService;
 use Filament\Facades\Filament;
@@ -350,6 +353,7 @@ class ChapterContentWorkbenchViewTest extends TestCase
 
         $page = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('首次生成')
             ->mountAction('recoverContent')->assertSet('mountedActions.0.data.request_limit', 3)
+            ->assertSet('mountedActions.0.data.reason', '响应结构或引用证据无效，原始响应已保留')
             ->set('mountedActions.0.data.rewrite', true);
         $this->assertGreaterThanOrEqual(4, $page->get('mountedActions.0.data.request_limit'));
         $page->set('mountedActions.0.data.rewrite', false)->assertSet('mountedActions.0.data.request_limit', 3);
@@ -357,6 +361,21 @@ class ChapterContentWorkbenchViewTest extends TestCase
         ChapterGenerationRun::factory()->create(['chapter_id' => $run->chapter_id, 'parent_run_id' => $run->id,
             'config' => [...$run->config, 'initial_step' => 'draft'], 'snapshot' => [...$run->snapshot, 'recovery' => ['source_version_id' => $version->id]]]);
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('整章重写');
+    }
+
+    /** 细纲失败后又有一次无法确认的调用时，恢复原因仍回填更早的具体问题，不回填空的未知结果。 */
+    public function test_recovery_reason_prefills_the_earlier_fine_outline_problem(): void
+    {
+        $run = $this->createRun();
+        $run->update(['status' => 'paused', 'stop_reason' => 'unknown', 'next_step' => 'fine']);
+        $run->chapter->novel->update(['status' => 'paused']);
+        NovelStage::factory()->create(['novel_id' => $run->chapter->novel_id, 'stage' => Stage::FineOutline, 'status' => StageStatus::Failed,
+            'input' => ['run_id' => $run->id, 'step' => 'fine'], 'output' => ['data' => ['validation_error' => '细纲最后一个场景没有写到章末钩子：半夜翻包袱']], 'error_message' => 'invalid_schema']);
+        NovelStage::factory()->create(['novel_id' => $run->chapter->novel_id, 'stage' => Stage::FineOutline, 'status' => StageStatus::Failed,
+            'input' => ['run_id' => $run->id, 'step' => 'fine'], 'output' => ['data' => ['outcome' => 'unknown']], 'error_message' => 'unknown']);
+
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->mountAction('recoverContent')
+            ->assertSet('mountedActions.0.data.reason', '细纲最后一个场景没有写到章末钩子：半夜翻包袱');
     }
 
     /** 恢复运行带来的本地段落级问题只适用于产生它的正文；正文换版后丢弃，作者与评审问题仍保留。 */

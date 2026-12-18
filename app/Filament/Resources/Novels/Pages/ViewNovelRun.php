@@ -29,13 +29,14 @@ use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Flex;
-use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
+use Filament\Schemas\Components\View;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Concerns\InteractsWithTable;
 use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Table;
+use Illuminate\Support\Carbon;
 use InvalidArgumentException;
 use UnitEnum;
 
@@ -106,19 +107,11 @@ class ViewNovelRun extends Page implements HasTable
                     '阶段尝试 '.$this->getRecord()->stages()->count().' 次',
                 ])))
                 ->schema([
-                    Grid::make(['default' => 1, 'md' => 2])->schema([
-                        TextEntry::make('count')->label('执行次数 / 上限')->state(fn (): string => $this->getRecord()->execution_count.' / '.$this->getRecord()->max_execution_count),
-                        TextEntry::make('automation_requests')->visible(fn (): bool => $this->automation() !== null)->label('本次运行真实 AI 请求（含失败及未知）')->state(fn (): int => $this->automation() ? app(ProductionRunService::class)->requestCount($this->automation()) : 0),
-                    ]),
-                    TextEntry::make('stages_text')->label('各阶段最后一次尝试')->listWithLineBreaks()->bulleted()
-                        ->state(fn (): array => collect($this->stageSummary())->map(fn (array $stage): string => $stage['name'].' · '.$stage['status'].' · 共 '.$stage['attempts'].' 次'.(filled($stage['error']) ? ' · '.$stage['error'] : ''))->all()),
-                    TextEntry::make('runs_text')->label('生成与提交运行')->listWithLineBreaks()->bulleted()->placeholder('无')
-                        ->state(fn (): array => collect($this->runSummary())->map(fn (array $run): string => $run['kind'].' · '.$run['status'].($run['requests'] === null ? '' : ' · 请求 '.$run['requests']).(filled($run['reason']) ? ' · '.$run['reason'] : '').' · #'.$run['id'])->all()),
+                    View::make('filament.resources.novels.partials.run-digest')->viewData(fn (): array => $this->recordDigest()),
+                    TextEntry::make('automation_requests')->visible(fn (): bool => $this->automation() !== null)->label('本次运行真实 AI 请求（含失败及未知）')->state(fn (): int => $this->automation() ? app(ProductionRunService::class)->requestCount($this->automation()) : 0),
                     TextEntry::make('automation_runs')->label('本书全部生产运行')->listWithLineBreaks()->bulleted()->visible(fn (): bool => $this->automation() !== null)
                         ->state(fn (): array => ProductionRun::where('novel_id', $this->getRecord()->id)->orderByDesc('id')->get()
                             ->map(fn (ProductionRun $run): string => '第'.$run->start_chapter.'～'.$run->chapter_limit.'章 · '.self::statusLabel($run->status).' · 错误码 '.($run->error ?? '无').' · #'.$run->id)->all()),
-                    TextEntry::make('controls')->label('运行控制记录')->listWithLineBreaks()->bulleted()->placeholder('无')
-                        ->state(fn (): array => collect($this->getRecord()->run_control_history ?? [])->map(fn (array $control): string => ($control['action'] === 'pause' ? '暂停' : '恢复').' · '.($control['reason'] ?? '').' · 操作人 #'.($control['operator_id'] ?? '?').' · '.($control['at'] ?? ''))->all()),
                     TextEntry::make('automation_raw')->label('原始步骤 / 状态 / 错误码')->color('gray')->visible(fn (): bool => $this->automation() !== null)
                         ->state(fn (): string => ($this->automation()?->step ?? '').' / '.($this->automation()?->status ?? '').' / '.($this->automation()?->error ?? '无')),
                     TextEntry::make('automation_evidence')->label('自动授权与完整断点证据（非人工阅读）')->visible(fn (): bool => $this->automation() !== null)
@@ -161,7 +154,9 @@ class ViewNovelRun extends Page implements HasTable
             TextColumn::make('stage')->label('阶段')->formatStateUsing(fn (Stage $state): string => $state->label()),
             TextColumn::make('status')->label('状态')->formatStateUsing(fn ($state): string => $state->label()),
             TextColumn::make('execution_count')->label('阶段尝试次数')->toggleable(isToggledHiddenByDefault: true),
-            TextColumn::make('error_message')->label('错误')->wrap()->placeholder('无'),
+            TextColumn::make('error_message')->label('错误')->wrap()->placeholder('无')
+                ->formatStateUsing(fn (?string $state): ?string => ProductionFailure::detailLabel($state))
+                ->tooltip(fn (?string $state): ?string => filled($state) && ProductionFailure::detailLabel($state) !== $state ? $state : null),
             TextColumn::make('duration_ms')->label('耗时（毫秒）')->placeholder('未知')->toggleable(isToggledHiddenByDefault: true),
         ])->recordActions([
             Action::make('inspect')->label('查看输入与产物')->modalSubmitAction(false)->modalCancelActionLabel('关闭')->modalWidth('7xl')->schema(fn (NovelStage $record): array => [
@@ -223,6 +218,47 @@ class ViewNovelRun extends Page implements HasTable
             Notification::make()->danger()->title('运行操作未执行')->body($exception->getMessage())->send();
         }
         $this->getRecord()->refresh();
+    }
+
+    /** 收起区块的紧凑摘要。阶段用短状态，正常停机原因不重复写进运行行。
+     * @return array{stages: list<array{name: string, status: string, tone: string, attempts: int, error: ?string}>, runs: list<array{kind: string, id: int, status: string, requests: ?string, reason: ?string}>, controls: list<array{action: string, reason: string, at: string}>}
+     */
+    private function recordDigest(): array
+    {
+        $quiet = [
+            '已生成到下一卷（或下一单元），先写正文', '大纲已完成', '已完成', '全书大纲与分卷已生成，等待审阅', '推进检查已通过', '推进检查已通过，等待评审',
+        ];
+        $stages = array_map(function (array $stage): array {
+            return [
+                'name' => $stage['name'],
+                'status' => match ($stage['status']) {
+                    '已完成' => '完成', '执行失败' => '失败', '未执行' => '未开始', '执行中' => '进行中', '待执行' => '等待', default => $stage['status'],
+                },
+                'tone' => match ($stage['status']) {
+                    '已完成' => 'ok', '执行失败' => 'bad', '执行中', '待执行' => 'run', default => 'idle',
+                },
+                'attempts' => $stage['attempts'],
+                'error' => $stage['status'] === '执行失败' ? ProductionFailure::detailLabel($stage['error']) : null,
+            ];
+        }, $this->stageSummary());
+        $runs = array_map(function (array $run) use ($quiet): array {
+            return [
+                'kind' => $run['kind'], 'id' => $run['id'], 'status' => $run['status'],
+                'requests' => $run['requests'] === null ? null : str_replace(' / ', '/', (string) $run['requests']),
+                'reason' => filled($run['reason']) && ! in_array($run['reason'], $quiet, true) ? $run['reason'] : null,
+            ];
+        }, $this->runSummary());
+        $controls = collect($this->getRecord()->run_control_history ?? [])->map(function (array $control): array {
+            $at = $control['at'] ?? '';
+
+            return [
+                'action' => ($control['action'] ?? '') === 'pause' ? '暂停' : '恢复',
+                'reason' => (string) ($control['reason'] ?? ''),
+                'at' => filled($at) ? Carbon::parse($at)->timezone((string) config('app.timezone'))->format('n月j日 H:i') : '',
+            ];
+        })->all();
+
+        return ['stages' => $stages, 'runs' => $runs, 'controls' => $controls];
     }
 
     /** 汇总独立运行状态，避免评审失败因没有阶段行而在恢复台中消失。

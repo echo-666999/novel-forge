@@ -762,6 +762,47 @@ class ViewChapterContent extends Page implements HasTable
         ]);
     }
 
+    /** 恢复弹窗的预填：校验失败说明、全文核对意见和当前候选未解决的问题；都没有时用停止原因。 */
+    private function recoveryReason(): string
+    {
+        $lines = [];
+        $run = $this->run();
+        if ($run !== null) {
+            $errors = NovelStage::query()->where('novel_id', $this->getRecord()->id)->where('input->run_id', $run->id)->where('status', 'failed')->orderByDesc('id')->get()
+                ->map(fn (NovelStage $stage): mixed => data_get($stage->output, 'data.validation_error'));
+            foreach ($errors as $error) {
+                if (is_string($error) && filled(trim($error))) {
+                    $lines[] = trim($error);
+                }
+            }
+            foreach (array_reverse($run->control_history ?? []) as $control) {
+                if (($control['action'] ?? null) !== 'full_read_failed') {
+                    continue;
+                }
+                foreach ($control['notes'] ?? [] as $note) {
+                    if (is_string($note) && filled(trim($note))) {
+                        $lines[] = trim($note);
+                    }
+                }
+                break;
+            }
+        }
+        $lines = [...$lines, ...$this->pendingIssues()];
+        $lines = array_values(array_unique(array_map(
+            fn (string $line): string => mb_substr(trim((string) preg_replace('/\s+/u', ' ', $line)), 0, 1000),
+            $lines,
+        )));
+        $lines = array_values(array_filter($lines, fn (string $line): bool => $line !== ''));
+        if ($lines === []) {
+            $label = trim($this->stopLabel());
+            if ($label !== '') {
+                $lines[] = $label;
+            }
+        }
+
+        return implode("\n", array_slice($lines, 0, 10));
+    }
+
     /** “针对指定问题修订”的预填内容：页面上当前候选所有未解决的问题，每行一条，按严重程度取前10条。 */
     private function suggestedIssues(): string
     {
@@ -1554,7 +1595,9 @@ class ViewChapterContent extends Page implements HasTable
                         }),
                     $this->modelChoice('仅本次恢复使用的模型'),
                     TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap())->required(),
-                    Textarea::make('reason')->label('恢复原因与待解决问题')->required(),
+                    // 回填本章尚未解决的问题，作者可直接提交或改一句再提交。
+                    Textarea::make('reason')->label('恢复原因与待解决问题')->rows(6)->default(fn (): string => $this->recoveryReason())
+                        ->helperText('已填入本章尚未解决的问题，可直接修改。')->required(),
                     Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
                     Checkbox::make('accept_request')->label('确认上述本次有限请求及可能费用；不代表作者批准或正式提交')->accepted(),
                 ])->action(function (array $data): void {

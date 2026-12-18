@@ -335,6 +335,12 @@ final class ContentGenerationService
             // 冻结前轮响应契约错误，后继请求才能针对真实失败修复，旧响应不改写。
             $failedStage = $novel->stages()->where('input->run_id', $parent->id)->where('status', 'failed')->latest('id')->first();
             $config['recovery_validation_error'] = data_get($failedStage?->output, 'data.validation_error');
+            // 最后一次若是无法确认的调用，没有校验说明；沿用同一步骤更早的具体问题，后继请求才能对着它改。
+            if (! filled($config['recovery_validation_error'])) {
+                $config['recovery_validation_error'] = $novel->stages()->where('input->run_id', $parent->id)->where('status', 'failed')->where('input->step', $step)->latest('id')->get()
+                    ->map(fn (NovelStage $stage): mixed => data_get($stage->output, 'data.validation_error'))
+                    ->first(fn (mixed $error): bool => is_string($error) && filled($error));
+            }
             // 只携带同一失败阶段的完整正文响应；后继运行冻结副本，旧费用及原始输出不修改。
             if ($step === 'draft' && data_get($failedStage?->output, 'data.step') === 'draft') {
                 $failedLog = CostLog::where('novel_stage_id', $failedStage->id)
