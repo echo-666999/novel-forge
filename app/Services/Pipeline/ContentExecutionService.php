@@ -390,7 +390,7 @@ final class ContentExecutionService
                 $context['foreshadow_obligations'] = $obligations;
             }
         }
-        if (($step === 'draft' && isset($run->config['draft_max_output_tokens'])) || ($step === 'revise' && isset($run->config['revision_max_output_tokens'])) || ($step === 'check' && isset($run->config['check_max_output_tokens']))) {
+        if (($step === 'fine' && isset($run->config['fine_max_output_tokens'])) || ($step === 'draft' && isset($run->config['draft_max_output_tokens'])) || ($step === 'revise' && isset($run->config['revision_max_output_tokens'])) || ($step === 'check' && isset($run->config['check_max_output_tokens']))) {
             $context['deepseek_reasoning_effort'] = 'low';
             // 运行冻结了扩展输出容量，请求选项据此放行超过8192的上限。
             $context['extended_output'] = true;
@@ -1181,6 +1181,9 @@ final class ContentExecutionService
         $truncatedDraft = null;
         try {
             $tokens = isset($request['context']['draft_repair_slot']) ? ($run->config['repair_max_output_tokens'] ?? $run->config['max_output_tokens']) : $run->config['max_output_tokens'];
+            if ($step === 'fine') {
+                $tokens = $run->config['fine_max_output_tokens'] ?? $tokens;
+            }
             // 首次正文的推理容量只来自新运行冻结配置，单段修复仍使用独立预算。
             if ($step === 'draft' && ! isset($request['context']['draft_repair_slot'])) {
                 $tokens = $run->config['draft_max_output_tokens'] ?? $tokens;

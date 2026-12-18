@@ -208,11 +208,49 @@ final class ContentSchema
             throw new InvalidArgumentException('对象结构不合法');
         }
         $actual = array_keys($data);
+        $expected = $keys;
         sort($actual);
         sort($keys);
         if ($actual !== $keys) {
-            throw new InvalidArgumentException('字段缺失或包含额外字段');
+            throw new InvalidArgumentException(self::fieldMismatch($data, $expected));
         }
+    }
+
+    /** 已保存的笼统字段错误，能对照本次返回时补上缺少和多出的字段名。
+     * @param  'fine'|'draft'|'revise'|'check'|string|null  $step
+     */
+    public static function describeStoredFields(string $error, ?string $step, mixed $payload): string
+    {
+        $expected = match ($step) {
+            'revise' => ['ranges'],
+            'draft' => ['title', 'paragraphs'],
+            default => null,
+        };
+        if ($error !== '字段缺失或包含额外字段' || $expected === null || ! is_array($payload) || array_is_list($payload)) {
+            return $error;
+        }
+        $detail = self::fieldMismatch($payload, $expected);
+
+        return $detail === '字段缺失或包含额外字段' ? $error : $detail;
+    }
+
+    /** 列出和约定不一致的字段名，前缀保持不变，便于已有的前缀判断继续生效。
+     * @param  list<string>  $expected
+     */
+    public static function fieldMismatch(array $payload, array $expected): string
+    {
+        $actual = array_keys($payload);
+        $missing = array_values(array_diff($expected, $actual));
+        $extra = array_values(array_diff($actual, $expected));
+        $parts = [];
+        if ($missing !== []) {
+            $parts[] = '缺少'.implode('、', $missing);
+        }
+        if ($extra !== []) {
+            $parts[] = '多了'.implode('、', $extra);
+        }
+
+        return '字段缺失或包含额外字段'.($parts === [] ? '' : '：'.implode('；', $parts));
     }
 
     /** 所有业务文本必须包含非空白可见内容。 */

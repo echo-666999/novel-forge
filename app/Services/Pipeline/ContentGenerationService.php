@@ -76,12 +76,8 @@ final class ContentGenerationService
             }
             // 扩展输出容量与按段修复来自模型配置并冻结在新运行中；旧运行配置保持不变。
             $config = $this->withModelCapabilities($config);
-            if ($config['extended_output_tokens'] !== null) {
-                $config['draft_max_output_tokens'] = $config['extended_output_tokens'];
-                // 单场景修复同样需要推理余量：扩写要输出整场正文，8192在推理后常被截断；上限只封顶，费用按实际用量。
-                $config['repair_max_output_tokens'] = $config['extended_output_tokens'];
-            }
             $config = $this->withStageModels($config, StageModels::explicit($novel->generation_config, 'fine'), StageModels::explicit($novel->generation_config, 'draft'));
+            $config = $this->freezeExtendedOutput($config);
             if ($chapterNumber > 1) {
                 $snapshot['prior_context'] = app(CanonicalChapterContext::class)->build($novel, $chapterNumber);
             }
@@ -293,18 +289,11 @@ final class ContentGenerationService
             $config = $this->withModelCapabilities($config);
             // 已有验收分支的运行沿用原按段修复行为，与所选模型无关。
             $config['slot_repair'] = $config['slot_repair'] || isset($parent->snapshot['acceptance_branch']);
-            if ($config['extended_output_tokens'] !== null) {
-                // 多轮修订复查需重新比对当前原文，避免无推理响应直接复述旧缺陷。
-                $config['check_max_output_tokens'] = $config['extended_output_tokens'];
-                // 细纲恢复后仍可能首次生成正文，保持同一扩展正文容量。
-                $config['draft_max_output_tokens'] = $config['extended_output_tokens'];
-                // 恢复运行的单场景修复与新运行一致，不必先截断一次才放宽。
-                $config['repair_max_output_tokens'] = $config['extended_output_tokens'];
-            }
             // 没有指定本次模型时，沿用父运行冻结的细纲模型与正文模型；指定了就所有步骤都用它。
             if ($model === null) {
                 $config = $this->withStageModels($config, $parent->config['fine_model'] ?? null, $parent->config['draft_model'] ?? null);
             }
+            $config = $this->freezeExtendedOutput($config);
             if ($step === 'revise' && $config['max_retries'] === 0) {
                 throw new InvalidArgumentException('设置禁止修订，不能新建修订运行');
             }
@@ -328,18 +317,14 @@ final class ContentGenerationService
                 'source_lineage' => $source === null ? [] : $this->recoveryLineage($parent, $source), 'plan_hash' => PlanningJson::hash($plan), 'fine_stage_id' => $fineStageId];
             $config['request_cap'] = $limit;
             $config['initial_step'] = $step;
-            // 支持扩展输出的模型在定点修订时预留推理空间，范围与完整性门禁不因此放宽。
-            if ($step === 'revise' && $config['extended_output_tokens'] !== null) {
-                $config['revision_max_output_tokens'] = $config['extended_output_tokens'];
-            }
             // 冻结前轮响应契约错误，后继请求才能针对真实失败修复，旧响应不改写。
             $failedStage = $novel->stages()->where('input->run_id', $parent->id)->where('status', 'failed')->latest('id')->first();
-            $config['recovery_validation_error'] = data_get($failedStage?->output, 'data.validation_error');
+            $config['recovery_validation_error'] = $this->stageValidationError($failedStage);
             // 最后一次若是无法确认的调用，没有校验说明；沿用同一步骤更早的具体问题，后继请求才能对着它改。
             if (! filled($config['recovery_validation_error'])) {
                 $config['recovery_validation_error'] = $novel->stages()->where('input->run_id', $parent->id)->where('status', 'failed')->where('input->step', $step)->latest('id')->get()
-                    ->map(fn (NovelStage $stage): mixed => data_get($stage->output, 'data.validation_error'))
-                    ->first(fn (mixed $error): bool => is_string($error) && filled($error));
+                    ->map(fn (NovelStage $stage): ?string => $this->stageValidationError($stage))
+                    ->first(fn (?string $error): bool => is_string($error) && filled($error));
             }
             // 只携带同一失败阶段的完整正文响应；后继运行冻结副本，旧费用及原始输出不修改。
             if ($step === 'draft' && data_get($failedStage?->output, 'data.step') === 'draft') {
@@ -681,16 +666,69 @@ final class ContentGenerationService
                 $config['repair_max_output_tokens'] = $draftTokens;
                 $config['revision_max_output_tokens'] = $draftTokens;
             } else {
-                unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens']);
+                unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens'], $config['revision_max_output_tokens']);
             }
         }
 
         return $config;
     }
 
-    /** 启动时将设置中的修订次数约束为零或一次，保留原全局设置。
+    /** 细纲、正文、修订和检查都按将要执行该步骤的模型冻结扩展输出；起始步骤不是修订时也冻结，否则同一次运行里的修订仍停在8192。没有扩展容量的模型不抬高上限。
+     * @param  array<string, mixed>  $config
      * @return array<string, mixed>
      */
+    private function freezeExtendedOutput(array $config): array
+    {
+        $main = $config['extended_output_tokens'] ?? null;
+        $draftModel = $config['draft_model'] ?? null;
+        $draftTokens = is_string($draftModel) && $draftModel !== '' ? ModelProfiles::extendedOutputTokens($draftModel) : $main;
+        $fineModel = $config['fine_model'] ?? null;
+        $fineTokens = is_string($fineModel) && $fineModel !== '' ? ModelProfiles::extendedOutputTokens($fineModel) : $main;
+        if (is_string($draftModel) && $draftModel !== '') {
+            if ($draftTokens !== null) {
+                $config['draft_max_output_tokens'] = $draftTokens;
+                $config['repair_max_output_tokens'] = $draftTokens;
+                $config['revision_max_output_tokens'] = $draftTokens;
+            } else {
+                unset($config['draft_max_output_tokens'], $config['repair_max_output_tokens'], $config['revision_max_output_tokens']);
+            }
+        } elseif ($main !== null) {
+            $config['draft_max_output_tokens'] = $main;
+            $config['repair_max_output_tokens'] = $main;
+            $config['revision_max_output_tokens'] = $main;
+        }
+        if ($main !== null) {
+            $config['check_max_output_tokens'] = $main;
+        }
+        if (is_string($fineModel) && $fineModel !== '') {
+            if ($fineTokens !== null) {
+                $config['fine_max_output_tokens'] = $fineTokens;
+            } else {
+                unset($config['fine_max_output_tokens']);
+            }
+        } elseif ($main !== null) {
+            $config['fine_max_output_tokens'] = $main;
+        }
+
+        return $config;
+    }
+
+    /** 失败阶段的校验说明；笼统的字段错误补上本次返回里多出或缺少的字段，供后继请求和页面使用。 */
+    private function stageValidationError(?NovelStage $stage): ?string
+    {
+        if ($stage === null) {
+            return null;
+        }
+        $error = data_get($stage->output, 'data.validation_error');
+        if (! is_string($error)) {
+            return null;
+        }
+        $step = data_get($stage->input, 'step');
+        $payload = CostLog::query()->find(data_get($stage->output, 'data.cost_log_id'))?->structured_output;
+
+        return ContentSchema::describeStoredFields($error, is_string($step) ? $step : null, $payload);
+    }
+
     /** 冻结模型配置中的扩展能力；运行建立后不再随配置文件变化。
      * @param  array<string, mixed>  $config
      * @return array<string, mixed>

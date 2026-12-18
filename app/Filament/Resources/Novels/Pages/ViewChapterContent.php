@@ -408,7 +408,7 @@ class ViewChapterContent extends Page implements HasTable
 
     public function stopLabel(): string
     {
-        return match ($this->run()?->stop_reason) {
+        $label = match ($this->run()?->stop_reason) {
             'b04_accepted' => ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null ? '自动授权下的推进检查已通过；不代表人工全文阅读，正式状态以提交回执为准' : $this->acceptedNextStep(true),
             'awaiting_review' => $this->acceptedNextStep(false),
             'execution_limit' => '请求或小说执行额度耗尽，已停止；继续须显式调整额度并填写原因',
@@ -431,6 +431,15 @@ class ViewChapterContent extends Page implements HasTable
             'invalid_contract' => '冻结来源或正文摘要变化，拒绝继续',
             default => (string) $this->run()?->stop_reason,
         };
+        $run = $this->run();
+        if ($run !== null && in_array($run->stop_reason, ['invalid_schema', 'length_invalid'], true)) {
+            $reason = app(NovelProgressQuery::class)->contentValidationError($run);
+            if (is_string($reason) && $reason !== '' && ! str_contains($label, $reason)) {
+                $label .= '。'.$reason;
+            }
+        }
+
+        return $label;
     }
 
     /** 当前失败准备的具体原因（步骤、停止原因与说明），无失败时为 null。 */
@@ -768,12 +777,15 @@ class ViewChapterContent extends Page implements HasTable
         $lines = [];
         $run = $this->run();
         if ($run !== null) {
-            $errors = NovelStage::query()->where('novel_id', $this->getRecord()->id)->where('input->run_id', $run->id)->where('status', 'failed')->orderByDesc('id')->get()
-                ->map(fn (NovelStage $stage): mixed => data_get($stage->output, 'data.validation_error'));
-            foreach ($errors as $error) {
-                if (is_string($error) && filled(trim($error))) {
-                    $lines[] = trim($error);
+            $stages = NovelStage::query()->where('novel_id', $this->getRecord()->id)->where('input->run_id', $run->id)->where('status', 'failed')->orderByDesc('id')->get();
+            foreach ($stages as $stage) {
+                $error = data_get($stage->output, 'data.validation_error');
+                if (! is_string($error) || ! filled(trim($error))) {
+                    continue;
                 }
+                $step = data_get($stage->input, 'step');
+                $payload = CostLog::query()->find(data_get($stage->output, 'data.cost_log_id'))?->structured_output;
+                $lines[] = ContentSchema::describeStoredFields(trim($error), is_string($step) ? $step : null, $payload);
             }
             foreach (array_reverse($run->control_history ?? []) as $control) {
                 if (($control['action'] ?? null) !== 'full_read_failed') {

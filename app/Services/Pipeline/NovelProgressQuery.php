@@ -10,6 +10,7 @@ use App\Filament\Resources\Novels\NovelResource;
 use App\Models\Chapter;
 use App\Models\ChapterGenerationRun;
 use App\Models\ChapterSubmissionRun;
+use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
@@ -145,7 +146,36 @@ final class NovelProgressQuery
             return $this->result('production', $title.'：可以一键正式提交', '在正文工作台点击“一键正式提交”，系统会做一次评审和一次事件提取，评审通过后自动正式提交。', url: $url);
         }
 
-        return $this->result('production', $title.'：正文生成停止', (ProductionFailure::detailLabel($body->stop_reason) ?? '').'。可在正文工作台查看原因并恢复。', url: $url);
+        return $this->result('production', $title.'：正文生成停止', $this->stoppedChapterDetail($body), url: $url);
+    }
+
+    /** 正文停住时的说明：结构或篇幅无效时带上最近一次具体校验原因，其余停止原因保持原说明。 */
+    public function stoppedChapterDetail(ChapterGenerationRun $run): string
+    {
+        $detail = ProductionFailure::detailLabel($run->stop_reason) ?? '';
+        if (in_array($run->stop_reason, ['invalid_schema', 'length_invalid'], true)) {
+            $reason = $this->contentValidationError($run);
+            if (is_string($reason) && $reason !== '' && ! str_contains($detail, $reason)) {
+                $detail .= '。'.$reason;
+            }
+        }
+
+        return $detail.'。可在正文工作台恢复。';
+    }
+
+    /** 本运行最近一次失败请求的具体校验原因；笼统的字段错误会对照已保存的返回补上字段名。 */
+    public function contentValidationError(ChapterGenerationRun $run): ?string
+    {
+        $stage = NovelStage::query()->where('input->run_id', $run->id)->where('status', StageStatus::Failed)
+            ->whereNotNull('output->data->validation_error')->orderByDesc('id')->first();
+        $error = data_get($stage?->output, 'data.validation_error');
+        if ($stage === null || ! is_string($error) || ! filled(trim($error))) {
+            return null;
+        }
+        $step = data_get($stage->input, 'step');
+        $payload = CostLog::query()->find(data_get($stage->output, 'data.cost_log_id'))?->structured_output;
+
+        return ContentSchema::describeStoredFields(trim($error), is_string($step) ? $step : null, $payload);
     }
 
     /** 大纲停住时写出停在哪一步、模型原话，以及继续时会重做的那一次请求。

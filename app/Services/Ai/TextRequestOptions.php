@@ -140,9 +140,9 @@ final readonly class TextRequestOptions
     public static function executionChapter(string $step, float $temperature, array $context, int $bodyTokens = 8192): self
     {
         self::setting($temperature);
-        // 仅显式单段修复，或运行已冻结扩展输出容量（含旧验收分支）的正文、修订、复查允许扩展推理容量，其他请求保持原上限。
+        // 仅显式单段修复，或运行已冻结扩展输出容量（含旧验收分支）的细纲、正文、修订、复查允许扩展推理容量，其他请求保持原上限。
         $repairThinking = ($context['deepseek_reasoning_effort'] ?? null) === 'low'
-            && (($step === 'draft' && isset($context['draft_repair_slot'])) || (in_array($step, ['draft', 'revise', 'check'], true) && (($context['accepted_branch_continuation'] ?? false) || ($context['extended_output'] ?? false))));
+            && (($step === 'draft' && isset($context['draft_repair_slot'])) || (in_array($step, ['fine', 'draft', 'revise', 'check'], true) && (($context['accepted_branch_continuation'] ?? false) || ($context['extended_output'] ?? false))));
         if (! in_array($step, ['fine', 'draft', 'revise', 'check'], true) || $bodyTokens < 1 || $bodyTokens > ($repairThinking ? self::EXTENDED_OUTPUT_LIMIT : 8192)) {
             throw new InvalidArgumentException('统一正文步骤无效');
         }
@@ -151,7 +151,7 @@ final readonly class TextRequestOptions
         }
         $context['version'] = ContentExecutionContract::VERSION;
 
-        return new self($step === 'fine' || ($step === 'check' && ! $repairThinking) ? 4096 : $bodyTokens, $repairThinking && $bodyTokens > 8192 ? self::EXTENDED_TIMEOUT_SECONDS : 180, $step === 'check' ? 0.0 : $temperature, false, null, $step, $context);
+        return new self(($step === 'fine' || $step === 'check') && ! $repairThinking ? 4096 : $bodyTokens, $repairThinking && $bodyTokens > 8192 ? self::EXTENDED_TIMEOUT_SECONDS : 180, $step === 'check' ? 0.0 : $temperature, false, null, $step, $context);
     }
 
     /** 正文请求的版本固定，不再根据已退役的策略字段推测版本。 */

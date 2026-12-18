@@ -16,6 +16,7 @@ use Database\Factories\NovelOutlinePlanFactory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use InvalidArgumentException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -195,10 +196,23 @@ class B04ContentTest extends TestCase
         $this->assertSame(2, ContentSchema::count("甲\n乙"));
     }
 
+    /** 字段不一致时写明缺少和多出的名字，已保存的笼统错误也能按步骤补上。 */
+    public function test_key_mismatch_names_missing_and_extra_fields(): void
+    {
+        try {
+            ContentSchema::keys(['ranges' => [], 'character_budget' => ['current' => 1]], ['ranges']);
+            $this->fail('多出的字段必须拒绝');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('字段缺失或包含额外字段：多了character_budget', $error->getMessage());
+        }
+        $this->assertSame('字段缺失或包含额外字段：多了character_budget', ContentSchema::describeStoredFields('字段缺失或包含额外字段', 'revise', ['ranges' => [], 'character_budget' => ['current' => 1]]));
+        $this->assertSame('修订范围过大', ContentSchema::describeStoredFields('修订范围过大', 'revise', ['ranges' => []]));
+    }
+
     /** 旧格式证据及范围保护保留为纯契约回归。 */
     public function test_revision_rejects_unknown_anchor(): void
     {
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         ContentSchema::revise(['edits' => [['paragraph' => 1, 'before' => '正文中不存在的原句', 'after' => '替换内容', 'reason' => '修补推进']]], self::body());
     }
 
@@ -214,7 +228,7 @@ class B04ContentTest extends TestCase
             'paragraph' => $check['points'][0]['evidence'][0]['paragraph'] = 1,
             'unsupported' => $check['points'][0]['id'] = 'chapter-2-point-1',
         };
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         app(ProgressionChecker::class)->validate($check, self::body(), ['chapter-1-point-1']);
     }
 

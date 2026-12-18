@@ -207,6 +207,17 @@ class AcceptanceBranchTest extends B04ExecutionTest
             $this->fail('超过扩展输出上限必须拒绝');
         } catch (InvalidArgumentException) {
         }
+        $fine = TextRequestOptions::executionChapter('fine', 0, ['anchors' => [], 'rules' => [], 'findings' => [], 'deepseek_reasoning_effort' => 'low', 'extended_output' => true], 32768);
+        $this->assertSame(32768, $fine->maxOutputTokens);
+        $this->assertSame(300, $fine->timeoutSeconds);
+        $plainFine = TextRequestOptions::executionChapter('fine', 0, ['anchors' => [], 'rules' => [], 'findings' => []]);
+        $this->assertSame(4096, $plainFine->maxOutputTokens);
+        $this->assertSame(180, $plainFine->timeoutSeconds);
+        try {
+            TextRequestOptions::executionChapter('fine', 0, ['anchors' => [], 'rules' => [], 'findings' => [], 'deepseek_reasoning_effort' => 'low', 'extended_output' => true], 32769);
+            $this->fail('细纲超过扩展输出上限必须拒绝');
+        } catch (InvalidArgumentException) {
+        }
         $this->expectException(InvalidArgumentException::class);
         TextRequestOptions::executionChapter('draft', 0, $context, 16384);
     }

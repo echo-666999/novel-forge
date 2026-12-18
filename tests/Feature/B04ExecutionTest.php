@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\NovelStatus;
 use App\Filament\Resources\Novels\Pages\ReadChapter;
 use App\Filament\Resources\Novels\Pages\ViewChapterContent;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
@@ -290,6 +291,40 @@ class B04ExecutionTest extends TestCase
     public static function firstPassCases(): array
     {
         return [[true, 3, 5], [false, 2, 4]];
+    }
+
+    /** 支持扩展输出的模型在细纲、正文、修订和检查上都冻结32768与300秒；从细纲或正文恢复时修订也有余量。细纲模型本身没有扩展容量时不抬高细纲上限。 */
+    public function test_extended_output_margin_covers_fine_outline_and_later_revision(): void
+    {
+        $models = config('ai.models');
+        $models['gpt-4.1-mini']['extended_output_tokens'] = 32768;
+        config(['ai.models' => $models]);
+        $novel = B04ContentTest::readyNovel();
+        $novel->update(['generation_config' => ['model' => 'gpt-4.1-mini'], 'chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), reason: '扩展输出余量');
+        $this->assertSame('fine', $run->config['initial_step']);
+        foreach (['fine_max_output_tokens', 'draft_max_output_tokens', 'revision_max_output_tokens', 'check_max_output_tokens', 'repair_max_output_tokens'] as $key) {
+            $this->assertSame(32768, $run->config[$key], $key);
+        }
+        Queue::pushed(RunChapterStepJob::class)->first()->handle(app(ContentGenerationService::class), app(AiTextGenerationService::class), app(ProgressionChecker::class));
+        $log = CostLog::where('novel_id', $novel->id)->latest('id')->firstOrFail();
+        $this->assertSame('fine', $log->request_parameters['step']);
+        $this->assertSame(32768, $log->request_parameters['max_output_tokens']);
+        $this->assertSame(300, $log->request_parameters['timeout_seconds']);
+        $run->refresh();
+        $run->update(['status' => 'paused', 'stop_reason' => 'invalid_schema']);
+        $run->chapter->novel->update(['status' => NovelStatus::Paused]);
+        $child = app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '从细纲恢复仍要给修订留余量');
+        $this->assertNotSame('revise', $child->config['initial_step']);
+        $this->assertSame(32768, $child->config['revision_max_output_tokens']);
+        $this->assertSame(32768, $child->config['fine_max_output_tokens']);
+
+        $limited = B04ContentTest::readyNovel();
+        $limited->update(['generation_config' => ['model' => 'gpt-4.1-mini', 'stage_models' => ['fine' => 'gpt-4']], 'chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $fineRun = app(ContentGenerationService::class)->start($limited, User::firstOrFail(), reason: '细纲模型无扩展容量');
+        $this->assertSame('gpt-4', $fineRun->config['fine_model']);
+        $this->assertArrayNotHasKey('fine_max_output_tokens', $fineRun->config);
+        $this->assertSame(32768, $fineRun->config['revision_max_output_tokens']);
     }
 
     /** 无进展只允许一次修订，不能自动建子运行重置额度。 */

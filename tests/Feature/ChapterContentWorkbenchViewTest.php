@@ -13,9 +13,11 @@ use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
+use App\Models\CostLog;
 use App\Models\NovelStage;
 use App\Models\User;
 use App\Services\Pipeline\ContentExecutionService;
+use App\Services\Pipeline\NovelProgressQuery;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
@@ -376,6 +378,29 @@ class ChapterContentWorkbenchViewTest extends TestCase
 
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->mountAction('recoverContent')
             ->assertSet('mountedActions.0.data.reason', '细纲最后一个场景没有写到章末钩子：半夜翻包袱');
+    }
+
+    /** 结构无效时，结论和停止原因直接写出具体校验错误，不再只指向右上角。 */
+    public function test_invalid_schema_verdict_names_the_extra_field(): void
+    {
+        $run = $this->createRun();
+        $run->update(['status' => 'paused', 'stop_reason' => 'invalid_schema', 'next_step' => 'revise']);
+        $run->chapter->novel->update(['status' => 'paused']);
+        $log = CostLog::factory()->create(['novel_id' => $run->chapter->novel_id, 'structured_output' => ['ranges' => [], 'character_budget' => ['current' => 1]]]);
+        NovelStage::factory()->create(['novel_id' => $run->chapter->novel_id, 'stage' => Stage::Content, 'status' => StageStatus::Failed,
+            'input' => ['run_id' => $run->id, 'step' => 'revise'], 'output' => ['data' => ['validation_error' => '字段缺失或包含额外字段', 'cost_log_id' => $log->id]], 'error_message' => 'invalid_schema']);
+
+        $detail = app(NovelProgressQuery::class)->forChapter($run->chapter->novel, $run->chapter->fresh())['detail'];
+        $this->assertStringContainsString('模型返回的结构或证据引用无效。字段缺失或包含额外字段：多了character_budget', $detail);
+        $this->assertStringContainsString('可在正文工作台恢复', $detail);
+
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->assertSee('模型返回的结构或证据引用无效。字段缺失或包含额外字段：多了character_budget')
+            ->assertSee('可在本页右上角恢复')
+            ->assertDontSee('右上角右上角')
+            ->assertSee('响应结构或引用证据无效，原始响应已保留。字段缺失或包含额外字段：多了character_budget')
+            ->mountAction('recoverContent')
+            ->assertSet('mountedActions.0.data.reason', '字段缺失或包含额外字段：多了character_budget');
     }
 
     /** 恢复运行带来的本地段落级问题只适用于产生它的正文；正文换版后丢弃，作者与评审问题仍保留。 */
