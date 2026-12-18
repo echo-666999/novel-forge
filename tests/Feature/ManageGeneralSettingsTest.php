@@ -102,7 +102,7 @@ class ManageGeneralSettingsTest extends TestCase
             'temperature above two' => ['temperature', 2.5],
             'zero token budget' => ['max_tokens_per_chapter', 0],
             'fractional token budget' => ['max_tokens_per_chapter', 1.5],
-            'token budget above modal cap' => ['max_tokens_per_chapter', 8193],
+            'token budget above cap' => ['max_tokens_per_chapter', 8193],
             'zero execution count' => ['max_execution_count', 0],
             'fractional execution count' => ['max_execution_count', 1.5],
             'zero default chapters' => ['default_target_chapters', 0],

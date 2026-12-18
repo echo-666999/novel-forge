@@ -14,7 +14,7 @@ class GeneralSettings extends BaseSettings
 
     public float $temperature = 0.7;
 
-    /** 生成正文弹窗中“本次正文输出Token上限”的默认值。 */
+    /** 没有扩展输出配置的模型，新运行冻结的正文输出上限。 */
     public int $max_tokens_per_chapter = 8192;
 
     /** 推进检查不通过时，在同一运行内自动定点修订并复查一次（占用 2 次请求）。 */

@@ -2,15 +2,19 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Resources\Novels\Pages\ViewNovel;
+use App\Models\ChapterGenerationRun;
 use App\Models\CostLog;
 use App\Models\User;
 use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Search\EmbeddingService;
+use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use InvalidArgumentException;
+use Livewire\Livewire;
 use Tests\TestCase;
 
 /** 检索嵌入只写索引：在途或结果未知时不阻塞正文；会改写故事的请求仍然阻塞。 */
@@ -64,5 +68,43 @@ class EmbeddingRequestGuardTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('存在活动步骤或尚未确认的未知调用');
         app(ContentGenerationService::class)->start($novel, auth()->user());
+    }
+
+    /** 未知的故事请求挡住新章节，作者确认后只放开已列出的记录。 */
+    public function test_unknown_story_request_blocks_until_the_author_confirms_it(): void
+    {
+        $novel = B04ContentTest::readyNovel(false, 20);
+        $log = CostLog::factory()->create(['novel_id' => $novel->id, 'mode' => 'real', 'route_version' => 'b04-draft-prompt-v17', 'status' => 'unknown']);
+        $service = app(ContentGenerationService::class);
+        $this->assertSame([$log->id], $service->unacknowledgedUnknownIds($novel));
+        try {
+            $service->start($novel, auth()->user());
+            $this->fail('未确认的未知调用仍启动了章节');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('存在尚未确认的未知调用', $exception->getMessage());
+        }
+
+        $run = $service->start($novel, auth()->user(), confirmUnknown: true);
+        $this->assertSame([$log->id], $run->control_history[0]['confirmed_unknown_log_ids']);
+        $this->assertSame([], $service->unacknowledgedUnknownIds($novel->fresh()));
+        $later = CostLog::factory()->create(['novel_id' => $novel->id, 'mode' => 'real', 'route_version' => 'b04-draft-prompt-v17', 'status' => 'unknown']);
+        $this->assertSame([$later->id], $service->unacknowledgedUnknownIds($novel->fresh()));
+    }
+
+    /** 首章弹窗在有未知调用时必须勾选确认，勾选后才创建运行。 */
+    public function test_first_chapter_modal_requires_unknown_confirmation(): void
+    {
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $novel = B04ContentTest::readyNovel(false, 20);
+        CostLog::factory()->create(['novel_id' => $novel->id, 'mode' => 'real', 'route_version' => 'b04-draft-prompt-v17', 'status' => 'unknown']);
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->callAction('generateFirstChapter', ['reason' => '未核查', 'accept_request' => true, 'confirm_unknown' => false])
+            ->assertHasActionErrors(['confirm_unknown' => 'accepted']);
+        $this->assertSame(0, ChapterGenerationRun::count());
+
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->callAction('generateFirstChapter', ['reason' => '已核查未知调用', 'accept_request' => true, 'confirm_unknown' => true])
+            ->assertHasNoActionErrors();
+        $this->assertSame(1, ChapterGenerationRun::count());
     }
 }

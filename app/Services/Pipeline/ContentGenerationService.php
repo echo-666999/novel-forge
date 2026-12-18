@@ -31,14 +31,14 @@ use Throwable;
 final class ContentGenerationService
 {
     /** 创建前冻结参数；仅本次明确确认才允许增加小说总额度。 */
-    public function start(Novel $reference, User $author, int $maxOutputTokens = 8192, ?int $requestLimit = null, string $reason = '首章有限生成与检查', ?int $executionLimit = null, ?string $modelOverride = null, int $chapterNumber = 1): ChapterGenerationRun
+    public function start(Novel $reference, User $author, int $maxOutputTokens = 8192, ?int $requestLimit = null, string $reason = '首章有限生成与检查', ?int $executionLimit = null, ?string $modelOverride = null, int $chapterNumber = 1, bool $confirmUnknown = false): ChapterGenerationRun
     {
         $this->outsideTransaction();
         ContentSchema::text($reason);
         if ($maxOutputTokens < 1 || $maxOutputTokens > 8192) {
             throw new InvalidArgumentException('正文Token上限无效');
         }
-        $run = DB::transaction(function () use ($reference, $author, $maxOutputTokens, $requestLimit, $reason, $executionLimit, $modelOverride, $chapterNumber): ChapterGenerationRun {
+        $run = DB::transaction(function () use ($reference, $author, $maxOutputTokens, $requestLimit, $reason, $executionLimit, $modelOverride, $chapterNumber, $confirmUnknown): ChapterGenerationRun {
             $novel = Novel::lockForUpdate()->findOrFail($reference->id);
             $plan = $novel->outlinePlans()->usable()->latest('id')->firstOrFail();
             $fine = $plan->config['enable_fine_outline'];
@@ -54,7 +54,7 @@ final class ContentGenerationService
                 $automation->assertDelegation($novel->id, $author->id);
                 $automation->chapterCommitKey($chapterNumber);
             }
-            $this->assertIdle($novel, false);
+            $this->assertIdle($novel, $confirmUnknown);
             $settings = app(GeneralSettings::class);
             // 按步骤选模型：主模型用于检查、提取与评审；本书单独指定的检查模型优先，其次本次指定的模型、本书模型。
             $config = $this->withGenerationPasses($this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason), $novel->generation_config);
@@ -166,11 +166,17 @@ final class ContentGenerationService
             $chapter = $novel->chapters()->create(['number' => $chapterNumber, 'title' => $snapshot['source_chapter']['title'], 'objective' => $snapshot['source_chapter']['objective'], 'status' => ChapterStatus::Pending]);
             $config['request_cap'] = $limit;
             $config['initial_step'] = $fine ? 'fine' : 'draft';
+            $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
+            $start = ['action' => 'start', 'author_id' => $author->id, 'reason' => $reason, 'request_limit' => $limit, 'at' => now()->toIso8601String()];
+            if ($confirmed !== []) {
+                $start['confirm_unknown'] = true;
+                $start['confirmed_unknown_log_ids'] = $confirmed;
+            }
             $run = ChapterGenerationRun::create(['chapter_id' => $chapter->id, 'outline_chapter_id' => $snapshot['source_chapter']['id'],
                 'snapshot' => $snapshot, 'config' => $config, 'input_hash' => PlanningJson::hash([$snapshot, $config]),
                 'plan_data' => $fine ? null : $snapshot['source_chapter'], 'status' => 'pending', 'next_step' => $fine ? 'fine' : 'draft',
                 'invocation_id' => (string) Str::uuid7(), 'requests_used' => 0, 'request_limit' => $limit, 'retry_count' => 0, 'length_repair_count' => 0,
-                'control_history' => [['action' => 'start', 'author_id' => $author->id, 'reason' => $reason, 'request_limit' => $limit, 'at' => now()->toIso8601String()]]]);
+                'control_history' => [$start]]);
             $this->authorizeExecution($novel, $limit, $executionLimit, $run, $reason);
             $this->assertFrozenSources($run);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
@@ -751,16 +757,48 @@ final class ContentGenerationService
         return $limit;
     }
 
+    /** 作者尚未确认的未知故事请求。已确认的编号不再挡住后续章节，费用记录本身保持未知。
+     * @return list<int>
+     */
+    public function unacknowledgedUnknownIds(Novel $novel): array
+    {
+        $query = CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'unknown');
+        $acknowledged = $this->acknowledgedUnknownLogIds($novel);
+        if ($acknowledged !== []) {
+            $query->whereNotIn('id', $acknowledged);
+        }
+
+        return $query->pluck('id')->map(fn ($id): int => (int) $id)->all();
+    }
+
     /** 有活动请求时禁止创建新运行；未知结果必须单独确认风险。 */
     private function assertIdle(Novel $novel, bool $confirmUnknown): void
     {
-        // 已显式确认的旧未知费用仍保留，只解除这些请求对后续章节的重复阻塞。
-        $acknowledged = ProductionRun::latestFor($novel->id)?->acknowledgedUnknownLogIds() ?? [];
         if ($novel->stages()->where('status', 'running')->exists() || ChapterGenerationRun::whereHas('chapter', fn ($q) => $q->where('novel_id', $novel->id))->whereIn('status', ['pending', 'running'])->exists()
-            || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()
-            || (! $confirmUnknown && CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'unknown')->whereNotIn('id', $acknowledged)->exists())) {
+            || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()) {
             throw new InvalidArgumentException('存在活动步骤或尚未确认的未知调用');
         }
+        if (! $confirmUnknown && $this->unacknowledgedUnknownIds($novel) !== []) {
+            throw new InvalidArgumentException('存在尚未确认的未知调用');
+        }
+    }
+
+    /** 生产运行和已启动章节里明确确认过的未知请求。
+     * @return list<int>
+     */
+    private function acknowledgedUnknownLogIds(Novel $novel): array
+    {
+        $ids = ProductionRun::latestFor($novel->id)?->acknowledgedUnknownLogIds() ?? [];
+        $histories = ChapterGenerationRun::query()->whereHas('chapter', fn ($query) => $query->where('novel_id', $novel->id))->pluck('control_history');
+        foreach ($histories as $history) {
+            foreach ($history ?? [] as $entry) {
+                if (($entry['confirm_unknown'] ?? false) === true) {
+                    array_push($ids, ...$entry['confirmed_unknown_log_ids'] ?? []);
+                }
+            }
+        }
+
+        return collect($ids)->filter(fn ($id): bool => is_int($id) && $id > 0)->unique()->values()->all();
     }
 
     /** 小说总额度只在用户明确提供新值时调整，并留下审计。 */

@@ -55,11 +55,11 @@ class ManageGeneralSettings extends SettingsPage
                             ->helperText('0～2。数值越低输出越稳定，越高越多变但更易偏离要求。用于设定、大纲、细纲、正文和推进检查，在新建小说或新运行时冻结；评审、事件提取等固定为 0；GPT-6.1 Sol/Terra 会忽略此项。建议 0.3～1.0。')
                             ->required(),
                         TextInput::make('max_tokens_per_chapter')
-                            ->label('正文输出 Token 上限默认值')
+                            ->label('正文输出 Token 上限')
                             ->integer()
                             ->minValue(1)
                             ->maxValue(8192)
-                            ->helperText('“生成第N章”弹窗中“本次正文输出Token上限”的默认值，最大 8192；每次生成时仍可单独修改。')
+                            ->helperText('没有扩展输出配置的模型，正文按这个上限冻结，最大 8192。DeepSeek、Claude、Grok 的正文另按模型配置冻结为 32768（含推理），不受此项影响。')
                             ->required(),
                     ]),
                 Section::make('执行限制')
