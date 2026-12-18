@@ -40,6 +40,23 @@
         letter-spacing: 0.015em;
     }
 
+    /* 书页左侧导航默认 18rem。收窄后同一内容上限里右侧区域变宽，仍能放下「世界与社会秩序」。 */
+    .fi-page-sub-navigation-sidebar-ctn {
+        width: 13rem;
+        flex: 0 0 13rem;
+    }
+
+    /* 应用侧栏和书页导航之间的竖线。窄屏改成下拉菜单，不画这根线。 */
+    @media (min-width: 48rem) {
+        .fi-main:has(.fi-page-has-sub-navigation-start) {
+            border-inline-start: 1px solid #c5ced9;
+        }
+
+        .dark .fi-main:has(.fi-page-has-sub-navigation-start) {
+            border-inline-start-color: #3b4252;
+        }
+    }
+
     .fi-section.fi-compact:not(.fi-aside) > .fi-section-header {
         padding: 0.9rem 1.5rem;
     }
