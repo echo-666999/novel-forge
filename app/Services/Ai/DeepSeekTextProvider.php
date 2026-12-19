@@ -43,6 +43,7 @@ final class DeepSeekTextProvider implements TextProvider
                 $options->masterOutline !== null => new MasterOutlineAgent($options),
                 $options->outlineRange !== null => new OutlineGenerationAgent($options),
                 $options->structuredSetting => new SettingGenerationAgent($options),
+                $options->productionAssistant => new ProductionAssistantAgent,
                 default => new TextGenerationAgent,
             };
             $response = $agent->prompt($prompt, provider: 'deepseek', model: $model, timeout: $options->timeoutSeconds);
