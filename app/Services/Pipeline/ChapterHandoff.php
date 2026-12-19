@@ -3,7 +3,9 @@
 namespace App\Services\Pipeline;
 
 use App\Models\Chapter;
+use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
+use App\Models\ChapterVersion;
 use App\Models\Novel;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Illuminate\JsonSchema\Types\Type;
@@ -12,6 +14,7 @@ use InvalidArgumentException;
 /**
  * 章末交接与故事时钟：独立检查顺带记下本章结束时的故事时间、人物所在和新留下的约定（只记录）；
  * 下一章细纲与首稿先接住上一章到期的约定，章末只按章纲钩子收束、不另起新约定。
+ * 上一章停在半截场面时，下一章第一场必须在原地把上一问演完，不能用时间说明跳过。
  * 新运行冻结 config.chapter_handoff；上一章的交接在运行建立时从其正式版本的检查结果冻结进快照。
  */
 final class ChapterHandoff
@@ -37,6 +40,18 @@ final class ChapterHandoff
 
     /** 每章最多记录的约定数。 */
     public const MAX_PROMISES = 5;
+
+    /** 细纲第一场没有在上一章结束地点演完上一问。补发时按此前缀识别。 */
+    public const BRIDGE_ERROR = '细纲第一场没有接上一章未完场面';
+
+    /** 第一场 action 至少要写出当场结果，短于这个长度只算时间说明。 */
+    public const OPENING_ACTION_MIN = 20;
+
+    /** 结尾原文最多带回的字数；只取末尾，保证停笔那几句还在。 */
+    public const ENDING_LIMIT = 800;
+
+    /** 开头接住上一问时，证据必须落在前这么多段里。 */
+    public const OPENING_PARAGRAPHS = 8;
 
     /** 运行是否冻结了章末交接。
      * @param  array<string, mixed>  $config
@@ -194,6 +209,141 @@ final class ChapterHandoff
         }
 
         return $text.($step === 'fine' ? '细纲第一个场景的time写清与上一章结尾的时间关系。' : '');
+    }
+
+    /** 上一章正式版本停在半截场面时，下一章必须先在原地演完。没有正式版本、没有地点或没有上一问时为 null。
+     * @return array{chapter_number: int, location: string, story_time: string, question: string, ending: string}|null
+     */
+    public static function unfinishedOpening(Novel $novel, int $chapterNumber): ?array
+    {
+        if ($chapterNumber < 2) {
+            return null;
+        }
+        $previous = Chapter::where('novel_id', $novel->id)->where('number', $chapterNumber - 1)->first();
+        if ($previous?->formal_version_id === null) {
+            return null;
+        }
+        $version = ChapterVersion::find($previous->formal_version_id);
+        if ($version === null) {
+            return null;
+        }
+        $handoff = ChapterProgressionCheck::where('chapter_id', $previous->id)->where('version_id', $version->id)->latest('id')->first()?->result['handoff'] ?? null;
+        $location = is_array($handoff) ? trim((string) ($handoff['location'] ?? '')) : '';
+        $time = is_array($handoff) ? trim((string) ($handoff['story_time'] ?? '')) : '';
+        $run = ChapterGenerationRun::find($version->run_id);
+        $question = trim((string) data_get($run?->plan_data, 'hook_transition.next_question', ''));
+        if (! self::filled($question)) {
+            $question = trim((string) data_get($run?->snapshot, 'source_chapter.hook', ''));
+        }
+        if (! self::filled($location) || ! self::filled($question)) {
+            return null;
+        }
+        $ending = implode("\n", array_slice(explode("\n", $version->body), -8));
+        if (mb_strlen($ending) > self::ENDING_LIMIT) {
+            $ending = mb_substr($ending, -self::ENDING_LIMIT);
+        }
+
+        return ['chapter_number' => $chapterNumber - 1, 'location' => $location, 'story_time' => $time, 'question' => $question, 'ending' => $ending];
+    }
+
+    /** 细纲第一场的地点必须与上一章结束地点逐字相同，action 写出上一问的当场结果。
+     * @param  array<string, mixed>  $scene
+     * @param  array<string, mixed>  $opening
+     */
+    public static function assertOpeningScene(array $scene, array $opening): void
+    {
+        $place = trim((string) ($scene['place'] ?? ''));
+        $location = trim((string) ($opening['location'] ?? ''));
+        if ($place === '' || $place !== $location) {
+            throw new InvalidArgumentException(self::BRIDGE_ERROR.'：地点须写「'.$location.'」，实际「'.$place.'」');
+        }
+        if (mb_strlen(trim((string) ($scene['action'] ?? ''))) < self::OPENING_ACTION_MIN) {
+            throw new InvalidArgumentException(self::BRIDGE_ERROR.'：第一场action必须写出上一问的当场结果，不能只在time里交代');
+        }
+    }
+
+    /** 细纲、首稿、检查：上一章没演完的场面要在本章开头当场演完。
+     * @param  array{chapter_number: int, location: string, story_time: string, question: string, ending: string}  $opening
+     */
+    public static function bridgeInstructions(array $opening, string $step): string
+    {
+        $ending = trim($opening['ending']);
+        $text = "\n上一章未完场面（第".$opening['chapter_number'].'章）：故事时间'.$opening['story_time'].'，地点「'.$opening['location'].'」。上一问：'.$opening['question']
+            .($ending === '' ? '。' : '。上一章结尾原文：'.$ending);
+        if ($step === 'fine') {
+            return $text.'本章细纲第一场的place必须原样写成「'.$opening['location'].'」，action写出这一问在这个地点的当场结果（谁拿走了什么、谁让步、场面如何结束），不能只写在time里用一句话带过。从第二场起才可以换到本章章纲的地点。场景总数仍须落在scene_range里，第一场计入场景数，不要因此多排一场超出上限。';
+        }
+        if ($step === 'draft') {
+            return $text.'正文必须从上一章最后一句接着写：第一场就在「'.$opening['location'].'」把上一问演完，写出当场结果，再进入本章地点。禁止用“她没再问”“已经回屋”“第二天”这类时间交代跳过这场戏。';
+        }
+
+        return $text.'opening_bridge判断正文开头是否在「'.$opening['location'].'」把上一问演完：met为true时，evidence_ids必须引用前'.self::OPENING_PARAGRAPHS.'段里写出当场结果的段落。只在时间说明或一句话回顾里交代、或者开头已经换了地方，met必须为false。';
+    }
+
+    /** 检查结构中的开头衔接。证据只能引用当前正文段落。
+     * @param  list<string>  $anchorIds
+     */
+    public static function bridgeSchema(JsonSchema $schema, array $anchorIds): Type
+    {
+        return $schema->object([
+            'met' => $schema->boolean()->required(),
+            'reason' => $schema->string()->required(),
+            'evidence_ids' => $schema->array()->min(1)->items($schema->string()->enum($anchorIds))->required(),
+        ])->withoutAdditionalProperties()->required();
+    }
+
+    /** 开头没有当场接住上一问时返回一条连贯性问题；接住了（met 且证据在前八段）返回 null。字段缺失或格式不对也视为没接住，不抛异常。
+     * @param  array<string, array{paragraph: int, text: string}>  $anchors
+     * @param  array{chapter_number: int, location: string, story_time: string, question: string, ending: string}  $opening
+     * @return array{type: string, reason: string, evidence_ids: list<string>, evidence: list<array{paragraph: int, quote: string, start: int, end: int}>}|null
+     */
+    public static function bridgeIssue(mixed $bridge, array $anchors, string $body, array $opening): ?array
+    {
+        $met = is_array($bridge) && ($bridge['met'] ?? null) === true;
+        $early = [];
+        foreach (is_array($bridge) ? (array) ($bridge['evidence_ids'] ?? []) : [] as $id) {
+            if (is_string($id) && isset($anchors[$id]['paragraph']) && (int) $anchors[$id]['paragraph'] >= 1 && (int) $anchors[$id]['paragraph'] <= self::OPENING_PARAGRAPHS) {
+                $early[] = $id;
+            }
+        }
+        if ($met && array_values(array_unique($early)) !== []) {
+            return null;
+        }
+        $given = is_array($bridge) && is_string($bridge['reason'] ?? null) ? trim($bridge['reason']) : '';
+        $reason = $met ? '自称接住了上一问，但证据不在正文前'.self::OPENING_PARAGRAPHS.'段' : ($given !== '' ? $given : '开头换了地方，上一章未完场面的结果没有写在页上');
+        $ids = [];
+        foreach ($anchors as $id => $anchor) {
+            if (is_string($id) && is_array($anchor) && (int) ($anchor['paragraph'] ?? 0) >= 1 && (int) $anchor['paragraph'] <= self::OPENING_PARAGRAPHS) {
+                $ids[] = $id;
+            }
+        }
+        $ids = array_slice($ids, 0, 3);
+        if ($ids === []) {
+            $ids = array_slice(array_values(array_filter(array_keys($anchors), fn (mixed $id): bool => is_string($id))), 0, 1);
+        }
+
+        return ['type' => 'dropped_opening', 'reason' => '上一章未完场面没有在本章开头演完：'.$reason.'。上一问：'.$opening['question'], 'evidence_ids' => $ids, 'evidence' => self::quotes($ids, $anchors, $body)];
+    }
+
+    /** 引用段落的原文与字符区间。
+     * @param  list<string>  $ids
+     * @param  array<string, array{paragraph: int, text: string}>  $anchors
+     * @return list<array{paragraph: int, quote: string, start: int, end: int}>
+     */
+    private static function quotes(array $ids, array $anchors, string $body): array
+    {
+        $paragraphs = explode("\n", $body);
+        $quotes = [];
+        foreach ($ids as $id) {
+            if (! isset($anchors[$id]['text'], $anchors[$id]['paragraph'])) {
+                continue;
+            }
+            $number = (int) $anchors[$id]['paragraph'];
+            $start = $number <= 1 ? 0 : mb_strlen(implode("\n", array_slice($paragraphs, 0, $number - 1))) + 1;
+            $quotes[] = ['paragraph' => $number, 'quote' => $anchors[$id]['text'], 'start' => $start, 'end' => $start + mb_strlen($anchors[$id]['text'])];
+        }
+
+        return $quotes;
     }
 
     /** 检查附加：记下章末交接，只记录。 */

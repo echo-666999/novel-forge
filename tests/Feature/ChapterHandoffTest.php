@@ -6,8 +6,11 @@ use App\Models\ChapterGenerationRun;
 use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterVersion;
 use App\Services\Pipeline\ChapterHandoff;
+use App\Services\Pipeline\ContentExecutionContract;
+use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\EmotionPalette;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\JsonSchema\JsonSchemaTypeFactory;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use Tests\TestCase;
@@ -111,5 +114,107 @@ class ChapterHandoffTest extends TestCase
         $this->assertCount(ChapterHandoff::MAX_PROMISES, ChapterHandoff::parse(['story_time' => '傍晚', 'location' => '厂门口', 'open_promises' => array_fill(0, 7, $promise)])['open_promises']);
         $this->expectException(InvalidArgumentException::class);
         ChapterHandoff::parse(['story_time' => '傍晚', 'location' => '厂门口', 'open_promises' => [[...$promise, 'planned' => 'no']]]);
+    }
+
+    /** 上一章正式版本停在半截场面时，下一章冻结地点、上一问和比末两段更长的结尾；没有正式版本或没有上一问则为空。 */
+    public function test_unfinished_opening_reads_the_formal_ending(): void
+    {
+        $run = ChapterGenerationRun::factory()->create();
+        $run->chapter->update(['number' => 1]);
+        $novel = $run->chapter->novel;
+        $lines = [];
+        for ($i = 1; $i <= 10; $i++) {
+            $lines[] = '第'.$i.'段：周小麦把卤方按在胸口。';
+        }
+        $lines[2] = '第三段标记：手伸进包袱。';
+        $body = implode("\n", $lines);
+        $version = ChapterVersion::factory()->create(['run_id' => $run->id, 'body' => $body, 'body_hash' => hash('sha256', $body), 'character_count' => ContentSchema::count($body)]);
+        $handoff = ['story_time' => '后半夜', 'location' => '周小麦床边', 'open_promises' => []];
+        ChapterProgressionCheck::factory()->create(['version_id' => $version->id, 'result' => ['points' => [], 'handoff' => $handoff]]);
+        $this->assertNull(ChapterHandoff::unfinishedOpening($novel, 2));
+        $this->assertNull(ChapterHandoff::unfinishedOpening($novel, 1));
+        $run->chapter->update(['formal_version_id' => $version->id]);
+        $this->assertNull(ChapterHandoff::unfinishedOpening($novel, 2));
+        $run->update(['plan_data' => ['hook_transition' => ['next_question' => '卤方能不能护住？']]]);
+        $opening = ChapterHandoff::unfinishedOpening($novel->fresh(), 2);
+        $this->assertSame(1, $opening['chapter_number']);
+        $this->assertSame('周小麦床边', $opening['location']);
+        $this->assertSame('后半夜', $opening['story_time']);
+        $this->assertSame('卤方能不能护住？', $opening['question']);
+        $this->assertStringContainsString('第三段标记：手伸进包袱。', $opening['ending']);
+        $this->assertStringNotContainsString('第1段', $opening['ending']);
+        $this->assertStringNotContainsString('第2段', $opening['ending']);
+
+        $long = str_repeat('甲', 900).'床边收束。';
+        $longVersion = ChapterVersion::factory()->create(['run_id' => $run->id, 'body' => $long, 'body_hash' => hash('sha256', $long), 'character_count' => ContentSchema::count($long)]);
+        $run->chapter->update(['formal_version_id' => $longVersion->id]);
+        ChapterProgressionCheck::factory()->create(['version_id' => $longVersion->id, 'result' => ['points' => [], 'handoff' => $handoff]]);
+        $capped = ChapterHandoff::unfinishedOpening($novel->fresh(), 2);
+        $this->assertSame(ChapterHandoff::ENDING_LIMIT, mb_strlen($capped['ending']));
+        $this->assertStringEndsWith('床边收束。', $capped['ending']);
+
+        $fallbackBody = "灯亮了。\n她还站着。";
+        $fallback = ChapterGenerationRun::factory()->create(['snapshot' => ['source_chapter' => ['hook' => '章纲里的下一问']]]);
+        $fallback->chapter->update(['number' => 1]);
+        $fallbackVersion = ChapterVersion::factory()->create(['run_id' => $fallback->id, 'body' => $fallbackBody, 'body_hash' => hash('sha256', $fallbackBody), 'character_count' => ContentSchema::count($fallbackBody)]);
+        $fallback->chapter->update(['formal_version_id' => $fallbackVersion->id]);
+        ChapterProgressionCheck::factory()->create(['version_id' => $fallbackVersion->id, 'result' => ['points' => [], 'handoff' => ['story_time' => '夜里', 'location' => '床边', 'open_promises' => []]]]);
+        $this->assertSame('章纲里的下一问', ChapterHandoff::unfinishedOpening($fallback->chapter->novel, 2)['question']);
+
+        $blank = ChapterGenerationRun::factory()->create();
+        $blank->update(['plan_data' => ['hook_transition' => ['next_question' => '没有地点']]]);
+        $blank->chapter->update(['number' => 1]);
+        $blankVersion = ChapterVersion::factory()->create(['run_id' => $blank->id, 'body' => $fallbackBody, 'body_hash' => hash('sha256', $fallbackBody), 'character_count' => ContentSchema::count($fallbackBody)]);
+        $blank->chapter->update(['formal_version_id' => $blankVersion->id]);
+        ChapterProgressionCheck::factory()->create(['version_id' => $blankVersion->id, 'result' => ['points' => [], 'handoff' => ['story_time' => '夜里', 'location' => '', 'open_promises' => []]]]);
+        $this->assertNull(ChapterHandoff::unfinishedOpening($blank->chapter->novel, 2));
+    }
+
+    /** 细纲第一场地点必须与冻结地点逐字相同，action 要写出当场结果。 */
+    public function test_opening_scene_must_stay_at_the_previous_location(): void
+    {
+        $opening = ['location' => '周小麦床边', 'question' => '卤方能不能护住？'];
+        ChapterHandoff::assertOpeningScene(['place' => ' 周小麦床边 ', 'action' => str_repeat('演', ChapterHandoff::OPENING_ACTION_MIN)], $opening);
+        try {
+            ChapterHandoff::assertOpeningScene(['place' => '厂门口早点摊', 'action' => str_repeat('演', 30)], $opening);
+            $this->fail('地点不符仍通过了');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringStartsWith(ChapterHandoff::BRIDGE_ERROR, $exception->getMessage());
+            $this->assertStringContainsString('周小麦床边', $exception->getMessage());
+            $this->assertStringContainsString('厂门口早点摊', $exception->getMessage());
+        }
+        $this->expectExceptionMessage('不能只在time里交代');
+        ChapterHandoff::assertOpeningScene(['place' => '周小麦床边', 'action' => '她回屋了'], $opening);
+    }
+
+    /** 检查只有在前八段给出当场结果才算接住；细纲、首稿和检查指令带上地点与上一问，检查结构只在冻结后出现。 */
+    public function test_bridge_issue_requires_the_opening_on_the_page(): void
+    {
+        $opening = ['chapter_number' => 1, 'location' => '周小麦床边', 'story_time' => '后半夜', 'question' => '卤方能不能护住？', 'ending' => '灯亮了。她还站着。'];
+        $anchors = ['p1' => ['paragraph' => 1, 'text' => '灯还亮着。'], 'p9' => ['paragraph' => 9, 'text' => '早点摊前。']];
+        $body = "灯还亮着。\n二。\n三。\n四。\n五。\n六。\n七。\n八。\n早点摊前。";
+        $this->assertNull(ChapterHandoff::bridgeIssue(['met' => true, 'reason' => '接住了', 'evidence_ids' => ['p1', 'p9']], $anchors, $body, $opening));
+        $late = ChapterHandoff::bridgeIssue(['met' => true, 'reason' => '接住了', 'evidence_ids' => ['p9']], $anchors, $body, $opening);
+        $this->assertSame('dropped_opening', $late['type']);
+        $this->assertSame(['p1'], $late['evidence_ids']);
+        $this->assertStringContainsString('证据不在正文前8段', $late['reason']);
+        $missed = ChapterHandoff::bridgeIssue(['met' => false, 'reason' => '换到了摊前', 'evidence_ids' => ['p1']], $anchors, $body, $opening);
+        $this->assertStringContainsString('换到了摊前', $missed['reason']);
+        $this->assertStringContainsString('卤方能不能护住？', $missed['reason']);
+        $garbage = ChapterHandoff::bridgeIssue('no', $anchors, $body, $opening);
+        $this->assertSame('dropped_opening', $garbage['type']);
+        $this->assertSame('灯还亮着。', $garbage['evidence'][0]['quote']);
+
+        foreach (['fine', 'draft', 'check'] as $step) {
+            $text = $step === 'draft'
+                ? ContentExecutionContract::draftWriting(['unfinished_opening' => $opening])
+                : ContentExecutionContract::outputInstructions($step, $step === 'fine' ? ['scene_range' => ['min' => 2, 'max' => 4], 'unfinished_opening' => $opening] : ['unfinished_opening' => $opening]);
+            $this->assertStringContainsString('周小麦床边', $text);
+            $this->assertStringContainsString('卤方能不能护住？', $text);
+        }
+        $this->assertStringNotContainsString('灯亮了。她还站着。', ContentExecutionContract::draftWriting(['unfinished_opening' => $opening, 'draft_repair_slot' => 'scene_2']));
+        $context = ['anchors' => $anchors, 'rules' => ['rule-1' => '不改过去'], 'findings' => ['whole-chapter' => ['type' => 'whole_chapter', 'reason' => '核对']]];
+        $this->assertArrayNotHasKey('opening_bridge', ContentExecutionContract::schema(new JsonSchemaTypeFactory, 'check', $context));
+        $this->assertArrayHasKey('opening_bridge', ContentExecutionContract::schema(new JsonSchemaTypeFactory, 'check', [...$context, 'unfinished_opening' => $opening]));
     }
 }

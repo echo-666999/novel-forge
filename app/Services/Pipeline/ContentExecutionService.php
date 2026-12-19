@@ -332,6 +332,10 @@ final class ContentExecutionService
         if (ChapterHandoff::frozen($run->config) && $step === 'check') {
             $context['handoff_review'] = ChapterHandoff::whereabouts($run->config) ? 'whereabouts' : (ChapterHandoff::gestures($run->config) ? 'gestures' : true);
         }
+        // 上一章停在半截场面：细纲、首稿和检查都要在开头演完。后段修复不重复整段结尾。
+        if (is_array($run->snapshot['unfinished_opening'] ?? null) && in_array($step, ['fine', 'draft', 'check'], true)) {
+            $context['unfinished_opening'] = $run->snapshot['unfinished_opening'];
+        }
         // 冻结了提示词重排的运行：首稿写法要求放在系统指令最前面。
         if ($step === 'draft' && ($run->config['prompt_order'] ?? null) === ContentExecutionContract::WRITING_FIRST) {
             $context['writing_first'] = true;
@@ -429,9 +433,11 @@ final class ContentExecutionService
             // 细纲action过长后的补发：给出实测字数，要求压缩为事件节拍。
             if (($fineError = $this->inRunRetry($run, 'fine')) !== null) {
                 $payload['previous_response_failure'] = $fineError;
-                $payload['retry_instruction'] = str_starts_with($fineError, ContentExecutionContract::PLAN_HOOK_ERROR)
-                    ? '上次细纲未通过，按previous_response_failure调整场景顺序：最后一个场景写出章末钩子那一幕，保留全部推进点与情节事实，其余字段要求不变。'
-                    : '上次细纲未通过，按previous_response_failure把每个场景的action压缩为'.ContentExecutionContract::PLAN_ACTION_CHARACTERS.'字以内的事件节拍，保留全部推进点与情节事实，其余字段要求不变。';
+                $payload['retry_instruction'] = match (true) {
+                    str_starts_with($fineError, ContentExecutionContract::PLAN_HOOK_ERROR) => '上次细纲未通过，按previous_response_failure调整场景顺序：最后一个场景写出章末钩子那一幕，保留全部推进点与情节事实，其余字段要求不变。',
+                    str_starts_with($fineError, ChapterHandoff::BRIDGE_ERROR) => '上次细纲未通过，按previous_response_failure把第一场place改成上一章结束地点的原文，action写出上一问在该地点的当场结果，再从后面的场景进入本章地点；场景数仍须落在scene_range内，保留全部推进点与情节事实。',
+                    default => '上次细纲未通过，按previous_response_failure把每个场景的action压缩为'.ContentExecutionContract::PLAN_ACTION_CHARACTERS.'字以内的事件节拍，保留全部推进点与情节事实，其余字段要求不变。',
+                };
             }
         }
         if ($step === 'check') {
@@ -1034,6 +1040,14 @@ final class ContentExecutionService
                 $coherence[] = $weak;
             }
         }
+        // 开头没演完上一章场面：缺字段或证据不在前八段都记为推进不足，不让检查因结构失败。
+        if (isset($context['unfinished_opening'])) {
+            $bridge = ChapterHandoff::bridgeIssue($response['opening_bridge'] ?? null, ContentSchema::anchors($body), $body, $context['unfinished_opening']);
+            unset($response['opening_bridge']);
+            if ($bridge !== null) {
+                $coherence[] = $bridge;
+            }
+        }
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);
         // 章内矛盾和兑现不足并入连贯性问题，本章送修订。
         if ($coherence !== []) {
@@ -1057,18 +1071,24 @@ final class ContentExecutionService
         $parse = fn (array $data): array => ContentExecutionContract::fine($data, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $run->snapshot['novel']['chapter_length_policy'],
             ($run->config['scene_state'] ?? false) === true, self::styleRules($run), self::sceneTransition($run));
         if (! self::sceneTransition($run)) {
-            return $parse($response);
-        }
-        try {
-            return $parse($this->withHookTransition($run, $response));
-        } catch (InvalidArgumentException $exception) {
-            $previous = $this->hookRetrySource($run);
-            if ($previous === null) {
-                throw $exception;
+            $plan = $parse($response);
+        } else {
+            try {
+                $plan = $parse($this->withHookTransition($run, $response));
+            } catch (InvalidArgumentException $exception) {
+                $previous = $this->hookRetrySource($run);
+                if ($previous === null) {
+                    throw $exception;
+                }
+                $plan = $parse($this->withHookTransition($run, $previous));
             }
-
-            return $parse($this->withHookTransition($run, $previous));
         }
+        $opening = $run->snapshot['unfinished_opening'] ?? null;
+        if (is_array($opening) && is_array($plan['scenes'][0] ?? null)) {
+            ChapterHandoff::assertOpeningScene($plan['scenes'][0], $opening);
+        }
+
+        return $plan;
     }
 
     /** 模型漏掉钩子转折时按章纲补上：触发取章纲钩子，完成状态取最后一场的变化，承接本章全部推进点。
@@ -1129,8 +1149,8 @@ final class ContentExecutionService
             'draft' => self::slotRepair($run) && preg_match('/^正文(场景|单段)预算或格式无效/u', $error) === 1,
             // 修订的范围、问题编号、改动与格式规则未通过时都可补发一次；模型不一致不是修订内容问题。
             'revise' => ! str_starts_with($error, '响应模型') && $this->inRunRetry($run, 'revise', true) === null,
-            // 细纲把正文写进action时补发一次，正文阶段就不必为照搬细纲反复修复。
-            'fine' => (str_starts_with($error, ContentExecutionContract::PLAN_ACTION_ERROR) || str_starts_with($error, ContentExecutionContract::PLAN_HOOK_ERROR)) && $this->inRunRetry($run, 'fine', true) === null,
+            // 细纲把正文写进action、钩子没排进最后一场，或第一场没接上一章未完场面时，补发一次。
+            'fine' => (str_starts_with($error, ContentExecutionContract::PLAN_ACTION_ERROR) || str_starts_with($error, ContentExecutionContract::PLAN_HOOK_ERROR) || str_starts_with($error, ChapterHandoff::BRIDGE_ERROR)) && $this->inRunRetry($run, 'fine', true) === null,
             default => false,
         };
     }

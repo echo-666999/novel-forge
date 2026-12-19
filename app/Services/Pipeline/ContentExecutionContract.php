@@ -249,6 +249,7 @@ final class ContentExecutionContract
             .(isset($context['scene_transition']) ? self::transitionInstructions('draft') : '')
             .(isset($context['chapter_threads']) && ! isset($context['draft_repair_slot']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'draft', $context['chapter_threads']['arc_threads'] ?? []) : '')
             .(isset($context['chapter_handoff']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'draft', isset($context['handoff_whereabouts'])) : '')
+            .(isset($context['unfinished_opening']) && (! isset($context['draft_repair_slot']) || $context['draft_repair_slot'] === 'scene_1') ? ChapterHandoff::bridgeInstructions($context['unfinished_opening'], 'draft') : '')
             .(isset($context['recent_gestures']) && ! isset($context['draft_repair_slot']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
             .(isset($context['emotion_reminders']) && ! isset($context['draft_repair_slot']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
             .(isset($context['scene_streak']) && ! isset($context['draft_repair_slot']) ? "\n".$context['scene_streak'] : '')
@@ -290,6 +291,7 @@ final class ContentExecutionContract
                 .(isset($context['scene_transition']) ? self::transitionInstructions('fine') : '')
                 .(isset($context['chapter_threads']) ? OutlineThreads::chapterInstructions($context['chapter_threads']['plan'], $context['chapter_threads']['threads'], $context['chapter_threads']['protagonist'], 'fine', $context['chapter_threads']['arc_threads'] ?? []) : '')
                 .(isset($context['chapter_handoff']) ? ChapterHandoff::planInstructions($context['chapter_handoff'] === [] ? null : $context['chapter_handoff'], 'fine', isset($context['handoff_whereabouts'])) : '')
+                .(isset($context['unfinished_opening']) ? ChapterHandoff::bridgeInstructions($context['unfinished_opening'], 'fine') : '')
                 .(isset($context['recent_gestures']) ? ChapterHandoff::gestureInstructions($context['recent_gestures']) : '')
                 .(isset($context['emotion_reminders']) ? EmotionPalette::planInstructions($context['emotion_reminders']) : '')
                 .(isset($context['scene_streak']) ? "\n".$context['scene_streak'] : '')
@@ -304,6 +306,7 @@ final class ContentExecutionContract
                 .($step === 'check' && isset($context['milestone_review']) ? VolumeMilestones::reviewInstructions($context['milestone_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
                 .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts') : '')
+                .($step === 'check' && isset($context['unfinished_opening']) ? ChapterHandoff::bridgeInstructions($context['unfinished_opening'], 'check') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
                 .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions().(isset($context['coherence']) ? ChapterCoherence::calibrationInstructions($context['coherence']['calibration']) : '') : '')
                 .($step === 'check' && isset($context['coherence']) ? ChapterCoherence::checkInstructions($context['coherence']['strict'] && isset($context['payoff_review'])) : '')
@@ -822,6 +825,9 @@ final class ContentExecutionContract
             }
             if ($step === 'check' && isset($context['handoff_review'])) {
                 $result['handoff'] = ChapterHandoff::schema($schema, in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts');
+            }
+            if ($step === 'check' && isset($context['unfinished_opening']) && $context['anchors'] !== []) {
+                $result['opening_bridge'] = ChapterHandoff::bridgeSchema($schema, array_keys($context['anchors']));
             }
             if ($step === 'check' && isset($context['emotion_review'])) {
                 $result['emotions'] = EmotionPalette::schema($schema);

@@ -112,6 +112,11 @@ final class ContentGenerationService
             if ($handoff !== null) {
                 $snapshot['previous_handoff'] = $handoff;
             }
+            // 上一章停在半截场面时，下一章第一场必须在原地演完；只在新运行冻结。
+            $opening = ChapterHandoff::unfinishedOpening($novel, $chapterNumber);
+            if ($opening !== null) {
+                $snapshot['unfinished_opening'] = $opening;
+            }
             // 作者勘误只在新运行冻结：已生效、未撤回的条目。
             $errata = app(ErrataLedger::class)->context($novel, $chapterNumber);
             if ($errata !== []) {
@@ -265,6 +270,12 @@ final class ContentGenerationService
                 unset($snapshot['long_term_memory']);
                 if ($memory !== null) {
                     $snapshot['long_term_memory'] = $memory;
+                }
+                // 整章重写重新冻结上一章未完场面；定点修订沿用父运行快照。
+                unset($snapshot['unfinished_opening']);
+                $opening = ChapterHandoff::unfinishedOpening($novel, $parent->chapter->number);
+                if ($opening !== null) {
+                    $snapshot['unfinished_opening'] = $opening;
                 }
             }
             if (! $fine) {

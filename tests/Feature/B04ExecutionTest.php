@@ -208,6 +208,9 @@ class B04ExecutionTest extends TestCase
                     $data['milestone_review'] = ['achievement' => 'partial', 'reason' => '隔离落点：只在旁白里交代了', 'evidence_ids' => [$id, 'p999'], 'extra' => 1];
                 }
                 // 冻结了章末交接的检查记下故事时间与留下的约定：一条章纲钩子、一条章纲外的约定。
+                if (isset($request['text']['format']['schema']['properties']['opening_bridge'])) {
+                    $data['opening_bridge'] = ['met' => true, 'reason' => '开头接住了上一章场面', 'evidence_ids' => [$id]];
+                }
                 if (isset($request['text']['format']['schema']['properties']['handoff'])) {
                     $data['handoff'] = ['story_time' => '第一天傍晚', 'location' => '灯塔', 'open_promises' => [['who' => '守塔人', 'when' => '明早', 'what' => '去档案室', 'planned' => true], ['who' => '工头', 'when' => '明天中午', 'what' => '来港口见面', 'planned' => false]],
                         ...(isset($request['text']['format']['schema']['properties']['handoff']['properties']['gestures']) ? ['gestures' => [['who' => '工头', 'gesture' => '捻茶盖刮浮沫'], ['who' => '', 'gesture' => '丢掉']]] : []),
