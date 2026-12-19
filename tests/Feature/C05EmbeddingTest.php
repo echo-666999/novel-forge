@@ -63,7 +63,15 @@ class C05EmbeddingTest extends TestCase
             $url = NovelResource::getUrl('search', ['record' => $novel->id]);
             Livewire::test(ViewNovel::class, ['record' => $novel->id])
                 ->assertSee('检索实验室')->assertSee($url, false);
-            Livewire::test(SearchLab::class, ['record' => $novel->id])->assertSee('检索正式正文');
+            Livewire::test(SearchLab::class, ['record' => $novel->id])
+                ->assertSee('检索正式正文')
+                ->assertSee('所选章号及其之前已经正式提交的正文')
+                ->assertSee('关键词或情节描述')
+                ->assertSee('截至正式章号')
+                ->assertSee('按语义查找相近情节')
+                ->assertSee('不勾选时只按关键词匹配')
+                ->assertSee('还没有已正式提交的章节。')
+                ->assertDontSee('启用语义召回（调用OpenAI嵌入接口，成功查询可复用缓存）');
         }
         Http::assertNothingSent();
     }
