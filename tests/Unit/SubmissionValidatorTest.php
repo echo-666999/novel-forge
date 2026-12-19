@@ -224,6 +224,51 @@ class SubmissionValidatorTest extends TestCase
         }
     }
 
+    /** 漏写 p 的段号在正文里存在时写成目录 ID；不同写法落到同一段只保留一次。不存在的段号、完全相同的重复编号仍然拒绝。 */
+    public function test_bare_paragraph_numbers_resolve_when_the_anchor_exists(): void
+    {
+        $body = implode("\n", array_map(fn (int $i): string => '第'.$i.'段正文。', range(1, 26)));
+        $evidence = SubmissionContract::evidence(['p23', 'p24', '25', 26, ' P25 '], $body, 'event-7');
+        $this->assertSame([23, 24, 25, 26], array_column($evidence, 'paragraph'));
+
+        $ids = ['2'];
+        $problems = [];
+        $bound = SubmissionContract::collectEvidence($ids, "第一段。\n第二段。", 'event-7', $problems);
+        $this->assertSame([], $problems);
+        $this->assertSame(['p2'], $ids);
+        $this->assertSame(2, $bound[0]['paragraph']);
+
+        $data = $this->extraction();
+        $data['events'][0]['evidence_ids'] = ['p1', '1', 'P1'];
+        $data['foreshadows'] = [['foreshadow_id' => 3, 'action' => 'plant', 'evidence_ids' => ['1'], 'explanation' => '隔离伏笔说明']];
+        $data['open_items'] = [['action' => 'open', 'item_id' => '', 'claim' => '隔离待核事项是否成立', 'evidence_ids' => [' 1 ']]];
+        $normalized = (new SubmissionValidator)->normalize($data, '林舟走进旧塔。');
+        $this->assertSame(['p1'], $normalized['events'][0]['evidence_ids']);
+        $this->assertSame(['p1'], $normalized['foreshadows'][0]['evidence_ids']);
+        $this->assertSame(['p1'], $normalized['open_items'][0]['evidence_ids']);
+
+        $long = ['proposed_entities' => [], 'patch' => [], 'events' => [['key' => 'event-1', 'event_type' => SubmissionContract::EVENT_TYPES[0], 'narrative_order' => 1, 'actor_ref' => 'entity-1', 'target_refs' => [],
+            'time_scope' => 'present', 'fact_category' => 'objective_confirmed', 'summary' => '长场景', 'evidence_ids' => array_map(strval(...), range(1, 11))]]];
+        $trimmed = (new SubmissionValidator)->normalize($long, $body, [], true)['events'][0];
+        $this->assertSame(['p1', 'p2', 'p3', 'p4', 'p8', 'p9', 'p10', 'p11'], $trimmed['evidence_ids']);
+        $this->assertSame(11, $trimmed['evidence_trimmed_from']);
+
+        $review = SubmissionContract::review(['review' => ['verdict' => 'pass', 'summary' => '隔离评审', 'evidence_ids' => [' 1 '], 'findings' => [
+            ['kind' => 'continuity', 'severity' => 'advisory', 'reason' => '隔离意见', 'evidence_ids' => [2]]]]], "第一段。\n第二段。");
+        $this->assertSame(['p1'], $review['evidence_ids']);
+        $this->assertSame(['p2'], $review['findings'][0]['evidence_ids']);
+
+        $missing = $this->extraction();
+        $missing['events'][0]['evidence_ids'] = ['25'];
+        try {
+            (new SubmissionValidator)->normalize($missing, implode("\n", array_map(fn (int $i): string => '第'.$i.'段。', range(1, 10))));
+            $this->fail('对不上的裸段号必须拒绝');
+        } catch (SubmissionRejection $exception) {
+            $this->assertSame('EVIDENCE_INVALID', $exception->getMessage());
+            $this->assertStringContainsString('event-1的evidence_ids引用了正文中不存在的段落25（正文共10段）', $exception->detail);
+        }
+    }
+
     /** 事件超出上限时写明数量与改法。 */
     public function test_too_many_events_reports_count_and_remedy(): void
     {

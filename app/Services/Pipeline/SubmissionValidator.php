@@ -142,13 +142,18 @@ final class SubmissionValidator
                 $event['fact_category'] = FactCategory::CharacterBelief->value;
                 $event['category_repaired_from'] = FactCategory::ObjectiveConfirmed->value;
             }
-            // 冻结了提取纠正的运行：长场景事件引用的段落都存在但超过上限时，保留开头和结尾各一半段落，不让整次提取作废，保留原引用数。
+            // 冻结了提取纠正的运行：长场景事件引用的段落都存在但超过上限时，保留开头和结尾各一半段落，不让整次提取作废，保留原引用数。裸段号先写成目录 ID，再判断是否都能对上。
             $max = SubmissionContract::MAX_EVIDENCE_PARAGRAPHS;
-            if ($repairCategories && is_array($event['evidence_ids']) && array_is_list($event['evidence_ids']) && count($event['evidence_ids']) > $max
-                && count(array_unique($event['evidence_ids'], SORT_REGULAR)) === count($event['evidence_ids'])
-                && array_diff($event['evidence_ids'], array_keys(ContentSchema::anchors($body))) === []) {
-                $event['evidence_trimmed_from'] = count($event['evidence_ids']);
-                $event['evidence_ids'] = [...array_slice($event['evidence_ids'], 0, intdiv($max, 2)), ...array_slice($event['evidence_ids'], -($max - intdiv($max, 2)))];
+            if ($repairCategories && is_array($event['evidence_ids']) && array_is_list($event['evidence_ids']) && count($event['evidence_ids']) > $max) {
+                $anchors = ContentSchema::anchors($body);
+                $resolved = SubmissionContract::resolveEvidenceIds($event['evidence_ids'], $anchors);
+                if (count(array_unique($resolved, SORT_REGULAR)) === count($resolved)
+                    && array_filter($resolved, fn (mixed $id): bool => ! is_string($id)) === []
+                    && array_diff($resolved, array_keys($anchors)) === []) {
+                    $event['evidence_trimmed_from'] = count($event['evidence_ids']);
+                    $half = intdiv($max, 2);
+                    $event['evidence_ids'] = [...array_slice($resolved, 0, $half), ...array_slice($resolved, -($max - $half))];
+                }
             }
             $event['evidence'] = SubmissionContract::collectEvidence($event['evidence_ids'], $body, $event['key'], $problems);
         }
@@ -175,8 +180,9 @@ final class SubmissionValidator
                 if (! is_int($entry['foreshadow_id']) || ! array_key_exists($entry['action'], ForeshadowLedger::ACTIONS)) {
                     throw new InvalidArgumentException('FORESHADOW_PROGRESS_INVALID');
                 }
+                $evidence = SubmissionContract::collectEvidence($entry['evidence_ids'], $body, '伏笔'.$entry['foreshadow_id'].'的'.$entry['action'], $problems);
 
-                return [...$entry, 'evidence' => SubmissionContract::collectEvidence($entry['evidence_ids'], $body, '伏笔'.$entry['foreshadow_id'].'的'.$entry['action'], $problems)];
+                return [...$entry, 'evidence' => $evidence];
             }, $foreshadows);
         }
         if ($openItems !== null) {
@@ -223,8 +229,9 @@ final class SubmissionValidator
             if (! in_array($entry['action'], OpenItemLedger::ACTIONS, true) || ! is_string($entry['item_id']) || in_array($entry['action'], OpenItemLedger::NEW_ENTRY_ACTIONS, true) !== ($entry['item_id'] === '')) {
                 throw new InvalidArgumentException('OPEN_ITEM_INVALID');
             }
+            $evidence = SubmissionContract::collectEvidence($entry['evidence_ids'], $body, '待核事项「'.mb_substr($entry['claim'], 0, 20).'」', $problems);
 
-            return [...$entry, 'evidence' => SubmissionContract::collectEvidence($entry['evidence_ids'], $body, '待核事项「'.mb_substr($entry['claim'], 0, 20).'」', $problems)];
+            return [...$entry, 'evidence' => $evidence];
         }, $openItems);
     }
 

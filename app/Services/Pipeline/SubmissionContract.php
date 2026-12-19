@@ -168,14 +168,15 @@ final class SubmissionContract
         return $schema->anyOf($branches);
     }
 
-    /** 绑定证据；无效时记入问题清单并返回空列表，由调用方检查完整份结果后一次报出，重跑时模型能一并修正。
+    /** 绑定证据；能对上正文的裸段号写回目录 ID。无效时记入问题清单并返回空列表，由调用方检查完整份结果后一次报出。
+     * @param  list<mixed>  $ids
      * @param  list<string>  $problems
      * @return list<array{paragraph: int, quote: string, start: int, end: int}>
      */
-    public static function collectEvidence(array $ids, string $body, string $owner, array &$problems): array
+    public static function collectEvidence(array &$ids, string $body, string $owner, array &$problems): array
     {
         try {
-            return self::evidence($ids, $body, $owner);
+            $evidence = self::evidence($ids, $body, $owner);
         } catch (SubmissionRejection $exception) {
             if ($exception->getMessage() !== 'EVIDENCE_INVALID') {
                 throw $exception;
@@ -184,6 +185,9 @@ final class SubmissionContract
 
             return [];
         }
+        $ids = self::acceptedEvidenceIds($ids, ContentSchema::anchors($body));
+
+        return $evidence;
     }
 
     /** 有证据问题时一次性抛出全部问题。
@@ -197,6 +201,9 @@ final class SubmissionContract
     }
 
     /** 引文从指定段原文计算，模型不能自行填写区间或编造引用。失败原因写明是哪一项的证据，重跑时模型能定位修正。
+     * 供应商不执行段落 ID 枚举时，漏写的 p 前缀（25、P25）在该段存在时改写成 p25。
+     *
+     * @param  list<mixed>  $ids
      * @return list<array{paragraph: int, quote: string, start: int, end: int}>
      */
     public static function evidence(array $ids, string $body, ?string $owner = null): array
@@ -216,9 +223,12 @@ final class SubmissionContract
         $anchors = ContentSchema::anchors($body);
         $result = [];
         foreach ($ids as $id) {
-            if (! is_string($id) || ! isset($anchors[$id])) {
+            if (self::canonicalParagraphId($id, $anchors) === null) {
                 throw new SubmissionRejection('EVIDENCE_INVALID', ($owner === null ? 'evidence_ids' : $owner.'的evidence_ids').'引用了正文中不存在的段落'.(is_scalar($id) ? (string) $id : '').'（正文共'.count($anchors).'段）');
             }
+        }
+        // 不同写法落到同一段时只引用一次；完全相同的原文编号已在上面按重复拒绝。
+        foreach (self::acceptedEvidenceIds($ids, $anchors) as $id) {
             $a = $anchors[$id];
             $prefix = implode("\n", array_slice(explode("\n", $body), 0, $a['paragraph'] - 1));
             $start = $a['paragraph'] === 1 ? 0 : mb_strlen($prefix) + 1;
@@ -226,6 +236,59 @@ final class SubmissionContract
         }
 
         return $result;
+    }
+
+    /** 把能对上正文的段落编号写成目录 ID。对不上的保留原值，方便后续报出模型实际写的编号。
+     * @param  list<mixed>  $ids
+     * @param  array<string, mixed>  $anchors
+     * @return list<mixed>
+     */
+    public static function resolveEvidenceIds(array $ids, array $anchors): array
+    {
+        return array_map(fn (mixed $id): mixed => self::canonicalParagraphId($id, $anchors) ?? $id, $ids);
+    }
+
+    /** 已通过存在性检查的编号：写成目录 ID，并去掉不同写法指向的同一段。
+     * @param  list<mixed>  $ids
+     * @param  array<string, mixed>  $anchors
+     * @return list<string>
+     */
+    private static function acceptedEvidenceIds(array $ids, array $anchors): array
+    {
+        $accepted = [];
+        foreach ($ids as $id) {
+            $resolved = self::canonicalParagraphId($id, $anchors);
+            if ($resolved !== null && ! in_array($resolved, $accepted, true)) {
+                $accepted[] = $resolved;
+            }
+        }
+
+        return $accepted;
+    }
+
+    /** 目录 ID、整数段号，或可去掉空白和可选 p 前缀后对上的段号。对不上时返回 null。
+     * @param  array<string, mixed>  $anchors
+     */
+    private static function canonicalParagraphId(mixed $id, array $anchors): ?string
+    {
+        if (is_string($id)) {
+            $id = trim($id);
+            if ($id !== '' && isset($anchors[$id])) {
+                return $id;
+            }
+        }
+        $number = null;
+        if (is_int($id)) {
+            $number = $id;
+        } elseif (is_string($id) && preg_match('/^p?(\d+)$/iD', $id, $match) === 1) {
+            $number = (int) $match[1];
+        }
+        if ($number === null || $number < 1) {
+            return null;
+        }
+        $canonical = 'p'.$number;
+
+        return isset($anchors[$canonical]) ? $canonical : null;
     }
 
     /** 基础本地检查不声称穷尽所有语义截断；失败不消耗模型请求。

@@ -89,6 +89,76 @@ final class ChapterSubmissionService
         return null;
     }
 
+    /** 已付费的提取只因段落编号写法无效而失败时，按当前规则重放该响应并继续提交。不发送提取请求。
+     * 编号仍对不上、已有后继运行，或正文与冻结来源已变时，原运行保持失败。
+     */
+    public function adoptSavedExtraction(int $id): ChapterSubmissionRun
+    {
+        if (DB::transactionLevel() !== 0) {
+            throw new InvalidArgumentException('OUTER_TRANSACTION');
+        }
+        $run = ChapterSubmissionRun::findOrFail($id);
+        $log = $this->savedExtractLog($run);
+        $result = self::repairedExtraction($run, app(SubmissionValidator::class)->normalize(
+            ContentSchema::decode($log->response_text), $run->version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run)));
+        $continue = DB::transaction(function () use ($id, $log, $result): ?string {
+            $reference = ChapterSubmissionRun::findOrFail($id);
+            Novel::lockForUpdate()->findOrFail($reference->novel_id);
+            $run = ChapterSubmissionRun::lockForUpdate()->findOrFail($id);
+            $freshLog = CostLog::find($log->id);
+            if ($run->status !== 'failed' || $run->stop_reason !== 'EVIDENCE_INVALID' || $run->step !== 'extract'
+                || ChapterEventExtraction::where('submission_run_id', $run->id)->exists()
+                || ChapterSubmissionRun::where('chapter_id', $run->chapter_id)->where('id', '>', $run->id)->exists()
+                || $freshLog === null || $freshLog->status !== 'succeeded' || $freshLog->novel_id !== $run->novel_id
+                || ($freshLog->request_parameters['submission_run_id'] ?? null) !== $run->id
+                || ($freshLog->request_parameters['purpose'] ?? null) !== 'extract'
+                || ($freshLog->request_parameters['body_hash'] ?? null) !== $run->body_hash
+                || $freshLog->response_text !== $log->response_text) {
+                throw new InvalidArgumentException('SAVED_EXTRACTION_UNAVAILABLE');
+            }
+            $this->assertCurrent($run);
+            $normalized = self::repairedExtraction($run, app(SubmissionValidator::class)->normalize(
+                ContentSchema::decode($freshLog->response_text), $run->version->body, $run->snapshot['state'], SubmissionValidator::repairsCategories($run)));
+            if (PlanningJson::hash($normalized) !== PlanningJson::hash($result)) {
+                throw new InvalidArgumentException('ARTIFACT_RESPONSE_CHANGED');
+            }
+            $extraction = ChapterEventExtraction::create(['submission_run_id' => $run->id, 'novel_id' => $run->novel_id, 'chapter_id' => $run->chapter_id, 'version_id' => $run->version_id,
+                'body_hash' => $run->body_hash, 'verdict' => 'extracted', 'result' => $normalized, 'result_hash' => PlanningJson::hash($normalized), 'cost_log_id' => $freshLog->id, 'created_at' => now()]);
+            $history = [...($run->control_history ?? []), ['action' => 'adopt_saved_extract', 'step' => 'extract', 'cost_log_id' => $freshLog->id, 'at' => now()->toIso8601String()]];
+            if (self::hasLedgerStep($run)) {
+                $run->update(['status' => 'pending', 'step' => 'ledger', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(), 'control_history' => $history]);
+
+                return 'ledger';
+            }
+            $validation = $this->validateArtifacts($run, $extraction, []);
+            $run->update(['status' => match ($validation->verdict) {
+                'pass' => 'ready', 'requires_approval' => 'awaiting_approval', default => 'failed',
+            }, 'stop_reason' => $validation->verdict === 'blocked' ? 'EVENT_VALIDATION_BLOCKED' : $validation->verdict, 'control_history' => $history]);
+
+            return null;
+        });
+        $run = ChapterSubmissionRun::findOrFail($id);
+        if ($continue === 'ledger') {
+            $this->dispatch($run);
+        } else {
+            $this->autoCommit($run);
+        }
+
+        return $run->refresh();
+    }
+
+    /** 失败记录指向的、尚未被新请求替换的成功提取响应。 */
+    private function savedExtractLog(ChapterSubmissionRun $run): CostLog
+    {
+        $entry = collect($run->control_history ?? [])->last(fn (array $item): bool => ($item['action'] ?? null) === 'step_failed' && ($item['step'] ?? null) === 'extract' && ($item['stop_reason'] ?? null) === 'EVIDENCE_INVALID');
+        $log = CostLog::find(is_array($entry) ? ($entry['cost_log_id'] ?? 0) : 0);
+        if ($log === null || $log->status !== 'succeeded' || ! is_string($log->response_text) || $log->response_text === '') {
+            throw new InvalidArgumentException('SAVED_EXTRACTION_UNAVAILABLE');
+        }
+
+        return $log;
+    }
+
     /**
      * @param  array{reason: string}|null  $autoCommit  作者一并授权的正式提交：评审通过且没有待批准的新实体时自动提交。
      */

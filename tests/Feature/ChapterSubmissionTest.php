@@ -33,6 +33,7 @@ use App\Services\Pipeline\ProgressionChecker;
 use App\Services\Pipeline\RevealBackfill;
 use App\Services\Pipeline\ReviewTiers;
 use App\Services\Pipeline\SubmissionContract;
+use App\Services\Pipeline\SubmissionRejection;
 use App\Services\Pipeline\SubmissionValidator;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
@@ -151,6 +152,10 @@ class ChapterSubmissionTest extends TestCase
                 // 引用超过4个段落：本地证据校验拒绝，记录具体原因。
                 if ($mode === 'too_many_evidence') {
                     $data['events'][0]['evidence_ids'] = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9'];
+                }
+                // 漏写 p 前缀：段落存在时本地改写成目录 ID，不让已付费提取失败。
+                if ($mode === 'bare_evidence') {
+                    $data['events'][0]['evidence_ids'] = ['1'];
                 }
                 if ($mode === 'invalid_category') {
                     $data['events'][0]['fact_category'] = [];
@@ -696,6 +701,16 @@ class ChapterSubmissionTest extends TestCase
         $this->assertContains('possible_truncation', SubmissionContract::structuralIssues('他的话说到这里', ['min_characters' => 1, 'max_characters' => 100]));
     }
 
+    /** 提取把段号写成裸数字时改成目录 ID，准备继续完成，不另发提取请求。 */
+    public function test_bare_paragraph_evidence_does_not_fail_extraction(): void
+    {
+        $this->scenario = 'bare_evidence';
+        [$run] = self::prepared();
+        $this->assertSame('ready', $run->status);
+        $this->assertSame(['p1'], ChapterEventExtraction::where('submission_run_id', $run->id)->sole()->result['events'][0]['evidence_ids']);
+        $this->assertSame(1, CostLog::where('request_parameters->submission_run_id', $run->id)->where('request_parameters->purpose', 'extract')->count());
+    }
+
     /** 提取证据无效时记录具体原因：页面显示、重跑弹窗回填，并随重跑反馈给模型；早于记录的失败按保存的响应复验得出同一原因。 */
     public function test_failed_extraction_reason_is_shown_and_prefilled_for_retry(): void
     {
@@ -705,6 +720,14 @@ class ChapterSubmissionTest extends TestCase
         $expected = '事件提取失败：评审或提取引用的原文证据无效——event-1的evidence_ids引用了9个段落（p1、p2、p3、p4、p5、p6、p7、p8、p9），每条最多8个：只保留最能支撑该项的段落，跨段较长的事件拆成多个事件';
         $this->assertSame('event-1的evidence_ids引用了9个段落（p1、p2、p3、p4、p5、p6、p7、p8、p9），每条最多8个：只保留最能支撑该项的段落，跨段较长的事件拆成多个事件', collect($run->control_history)->last()['detail']);
         $this->assertSame($expected, app(ChapterSubmissionService::class)->failureReason($run));
+        try {
+            app(ChapterSubmissionService::class)->adoptSavedExtraction($run->id);
+            $this->fail('仍然对不上的证据不能采用已保存提取');
+        } catch (SubmissionRejection $exception) {
+            $this->assertSame('EVIDENCE_INVALID', $exception->getMessage());
+        }
+        $this->assertSame('failed', $run->fresh()->status);
+        $this->assertSame(0, ChapterEventExtraction::where('submission_run_id', $run->id)->count());
         // 没有失败记录的旧运行按已保存响应复验，不发送请求。
         $legacy = clone $run;
         $legacy->control_history = array_values(array_filter($run->control_history, fn (array $entry): bool => $entry['action'] !== 'step_failed'));
