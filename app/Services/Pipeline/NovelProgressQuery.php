@@ -160,6 +160,10 @@ final class NovelProgressQuery
             }
         }
 
+        if ($run->next_step === 'check' && $run->stop_reason === 'invalid_schema') {
+            return $detail.'。可在正文工作台采用已保存的检查，或只重新推进检查。';
+        }
+
         return $detail.'。可在正文工作台恢复。';
     }
 

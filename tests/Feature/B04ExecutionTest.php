@@ -30,9 +30,11 @@ use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\ContentExecutionService;
 use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\ContentPromptAudit;
+use App\Services\Pipeline\ContentQualityContract;
 use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ContentStyleRules;
 use App\Services\Pipeline\EmotionPalette;
+use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
@@ -221,6 +223,12 @@ class B04ExecutionTest extends TestCase
                 if (isset($request['text']['format']['schema']['properties']['opening_review'])) {
                     $data['opening_review'] = array_map(fn (int $i): array => ['topic' => '隔离项'.$i, 'coverage' => $i === 0 ? 'covered' : 'brief', 'reason' => $i === 0 ? '隔离交代：前世结局写清楚了' : '只提了一句', 'evidence_ids' => [$id]],
                         range(0, $request['text']['format']['schema']['properties']['opening_review']['minItems'] - 1));
+                }
+                if ($this->scenario === 'misfiled' && $this->checks === 1) {
+                    $data['continuity_issues'] = [
+                        ['type' => 'new_hard_fact', 'reason' => '名单明天就公布，后面却还要开会商量名额', 'evidence_ids' => [$id]],
+                        ['type' => 'plot_hole', 'reason' => '丢掉', 'evidence_ids' => [$id]],
+                    ];
                 }
                 if ($this->scenario === 'blocked') {
                     $data['setting_violations'] = [['rule_id' => array_key_first($payload['rule_catalog']), 'reason' => '隔离核心冲突', 'evidence_ids' => [$id]]];
@@ -650,6 +658,109 @@ class B04ExecutionTest extends TestCase
         $this->assertSame([1, 1], [$calibration[0]['chapter_number'], $calibration[0]['author']['payoff']]);
         $this->assertStringContainsString('第1章作者打分爽感 1', ChapterCoherence::calibrationInstructions($calibration));
         $this->assertSame([], ChapterCoherence::calibration($novel, 1));
+    }
+
+    /** 连贯性栏里的章内自洽类型挪回去并送修订，不认识的类型丢掉；不能再因未知类型停住。 */
+    public function test_misfiled_continuity_type_is_relocated_instead_of_stopping(): void
+    {
+        [$kept, $moved] = ContentQualityContract::separateContinuityIssues([
+            ['type' => 'repeated_action', 'reason' => '保留', 'evidence_ids' => ['p1']],
+            ['type' => 'new_hard_fact', 'reason' => '挪走', 'evidence_ids' => ['p1']],
+            ['type' => 'plot_hole', 'reason' => '丢掉', 'evidence_ids' => ['p1']],
+        ]);
+        $this->assertSame(['repeated_action'], array_column($kept, 'type'));
+        $this->assertSame(['new_hard_fact'], array_column($moved, 'type'));
+
+        $this->scenario = 'misfiled';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        [$first, $second] = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->orderBy('id')->get()->all();
+        $this->assertSame('insufficient', $first->verdict);
+        $issue = collect($first->result['continuity_issues'])->sole();
+        $this->assertSame('new_hard_fact', $issue['type']);
+        $this->assertStringStartsWith('新加的硬事实与设定或后续章纲冲突：', $issue['reason']);
+        $this->assertNotSame([], $issue['evidence']);
+        $this->assertSame('pass', $second->verdict);
+        $this->assertNull(NovelStage::where('input->run_id', $run->id)->where('output->data->validation_error', '未知正文连贯性问题类型')->first());
+    }
+
+    /** 检查因引用停住后，已保存响应按当前规则可以不重发就记下结论；也可以只对当前正文再查一次。 */
+    public function test_saved_check_can_be_adopted_or_rechecked_without_rewriting(): void
+    {
+        $this->scenario = 'evidence';
+        $run = $this->start();
+        $this->drain();
+        $run = $run->fresh();
+        $this->assertSame('invalid_schema', $run->stop_reason);
+        $this->assertSame('check', $run->next_step);
+        $this->assertSame(1, ChapterVersion::count());
+        $detail = app(NovelProgressQuery::class)->stoppedChapterDetail($run);
+        $this->assertStringContainsString('只重新推进检查', $detail);
+        $page = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->assertActionVisible('revalidateCheck')->assertActionVisible('recheckProgress')->assertSee('只重新推进检查');
+        try {
+            app(ContentGenerationService::class)->revalidateCheck($run->id, User::firstOrFail(), '复验');
+            $this->fail('引用仍然无效的已保存检查不能采用');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('已保存的检查响应仍未通过当前校验', $exception->getMessage());
+        }
+        $this->assertSame('paused', $run->fresh()->status);
+
+        $version = ChapterVersion::sole();
+        $anchor = array_key_first(ContentSchema::anchors($version->body));
+        $log = CostLog::where('request_parameters->step', 'check')->sole();
+        $response = json_decode($log->response_text, true);
+        $response['points'][0]['evidence_ids'] = [$anchor];
+        $response['hook']['evidence_ids'] = [$anchor];
+        foreach ($response['finding_reviews'] as &$review) {
+            $review['evidence_ids'] = [$anchor];
+            $review['disposition'] = 'resolved';
+        }
+        unset($review);
+        $response['continuity_issues'] = [
+            ['type' => 'new_hard_fact', 'reason' => '名单明天就公布，后面却还要开会商量名额', 'evidence_ids' => [$anchor]],
+            ['type' => 'plot_hole', 'reason' => '丢掉', 'evidence_ids' => [$anchor]],
+        ];
+        $response['setting_violations'] = [];
+        DB::table('cost_logs')->where('id', $log->id)->update(['response_text' => json_encode($response, JSON_UNESCAPED_UNICODE)]);
+        $requests = CostLog::count();
+        $used = $run->fresh()->requests_used;
+        $this->scenario = 'pass';
+
+        $page->callAction('revalidateCheck', ['reason' => '规则更新后采用已保存检查'])->assertHasNoActionErrors();
+        $this->assertSame('pending', $run->fresh()->status);
+        $this->drain();
+        $run = $run->fresh();
+        $this->assertSame('awaiting_review', $run->stop_reason);
+        $this->assertSame($requests + 2, CostLog::count());
+        $this->assertSame($used + 2, $run->requests_used);
+        $checks = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->orderBy('id')->get();
+        $this->assertSame('insufficient', $checks[0]->verdict);
+        $this->assertSame(['new_hard_fact'], collect($checks[0]->result['continuity_issues'])->pluck('type')->all());
+        $this->assertSame('pass', $checks[1]->verdict);
+        $this->assertNotNull(NovelStage::where('input->run_id', $run->id)->where('input->reused_check->cost_log_id', $log->id)->first());
+        $this->assertSame(2, ChapterVersion::count());
+    }
+
+    /** 只重新推进检查不新写正文。 */
+    public function test_recheck_sends_only_another_check(): void
+    {
+        $this->scenario = 'evidence';
+        $run = $this->start();
+        $this->drain();
+        $requests = CostLog::count();
+        $this->scenario = 'pass';
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->callAction('recheckProgress', ['reason' => '只重新检查当前候选', 'accept_request' => true])->assertHasNoActionErrors();
+        $this->assertSame('pending', $run->fresh()->status);
+        $this->assertSame('check', $run->fresh()->next_step);
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $this->assertSame($requests + 1, CostLog::count());
+        $this->assertSame('check', CostLog::latest('id')->firstOrFail()->request_parameters['step']);
+        $this->assertSame(1, ChapterVersion::count());
+        $this->assertSame('pass', ChapterProgressionCheck::sole()->verdict);
     }
 
     /** 章纲带爽点节奏时，细纲与首稿指令写明本章兑现点、情绪最高点与钩子类型。 */

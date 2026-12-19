@@ -8,6 +8,7 @@ use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Models\ChapterGenerationRun;
+use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterVersion;
@@ -608,6 +609,88 @@ final class ContentGenerationService
         app(ContentExecutionService::class)->dispatch($run);
 
         return $run->refresh();
+    }
+
+    /** 推进检查因响应格式停止时，按当前规则重新检查本运行已保存的检查响应；通过则记下结论，不重发检查请求。 */
+    public function revalidateCheck(int $id, User $author, string $reason, bool $confirmUnknown = false): ChapterGenerationRun
+    {
+        $this->outsideTransaction();
+        ContentSchema::text($reason);
+        $run = DB::transaction(function () use ($id, $author, $reason, $confirmUnknown): ChapterGenerationRun {
+            $reference = ChapterGenerationRun::findOrFail($id);
+            $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
+            $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
+            $this->assertFrozenSources($run);
+            $this->assertRecheckable($run, $novel, $author);
+            $this->assertIdle($novel, $confirmUnknown);
+            $found = app(ContentExecutionService::class)->revalidatableCheck($run);
+            if ($found['entry'] === null) {
+                throw new InvalidArgumentException('已保存的检查响应仍未通过当前校验：'.$found['error']);
+            }
+            $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
+            $entry = ['action' => 'revalidate_check', ...$found['entry'], 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
+            if ($confirmed !== []) {
+                $entry['confirm_unknown'] = true;
+                $entry['confirmed_unknown_log_ids'] = $confirmed;
+            }
+            $run->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
+                'control_history' => [...$run->control_history, $entry]]);
+            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
+
+            return $run;
+        });
+        app(ContentExecutionService::class)->dispatch($run);
+
+        return $run->refresh();
+    }
+
+    /** 当前候选还没有检查结论时，只再做一次推进检查，不改已有正文。 */
+    public function recheck(int $id, User $author, string $reason, ?int $executionLimit = null, bool $confirmUnknown = false): ChapterGenerationRun
+    {
+        $this->outsideTransaction();
+        ContentSchema::text($reason);
+        $run = DB::transaction(function () use ($id, $author, $reason, $executionLimit, $confirmUnknown): ChapterGenerationRun {
+            $reference = ChapterGenerationRun::findOrFail($id);
+            $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
+            $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
+            $this->assertFrozenSources($run);
+            $this->assertRecheckable($run, $novel, $author);
+            if ($run->requests_used >= $run->request_limit) {
+                throw new InvalidArgumentException('本运行请求额度已用完，不能只重新检查');
+            }
+            $this->assertIdle($novel, $confirmUnknown);
+            $needed = $run->request_limit - $run->requests_used;
+            $this->authorizeExecution($novel, $needed, $executionLimit, $run, $reason);
+            $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
+            $entry = ['action' => 'recheck', 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
+            if ($confirmed !== []) {
+                $entry['confirm_unknown'] = true;
+                $entry['confirmed_unknown_log_ids'] = $confirmed;
+            }
+            $run->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
+                'control_history' => [...$run->control_history, $entry]]);
+            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
+
+            return $run;
+        });
+        app(ContentExecutionService::class)->dispatch($run);
+
+        return $run->refresh();
+    }
+
+    /** 只有停在推进检查、当前候选还没有检查结论、且没有自动流程正在推进本章时，才能只复查。 */
+    private function assertRecheckable(ChapterGenerationRun $run, Novel $novel, User $author): void
+    {
+        $version = $run->chapter->current_candidate_version_id === null ? null : ChapterVersion::where('chapter_id', $run->chapter_id)->find($run->chapter->current_candidate_version_id);
+        if (($run->config['version'] ?? null) !== ContentExecutionContract::VERSION || $run->status !== 'paused' || $run->stop_reason !== 'invalid_schema'
+            || $run->next_step !== 'check' || $novel->status !== NovelStatus::Paused || $run->chapter->formal_version_id !== null || $version === null
+            || ChapterProgressionCheck::where('version_id', $version->id)->where('body_hash', $version->body_hash)->exists()
+            || ProductionRun::drivingChapter($novel->id, $run->chapter->number) !== null) {
+            throw new InvalidArgumentException('只有停在推进检查、且当前候选还没有检查结论的运行可以只重新检查');
+        }
+        if (! app(BookAuthorship::class)->allows($novel->id, $author, $run->config['author_id'])) {
+            throw new InvalidArgumentException('只能由本书作者重新检查');
+        }
     }
 
     /** 历史消息只拒绝并留日志；新协议始终交给唯一执行器。 */

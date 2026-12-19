@@ -660,6 +660,17 @@ final class ContentExecutionService
 
             return ['payload' => $payload, 'context' => $context, 'base' => $saved];
         }
+        // 已保存的推进检查同样原样复验，不重发检查请求。
+        $reusedCheck = $run->next_step === 'check' ? $this->pendingCheckReuse($run) : null;
+        if ($reusedCheck !== null) {
+            $saved = ContentSchema::decode(CostLog::where('novel_id', $run->chapter->novel_id)->findOrFail($reusedCheck['cost_log_id'])->response_text);
+            if (PlanningJson::hash($saved) !== $reusedCheck['response_hash']) {
+                throw new InvalidArgumentException('已保存检查响应已变化');
+            }
+            $context['reused_check'] = $reusedCheck;
+
+            return ['payload' => $payload, 'context' => $context, 'base' => $saved];
+        }
 
         return ['payload' => $payload, 'context' => $context, 'base' => $recovery['draft']['response'] ?? null];
     }
@@ -743,11 +754,61 @@ final class ContentExecutionService
         return ['entry' => null, 'error' => $error ?? '本运行没有可重新校验的已保存修订响应'];
     }
 
+    /** 本运行内可按当前规则重新采用的已保存推进检查：从新到旧逐个复验，返回第一个通过的登记信息；都未通过时返回最近的失败原因。
+     * 只采用针对当前候选正文、且供应商已经成功返回的检查，已登记采用过的响应不再重复采用。
+     *
+     * @return array{entry: ?array{stage_id: int, cost_log_id: int, response_hash: string}, error: ?string}
+     */
+    public function revalidatableCheck(ChapterGenerationRun $run): array
+    {
+        $source = $this->candidate($run);
+        if ($source === null || $run->next_step !== 'check') {
+            return ['entry' => null, 'error' => '当前运行没有待检查的候选正文'];
+        }
+        $used = array_column(array_filter($run->control_history ?? [], fn (array $item): bool => ($item['action'] ?? null) === 'revalidate_check'), 'stage_id');
+        $request = $this->request($run, $source);
+        $error = null;
+        $stages = NovelStage::where('novel_id', $run->chapter->novel_id)->where('input->run_id', $run->id)->where('input->step', 'check')
+            ->where('status', StageStatus::Failed->value)->orderByDesc('id')->get();
+        foreach ($stages as $stage) {
+            if (in_array($stage->id, $used, true) || isset($stage->input['reused_check']) || data_get($stage->input, 'body_hash') !== $source->body_hash) {
+                continue;
+            }
+            $log = CostLog::where('novel_stage_id', $stage->id)->whereKey(data_get($stage->output, 'data.cost_log_id') ?? 0)->where('status', 'succeeded')->first();
+            if ($log === null) {
+                continue;
+            }
+            try {
+                $response = ContentSchema::decode($log->response_text);
+                $this->checkResult($response, $source->body, $run, $request['context']);
+
+                return ['entry' => ['stage_id' => $stage->id, 'cost_log_id' => $log->id, 'response_hash' => PlanningJson::hash($response)], 'error' => null];
+            } catch (InvalidArgumentException $exception) {
+                $error ??= $exception->getMessage();
+            }
+        }
+
+        return ['entry' => null, 'error' => $error ?? '本运行没有可重新校验的已保存检查响应'];
+    }
+
     /** 已登记重新采用、但尚未被执行器消费的修订响应。 */
     private function pendingRevisionReuse(ChapterGenerationRun $run): ?array
     {
         $entry = collect($run->control_history ?? [])->last(fn (array $item): bool => ($item['action'] ?? null) === 'revalidate_revision');
         if ($entry === null || NovelStage::where('novel_id', $run->chapter->novel_id)->where('input->run_id', $run->id)->where('input->reused_revision->stage_id', $entry['stage_id'])->exists()) {
+            return null;
+        }
+
+        return ['stage_id' => $entry['stage_id'], 'cost_log_id' => $entry['cost_log_id'], 'response_hash' => $entry['response_hash']];
+    }
+
+    /** 已登记重新采用、但尚未被执行器消费的推进检查响应。
+     * @return array{stage_id: int, cost_log_id: int, response_hash: string}|null
+     */
+    private function pendingCheckReuse(ChapterGenerationRun $run): ?array
+    {
+        $entry = collect($run->control_history ?? [])->last(fn (array $item): bool => ($item['action'] ?? null) === 'revalidate_check');
+        if ($entry === null || NovelStage::where('novel_id', $run->chapter->novel_id)->where('input->run_id', $run->id)->where('input->reused_check->stage_id', $entry['stage_id'])->exists()) {
             return null;
         }
 
@@ -951,10 +1012,21 @@ final class ContentExecutionService
             }
             unset($response['opening_review']);
         }
+        $relocated = [];
+        if (is_array($response['continuity_issues'] ?? null) && array_is_list($response['continuity_issues'])) {
+            [$response['continuity_issues'], $relocated] = ContentQualityContract::separateContinuityIssues($response['continuity_issues']);
+        }
         $coherence = [];
-        if (isset($context['coherence'])) {
-            $coherence = ChapterCoherence::parse($response['coherence_issues'] ?? null, ContentSchema::anchors($body), $body);
+        // 放进连贯性栏的章内自洽类型挪回来，和本来就写在 coherence_issues 里的一起解析。
+        if (isset($context['coherence']) || $relocated !== []) {
+            $rawCoherence = $response['coherence_issues'] ?? null;
+            if ($relocated !== []) {
+                $rawCoherence = [...(is_array($rawCoherence) ? array_values($rawCoherence) : []), ...$relocated];
+            }
+            $coherence = ChapterCoherence::parse($rawCoherence, ContentSchema::anchors($body), $body);
             unset($response['coherence_issues']);
+        }
+        if (isset($context['coherence'])) {
             // 兑现力度是主观判断：只送一次修订，修过之后仍不足只记录，不让生产卡住。
             $revised = ChapterCoherence::payoffRevised($run->chapter_id);
             $weak = $revised ? null : ChapterCoherence::weakPayoff($review, $context['coherence']['strict'], ContentSchema::anchors($body), $body);
@@ -1131,7 +1203,7 @@ final class ContentExecutionService
 
                 return null;
             }
-            $reuse = isset($request['context']['reused_draft']) || isset($request['context']['reused_revision']);
+            $reuse = isset($request['context']['reused_draft']) || isset($request['context']['reused_revision']) || isset($request['context']['reused_check']);
             // 修订格式补发须在新建阶段之前判定，否则会被当成第二次修订，也不另计修订次数。
             $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
             // 阅读重写和文风润色不占用那一次检查失败修订，也不增加修订计数，避免把后面真正的检查失败挡掉。
@@ -1156,7 +1228,8 @@ final class ContentExecutionService
                     // C04组装前来源摘要与供应商实际用户提示摘要分别保存。
                     (isset($request['context']['context_policy']) ? 'source_payload_hash' : 'payload_hash') => PlanningJson::hash($request['payload']),
                     ...(isset($request['context']['reused_draft']) ? ['reused_draft' => $request['context']['reused_draft']] : []),
-                    ...(isset($request['context']['reused_revision']) ? ['reused_revision' => $request['context']['reused_revision']] : [])], 'started_at' => now()]);
+                    ...(isset($request['context']['reused_revision']) ? ['reused_revision' => $request['context']['reused_revision']] : []),
+                    ...(isset($request['context']['reused_check']) ? ['reused_check' => $request['context']['reused_check']] : [])], 'started_at' => now()]);
             // 采用已合格的保存草稿不发送请求，不占用运行请求额度和小说执行次数。
             $run->update(['status' => 'running', 'requests_used' => $run->requests_used + ($reuse ? 0 : 1), 'retry_count' => $run->retry_count + ($step === 'revise' && ! $formatRetry && ! $reuse && ! $extraPass ? 1 : 0)]);
             $novel->update(['status' => NovelStatus::Running, 'current_stage' => $stageType, 'execution_count' => $novel->execution_count + ($reuse ? 0 : 1)]);
@@ -1178,6 +1251,7 @@ final class ContentExecutionService
         $droppedRanges = [];
         $reusedDraft = $request['context']['reused_draft'] ?? null;
         $reusedRevision = $request['context']['reused_revision'] ?? null;
+        $reusedCheck = $request['context']['reused_check'] ?? null;
         $truncatedDraft = null;
         try {
             $tokens = isset($request['context']['draft_repair_slot']) ? ($run->config['repair_max_output_tokens'] ?? $run->config['max_output_tokens']) : $run->config['max_output_tokens'];
@@ -1198,7 +1272,7 @@ final class ContentExecutionService
             if ($step === 'check') {
                 $tokens = $run->config['check_max_output_tokens'] ?? $tokens;
             }
-            if (isset($request['context']['reused_draft']) || isset($request['context']['reused_revision'])) {
+            if (isset($request['context']['reused_draft']) || isset($request['context']['reused_revision']) || isset($request['context']['reused_check'])) {
                 // 冻结在运行配置中的合格草稿原样采用，费用记录仍在原请求，不另行调用模型。
                 $response = $request['base'];
             } else {
@@ -1257,7 +1331,7 @@ final class ContentExecutionService
             }
         } catch (Throwable $exception) {
             // 采用已保存响应时没有新请求：复验失败同样归为响应结构无效。
-            $failure = $log?->status === 'succeeded' || $reusedDraft !== null || $reusedRevision !== null ? 'invalid_schema' : (CostLog::where('novel_stage_id', $stage->id)->exists() ? 'unknown' : 'audit_failed');
+            $failure = $log?->status === 'succeeded' || $reusedDraft !== null || $reusedRevision !== null || $reusedCheck !== null ? 'invalid_schema' : (CostLog::where('novel_stage_id', $stage->id)->exists() ? 'unknown' : 'audit_failed');
             $error = $exception instanceof InvalidArgumentException ? $exception->getMessage() : '本地处理异常，保留证据后显式恢复';
             // 本地异常原样记日志，便于定位；不写进运行结果，避免泄露内部细节。
             if (! $exception instanceof InvalidArgumentException) {
@@ -1268,7 +1342,7 @@ final class ContentExecutionService
         try {
             $repairSlot = $request['context']['draft_repair_slot'] ?? null;
             $repairSlots = $request['context']['draft_repair_slots'] ?? null;
-            $next = DB::transaction(function () use ($id, $token, $stage, $source, $step, $data, $failure, $error, $log, $started, $repairedDraft, $droppedRanges, $reusedDraft, $reusedRevision, $repairSlot, $repairSlots, $truncatedDraft): bool {
+            $next = DB::transaction(function () use ($id, $token, $stage, $source, $step, $data, $failure, $error, $log, $started, $repairedDraft, $droppedRanges, $reusedDraft, $reusedRevision, $reusedCheck, $repairSlot, $repairSlots, $truncatedDraft): bool {
                 $reference = ChapterGenerationRun::findOrFail($id);
                 $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
                 $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
@@ -1296,6 +1370,9 @@ final class ContentExecutionService
                 }
                 if ($reusedRevision !== null) {
                     $output['reused_revision'] = $reusedRevision;
+                }
+                if ($reusedCheck !== null) {
+                    $output['reused_check'] = $reusedCheck;
                 }
                 if ($repairedDraft !== null) {
                     $output['repaired_draft'] = ['response' => $repairedDraft, 'hash' => PlanningJson::hash($repairedDraft), 'source_input_hash' => $run->input_hash];

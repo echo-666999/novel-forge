@@ -10,6 +10,9 @@ final class ContentQualityContract
 {
     public const VERSION = 'b04-content-v5';
 
+    /** 连贯性问题只接受这三种；章内自洽类型由检查步骤挪走，其余未知类型丢弃。 */
+    public const CONTINUITY_TYPES = ['meta_text', 'repeated_action', 'time_order'];
+
     /** 冻结作者决定和世界规则；候选走向不能冒充已经发生的事实。
      * @return array<string, string>
      */
@@ -301,7 +304,7 @@ final class ContentQualityContract
         return ['points' => $schema->array()->min(1)->max(3)->items($schema->object(['id' => $schema->string()->required()] + $item())->withoutAdditionalProperties())->required(),
             'hook' => $schema->object($item())->withoutAdditionalProperties()->required(),
             'setting_violations' => $schema->array()->items($schema->object(['rule_id' => $schema->string()->enum(array_keys($rules))->required(), 'reason' => $schema->string()->required(), 'evidence_ids' => $ids()->min(1)])->withoutAdditionalProperties())->required(),
-            'continuity_issues' => $schema->array()->items($schema->object(['type' => $schema->string()->enum(['meta_text', 'repeated_action', 'time_order'])->required(), 'reason' => $schema->string()->required(), 'evidence_ids' => $ids()->min(1)])->withoutAdditionalProperties())->required(),
+            'continuity_issues' => $schema->array()->items($schema->object(['type' => $schema->string()->enum(self::CONTINUITY_TYPES)->required(), 'reason' => $schema->string()->required(), 'evidence_ids' => $ids()->min(1)])->withoutAdditionalProperties())->required(),
             'story_tensions' => $schema->array()->items($schema->string())->required()];
     }
 
@@ -353,8 +356,9 @@ final class ContentQualityContract
         $continuity = [];
         foreach ($data['continuity_issues'] as $issue) {
             ContentSchema::keys($issue, ['type', 'reason', 'evidence_ids']);
-            if (! in_array($issue['type'], ['meta_text', 'repeated_action', 'time_order'], true)) {
-                throw new InvalidArgumentException('未知正文连贯性问题类型');
+            // 章内自洽类型应已挪走。这里再遇到不认识的类型只丢掉这一条，不能让推进点和钩子一起作废。
+            if (! in_array($issue['type'], self::CONTINUITY_TYPES, true)) {
+                continue;
             }
             ContentSchema::text($issue['reason']);
             $evidence = self::evidence($issue['evidence_ids'], $anchors);
@@ -380,6 +384,36 @@ final class ContentQualityContract
         }
 
         return [...$result, 'continuity_issues' => $continuity, 'story_tensions' => $data['story_tensions'], 'setting_violations' => $data['setting_violations']];
+    }
+
+    /** 连贯性只留下三种类型。章内自洽类型整条挪出，交给章内自洽解析；两边都不认识的类型丢掉，不让整次检查失败。
+     * 缺少类型的条目原样留下，仍由检查契约报结构错误。
+     *
+     * @param  list<mixed>  $issues
+     * @return array{0: list<mixed>, 1: list<array<string, mixed>>}
+     */
+    public static function separateContinuityIssues(array $issues): array
+    {
+        $kept = [];
+        $relocated = [];
+        foreach ($issues as $issue) {
+            if (! is_array($issue) || ! is_string($issue['type'] ?? null)) {
+                $kept[] = $issue;
+
+                continue;
+            }
+            if (isset(ChapterCoherence::TYPES[$issue['type']])) {
+                $relocated[] = $issue;
+
+                continue;
+            }
+            if (! in_array($issue['type'], self::CONTINUITY_TYPES, true)) {
+                continue;
+            }
+            $kept[] = $issue;
+        }
+
+        return [$kept, $relocated];
     }
 
     /** 引用只接受当前正文枚举ID，禁止猜测、重复或重抄模型引文。

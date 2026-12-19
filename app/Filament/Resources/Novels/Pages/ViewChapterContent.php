@@ -1490,11 +1490,63 @@ class ViewChapterContent extends Page implements HasTable
             });
     }
 
+    /** 停在推进检查且当前候选还没有结论时：采用已付费的检查，或只对当前正文再查一次。自动流程正在推进本章时不露出，避免两头同时领用。
+     * @return list<Action>
+     */
+    private function checkRecoveryActions(): array
+    {
+        $visible = fn (): bool => $this->canRecoverCheck();
+
+        return [
+            Action::make('revalidateCheck')->label('采用已保存的检查')->visible($visible)
+                ->modalHeading('采用已保存的推进检查')
+                ->modalDescription('按当前规则重新检查本运行已经付费返回的推进检查。通过则记下结论，不重发这次检查。结论若是推进不足，且本运行还留有修订额度，会按原规则继续修订，不会整章重写。')
+                ->schema([
+                    Textarea::make('reason')->label('原因')->default('按当前规则采用已保存的推进检查')->required()->maxLength(2000),
+                    Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认不会因此重发那些请求'),
+                ])
+                ->action(function (array $data): void {
+                    $this->performContentAction(fn () => app(ContentGenerationService::class)->revalidateCheck($this->run()->id, Filament::auth()->user(), $data['reason'], (bool) ($data['confirm_unknown'] ?? false)));
+                    $this->resolvedRun = null;
+                    $this->getRecord()->refresh();
+                }),
+            Action::make('recheckProgress')->label('只重新推进检查')->visible(fn (): bool => $this->canRecoverCheck() && $this->run()->requests_used < $this->run()->request_limit)
+                ->modalHeading('只重新推进检查')
+                ->modalDescription('不改当前候选正文，只再做一次独立推进检查。占用 1 次请求。结论若是推进不足，且本运行还留有修订额度，会按原规则继续修订，不会整章重写。')
+                ->schema([
+                    Textarea::make('reason')->label('原因')->default('当前候选尚未得到推进检查结论，只重新检查')->required()->maxLength(2000),
+                    Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
+                    Checkbox::make('accept_request')->label('确认本次检查请求及可能费用')->accepted(),
+                ])
+                ->action(function (array $data): void {
+                    $run = $this->run();
+                    $needed = $run->request_limit - $run->requests_used;
+                    $this->performContentAction(fn () => app(ContentGenerationService::class)->recheck($run->id, Filament::auth()->user(), $data['reason'], $this->executionLimitFor($needed), (bool) ($data['confirm_unknown'] ?? false)));
+                    $this->resolvedRun = null;
+                    $this->getRecord()->refresh();
+                }),
+        ];
+    }
+
+    /** 当前候选正文已经写出，但推进检查因响应格式停住、结论还没记下。 */
+    private function canRecoverCheck(): bool
+    {
+        $run = $this->run();
+        $candidate = $this->candidate();
+
+        return ($run?->config['version'] ?? null) === ContentExecutionContract::VERSION
+            && $run->status === 'paused' && $run->stop_reason === 'invalid_schema' && $run->next_step === 'check'
+            && $run->chapter->formal_version_id === null && $candidate !== null && ! $this->runActive()
+            && ProductionRun::drivingChapter($this->getRecord()->id, $this->chapterNumber) === null
+            && ! ChapterProgressionCheck::where('version_id', $candidate->id)->where('body_hash', $candidate->body_hash)->exists();
+    }
+
     protected function getHeaderActions(): array
     {
         // 自动授权范围内的章节统一从恢复台推进，避免手动与自动任务并发接管同一候选；范围外的章节使用手动工作台。
         if (ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null) {
             return [$this->selectChapterAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
+                ...$this->checkRecoveryActions(),
                 Action::make('refresh')->label('刷新状态')->action(function (): void {
                     $this->resolvedRun = null;
                     $this->resolvedFormalVersion = null;
@@ -1553,6 +1605,7 @@ class ViewChapterContent extends Page implements HasTable
                     $this->getRecord()->refresh();
                 }),
             // 修订响应因格式停下时，可按当前规则重新校验已付费的响应，通过即采用，不重发修订请求。
+            ...$this->checkRecoveryActions(),
             Action::make('revalidateRevision')->label('重新校验已保存的修订')
                 ->visible(fn (): bool => ($this->run()?->config['version'] ?? null) === ContentExecutionContract::VERSION && $this->run()?->status === 'paused'
                     && $this->run()?->stop_reason === 'invalid_schema' && $this->run()?->next_step === 'revise' && $this->run()?->chapter->formal_version_id === null)
