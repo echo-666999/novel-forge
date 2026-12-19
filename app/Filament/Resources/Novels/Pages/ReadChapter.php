@@ -29,7 +29,7 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use UnitEnum;
 
-/** 按书及不可变版本隔离的阅读页，作者阅读标记不替代提交评审。 */
+/** 按书及不可变版本隔离的阅读页。阅读反馈不替代全文核对或正式提交。 */
 class ReadChapter extends Page
 {
     use InteractsWithRecord;
@@ -103,7 +103,7 @@ class ReadChapter extends Page
         return new HtmlString($paragraphs);
     }
 
-    /** 正文按段落排版并自动转义；版本、字数与阅读状态压成标题下一排标签，历史记录不暴露其他账号私有阅读备注。 */
+    /** 正文按段落排版并自动转义；来源、版本与字数压成标题下一排标签，历史记录不暴露其他账号私有阅读备注。 */
     public function content(Schema $schema): Schema
     {
         return $schema->components([
@@ -115,9 +115,6 @@ class ReadChapter extends Page
                             ->color(fn (string $state): string => $state === '正式版本' ? 'success' : 'warning'),
                         TextEntry::make('source_version')->hiddenLabel()->badge()->grow(false)->color('gray')->state(fn (): ?string => $this->version()?->displayVersion()),
                         TextEntry::make('source_characters')->hiddenLabel()->badge()->grow(false)->color('gray')->state(fn (): ?string => $this->version() === null ? null : number_format($this->version()->character_count).' 字'),
-                        TextEntry::make('read')->hiddenLabel()->badge()->grow(false)->visible(fn (): bool => $this->version() !== null)
-                            ->state(fn (): string => $this->isRead() ? '我已读完' : '我未标记读完')->color(fn (string $state): string => $state === '我已读完' ? 'success' : 'gray')
-                            ->tooltip('阅读标记只记录你读完此版本，不代表验收通过或正式提交批准。'),
                     ])->extraAttributes(['style' => 'flex-wrap: wrap']),
                     TextEntry::make('body')->hiddenLabel()->state(fn (): ?string => $this->version()?->body)->placeholder('本章尚无正文，请先在工作台生成候选。')
                         ->formatStateUsing(fn (?string $state): HtmlString => self::prose($state))
@@ -143,12 +140,6 @@ class ReadChapter extends Page
         ]);
     }
 
-    /** 当前账号是否已标记读完此版本。 */
-    private function isRead(): bool
-    {
-        return DB::table('reading_records')->where(['actor_id' => Filament::auth()->id(), 'version_id' => $this->version()?->id, 'kind' => 'read'])->exists();
-    }
-
     /** 当前账号在此版本记录的原文问题，只读本人记录。
      * @return list<array<string, mixed>>
      */
@@ -163,10 +154,6 @@ class ReadChapter extends Page
         return [
             Action::make('previous')->label('上一章')->visible(fn (): bool => $this->getRecord()->chapters()->where('number', $this->chapterNumber - 1)->exists())->url(fn (): string => $this->readingUrl($this->chapterNumber - 1)),
             Action::make('next')->label('下一章')->visible(fn (): bool => $this->getRecord()->chapters()->where('number', $this->chapterNumber + 1)->exists())->url(fn (): string => $this->readingUrl($this->chapterNumber + 1)),
-            Action::make('markRead')->label('标记此版本已读')->color('success')->visible(fn (): bool => $this->version() !== null && ! $this->isRead())->requiresConfirmation()->modalDescription('仅记录你读完此版本，不代表质量验收或正式提交批准。')->action(function (): void {
-                app(ReadingRecordService::class)->record($this->getRecord()->id, $this->version()->id, Filament::auth()->user(), 'read');
-                Notification::make()->success()->title('此版本已标记读完')->send();
-            }),
             // 阅读反馈：原文问题与本章打分合在一处，两项都选填、至少填一项；打分与模型评分并列显示在章节正文页，用来校准。
             Action::make('feedback')->label('记录阅读反馈')->visible(fn (): bool => $this->version() !== null)
                 ->modalDescription('原文问题和本章打分都可以只填一项。打分只用来校准模型评分，不影响生成和提交；同一版本再次打分会覆盖自己上一次的分数。')
