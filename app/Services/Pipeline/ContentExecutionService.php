@@ -572,7 +572,7 @@ final class ContentExecutionService
                 }
                 $payload['draft_repair_slots'] = $repairSlots;
                 $targetCount = intdiv($budget['min'] + $budget['max'], 2);
-                [$lowest] = ContentExecutionContract::tolerated($budget);
+                [$lowest] = ContentExecutionContract::acceptedLength($budget);
                 $sources = [];
                 $counts = [];
                 $directions = [];
@@ -616,8 +616,8 @@ final class ContentExecutionService
                 $currentCount = ContentSchema::count(ContentExecutionContract::slotText($repairSource));
                 $targetCount = intdiv($budget['min'] + $budget['max'], 2);
                 $context['repair_current_count'] = $currentCount;
-                // 字数在容差内而分段规则失败时只调格式，不能被误导成扩写或压缩；因整章合计越界选中的场景按原区间增删。
-                [$lowest, $highest] = $byTotal ? [$budget['min'], $budget['max']] : ContentExecutionContract::tolerated($budget);
+                // 字数在接受范围内而分段规则失败时只调格式，不能被误导成扩写或压缩；因整章合计越界选中的场景按原区间增删。
+                [$lowest, $highest] = $byTotal ? [$budget['min'], $budget['max']] : ContentExecutionContract::acceptedLength($budget);
                 $context['repair_direction'] = match (true) {
                     $repairSource === [] => 'write',
                     $currentCount > $highest => 'shorten',

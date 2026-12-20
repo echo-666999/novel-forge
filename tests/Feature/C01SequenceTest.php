@@ -104,8 +104,12 @@ class C01SequenceTest extends TestCase
     /** 仅首次规划模拟结果未知，后续请求使用正常隔离响应。 */
     private bool $unknownFirstOutline = false;
 
+    private int $unknownOutlineAttempts = 0;
+
     /** 第一次摘要请求结果未知。 */
     private bool $unknownFirstSummary = false;
+
+    private int $unknownSummaryAttempts = 0;
 
     /** 正式稿修订核对的假结果：equivalent、not_equivalent，或 new_facts（声称等价但列出新增事实）。 */
     private string $formalVerdict = 'equivalent';
@@ -151,7 +155,10 @@ class C01SequenceTest extends TestCase
                 $data = B03OutlineTest::masterOutline($log->request_parameters['total']);
             } elseif ($version === StorySummaries::VERSION) {
                 if ($this->unknownFirstSummary) {
-                    $this->unknownFirstSummary = false;
+                    $this->unknownSummaryAttempts++;
+                    if ($this->unknownSummaryAttempts >= 2) {
+                        $this->unknownFirstSummary = false;
+                    }
                     throw new ConnectionException('隔离摘要结果未知');
                 }
                 $data = ['summary' => '第'.$log->request_parameters['summary']['start'].'至'.$log->request_parameters['summary']['end'].'章：主角找到原档，当众对质。', 'ending_state' => '拿到新线索', 'carry_over' => ['篡改者还没露面']];
@@ -159,7 +166,10 @@ class C01SequenceTest extends TestCase
                 $data = B03OutlineTest::volumeDetail($log->request_parameters['volume']['start'], $log->request_parameters['volume']['end']);
             } elseif ($version === 'b03-outline-v1') {
                 if ($this->unknownFirstOutline) {
-                    $this->unknownFirstOutline = false;
+                    $this->unknownOutlineAttempts++;
+                    if ($this->unknownOutlineAttempts >= 2) {
+                        $this->unknownFirstOutline = false;
+                    }
                     throw new ConnectionException('隔离规划结果未知');
                 }
                 if ($this->rejectFirstOutline) {
@@ -1169,7 +1179,7 @@ class C01SequenceTest extends TestCase
         $unknownId = CostLog::where('status', 'unknown')->sole()->id;
         $run = $service->retry($run->id, $author, true);
         $this->assertSame([$unknownId], $run->acknowledgedUnknownLogIds());
-        for ($i = 0; $i < 100 && $run->status === 'pending'; $i++) {
+        for ($i = 0; $i < 120 && $run->status === 'pending'; $i++) {
             $run = $service->advance($run->id);
         }
         $this->assertSame('completed', $run->status, $run->error ?? '');

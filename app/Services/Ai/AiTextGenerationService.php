@@ -16,13 +16,13 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
 
-/** 文本调用统一入口；先保存意图，再调用供应商，最后保存结果和计量证据。 */
+/** 文本调用统一入口；先保存意图，再调用供应商，最后保存结果和计量证据。不到1秒且没有返回的连接失败，在同一次调用里自动重发一次。 */
 final class AiTextGenerationService
 {
     /** 注入互不污染的固定供应商适配器，Fake 开关不会修改 SDK 全局状态。 */
     public function __construct(private FakeTextProvider $fake, private OpenAiTextProvider $real, private CostEstimator $estimator, private DeepSeekTextProvider $deepSeek, private AnthropicTextProvider $anthropic, private GrokTextProvider $grok) {}
 
-    /** 执行一次调用并返回持久化的统一结果；任何失败都不自动重试。 */
+    /** 执行一次调用并返回持久化的统一结果。只有空连接会自动重发一次，其余失败不重试。 */
     public function generate(string $prompt, string $mode = 'fake', ?string $model = null, ?int $novelId = null, ?int $novelStageId = null, ?string $promptVersion = null, ?TextRequestOptions $options = null): CostLog
     {
         $options ??= TextRequestOptions::probe();
@@ -118,44 +118,94 @@ final class AiTextGenerationService
         // 在外部调用前冻结整个单价集合（后台登记与配置合并），运行中登记新单价不影响本次计价。
         $prices = app(ModelPrices::class)->snapshot();
         try {
-            $result = (match ($provider) {
-                'fake' => $this->fake, 'deepseek' => $this->deepSeek, 'anthropic' => $this->anthropic, 'xai' => $this->grok, default => $this->real
-            })->generate($prompt, $model, $options);
-            $log->fill($this->resultAttributes($result));
-            $this->validateUsage($result);
-            if ($schema !== null) {
-                // 统一结构校验只留痕，是否接纳由业务契约决定（各契约均完整复验，并有各自的容错与修复规则）。
-                $result = $this->recordStructure($result, $schema);
-                $log->raw_response = $result->rawResponse;
-            }
-            // 先按实际响应模型匹配，未登记时按请求模型匹配（同名带日期后缀的响应模型）。
-            $price = ModelPrices::resolve($prices, $result->model) ?? ModelPrices::resolve($prices, $model);
-            $log->fill($this->estimator->estimate($result, $mode, $price, $log->started_at));
-            $log->status = 'succeeded';
+            $result = $this->callProvider($provider, $prompt, $model, $options);
         } catch (AiGenerationException $exception) {
-            if ($exception->result !== null) {
-                $log->fill($this->resultAttributes($exception->result));
-                // 供应商已返回用量的失败（如输出被截断、结构不合格）同样计费，按同一单价估算，不记为金额未知。
-                if ($exception->category !== 'invalid_usage' && $this->usageIsValid($exception->result)) {
-                    $price = ModelPrices::resolve($prices, $exception->result->model) ?? ModelPrices::resolve($prices, $model);
-                    $log->fill($this->estimator->estimate($exception->result, $mode, $price, $log->started_at));
-                }
+            $elapsed = (int) ((hrtime(true) - $started) / 1000000);
+            if (! $this->emptyConnectionCanReplay($exception, $elapsed)) {
+                $this->recordProviderFailure($log, $exception, $started, $prices, $mode, $model, $exception->getMessage());
+                throw new AiGenerationException($exception->getMessage(), $exception->category, $exception->status, costLogId: $log->id);
             }
-            if ($exception->category === 'invalid_usage') {
-                // 非法数值不能写入受约束计量列；完整原始值仍保留在脱敏响应中。
-                $log->fill(array_fill_keys(['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens'], null));
+            // 不到1秒、没有正文也没有用量：同一次费用记录里再发一次，不另开运行。
+            $parameters['empty_connection_replay'] = ['after_ms' => $elapsed];
+            $log->request_parameters = $parameters;
+            try {
+                $result = $this->callProvider($provider, $prompt, $model, $options);
+            } catch (AiGenerationException $retry) {
+                $message = str_replace('已停止且不会自动重发。', '空连接已自动重发一次，仍没有返回。', $retry->getMessage());
+                $this->recordProviderFailure($log, $retry, $started, $prices, $mode, $model, $message);
+                throw new AiGenerationException($message, $retry->category, $retry->status, costLogId: $log->id);
+            } catch (Throwable) {
+                $this->recordUnexpected($log, $started);
+                throw new AiGenerationException('调用结果无法确认，请检查本地记录；未自动重发。', 'unexpected_error', 'unknown', costLogId: $log->id);
             }
-            $log->fill(['status' => $exception->status, 'error_category' => $exception->category, 'error_message' => $exception->getMessage()]);
-            $log->fill(['duration_ms' => (int) ((hrtime(true) - $started) / 1000000), 'finished_at' => now()])->saveOrFail();
-            throw new AiGenerationException($exception->getMessage(), $exception->category, $exception->status, costLogId: $log->id);
         } catch (Throwable) {
-            $log->fill(['status' => 'unknown', 'error_category' => 'unexpected_error', 'error_message' => '调用结果无法确认，请检查本地记录；未自动重发。', 'duration_ms' => (int) ((hrtime(true) - $started) / 1000000), 'finished_at' => now()])->saveOrFail();
+            $this->recordUnexpected($log, $started);
             throw new AiGenerationException('调用结果无法确认，请检查本地记录；未自动重发。', 'unexpected_error', 'unknown', costLogId: $log->id);
         }
+        $log->fill($this->resultAttributes($result));
+        $this->validateUsage($result);
+        if ($schema !== null) {
+            // 统一结构校验只留痕，是否接纳由业务契约决定（各契约均完整复验，并有各自的容错与修复规则）。
+            $result = $this->recordStructure($result, $schema);
+            $log->raw_response = $result->rawResponse;
+        }
+        // 先按实际响应模型匹配，未登记时按请求模型匹配（同名带日期后缀的响应模型）。
+        $price = ModelPrices::resolve($prices, $result->model) ?? ModelPrices::resolve($prices, $model);
+        $log->fill($this->estimator->estimate($result, $mode, $price, $log->started_at));
+        $log->status = 'succeeded';
         // 结果保存失败必须向调用方报错，不能把仅在内存中的输出宣称为验收成功。
         $log->fill(['duration_ms' => (int) ((hrtime(true) - $started) / 1000000), 'finished_at' => now()])->saveOrFail();
 
         return $log->refresh();
+    }
+
+    /** 按供应商发送一次；空连接的重发由调用方决定，这里不循环。 */
+    private function callProvider(string $provider, string $prompt, string $model, TextRequestOptions $options): TextGenerationResult
+    {
+        return (match ($provider) {
+            'fake' => $this->fake, 'deepseek' => $this->deepSeek, 'anthropic' => $this->anthropic, 'xai' => $this->grok, default => $this->real
+        })->generate($prompt, $model, $options);
+    }
+
+    /** 没有 HTTP 状态、没有正文、没有用量，并且这次尝试不到1秒。有响应或超过1秒的未知结果不重发。 */
+    private function emptyConnectionCanReplay(AiGenerationException $exception, int $elapsedMs): bool
+    {
+        if ($exception->status !== 'unknown' || $exception->category !== 'provider_connection' || $elapsedMs >= 1000) {
+            return false;
+        }
+        $result = $exception->result;
+        if ($result === null) {
+            return true;
+        }
+        if (trim($result->text) !== '' || $result->rawResponse !== null) {
+            return false;
+        }
+
+        return ! collect($result->usage)->contains(static fn (?int $value): bool => $value !== null);
+    }
+
+    /** 供应商失败写入原费用记录。已返回用量的失败仍按同一单价估算。
+     * @param  array<string, mixed>  $prices
+     */
+    private function recordProviderFailure(CostLog $log, AiGenerationException $exception, int $started, array $prices, string $mode, string $model, string $message): void
+    {
+        if ($exception->result !== null) {
+            $log->fill($this->resultAttributes($exception->result));
+            if ($exception->category !== 'invalid_usage' && $this->usageIsValid($exception->result)) {
+                $price = ModelPrices::resolve($prices, $exception->result->model) ?? ModelPrices::resolve($prices, $model);
+                $log->fill($this->estimator->estimate($exception->result, $mode, $price, $log->started_at));
+            }
+        }
+        if ($exception->category === 'invalid_usage') {
+            $log->fill(array_fill_keys(['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens'], null));
+        }
+        $log->fill(['status' => $exception->status, 'error_category' => $exception->category, 'error_message' => $message, 'duration_ms' => (int) ((hrtime(true) - $started) / 1000000), 'finished_at' => now()])->saveOrFail();
+    }
+
+    /** 本地意外失败：不重发，费用记录保持未知。 */
+    private function recordUnexpected(CostLog $log, int $started): void
+    {
+        $log->fill(['status' => 'unknown', 'error_category' => 'unexpected_error', 'error_message' => '调用结果无法确认，请检查本地记录；未自动重发。', 'duration_ms' => (int) ((hrtime(true) - $started) / 1000000), 'finished_at' => now()])->saveOrFail();
     }
 
     /** 写入待返回记录，可附带预算预留；路由版本规则与原实现一致。

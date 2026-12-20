@@ -219,7 +219,7 @@ class B10FirstChapterTest extends TestCase
         $this->assertTrue(collect($run->history)->contains('action', 'automatic_recovery'));
     }
 
-    /** 供应商结果未知即停，不因自动恢复授权重发可能已计费请求。 */
+    /** 空连接在同一次调用里重发一次；两次都没有返回时停止，不另开自动恢复。 */
     public function test_unknown_provider_response_never_automatically_recovers(): void
     {
         $attempts = 0;
@@ -232,7 +232,7 @@ class B10FirstChapterTest extends TestCase
         $this->assertSame('failed', $run->status);
         $this->assertSame('unknown', CostLog::sole()->status);
         $this->assertFalse(collect($run->history)->contains('action', 'automatic_recovery'));
-        $this->assertSame(1, $attempts);
+        $this->assertSame(2, $attempts);
     }
 
     /** 编排失败后单独恢复的正文运行由自身任务推进；编排推进期间不另行投递，恢复编排时不能误报被领取的步骤。 */

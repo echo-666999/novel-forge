@@ -375,7 +375,7 @@ class B02SettingTest extends TestCase
         $this->get('/admin/novels/'.$novel->id.'/edit')->assertNotFound();
     }
 
-    /** 网络连接失败结果未知，不重发并保留关联调用意图。 */
+    /** 网络连接失败先重发一次；仍无返回时结果未知，只保留一条调用记录。 */
     public function test_connection_failure_is_unknown_without_automatic_retry(): void
     {
         $novel = app(CreateNovelService::class)->createAndStart(self::input())->novel;
@@ -385,6 +385,7 @@ class B02SettingTest extends TestCase
         $this->assertSame('unknown', $novel->stages()->sole()->output['data']['outcome']);
         $this->assertSame(1, CostLog::query()->count());
         $this->assertSame(1, $novel->fresh()->execution_count);
+        Http::assertSentCount(2);
     }
 
     /** 供应商拒答必须保留原始拒答证据，不能误判为设定成功。 */

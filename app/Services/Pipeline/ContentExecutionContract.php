@@ -11,6 +11,9 @@ final class ContentExecutionContract
     /** 单场景字数容差：严格区间上下各5%。 */
     public const LENGTH_TOLERANCE = 0.05;
 
+    /** 5%容差之外再给的字数。不超过该端区间的5%，很短的场景不会因此整段放过。 */
+    public const LENGTH_EDGE = 40;
+
     public const VERSION = 'b04-content-v17';
 
     /** 已冻结版本的指令摘要；这些运行只读核验，不再据此发送请求。 */
@@ -510,13 +513,24 @@ final class ContentExecutionContract
         return [...$budget, 'slots' => $slots, 'count' => count($slots), 'chapter_slots' => count($budget['slots'])];
     }
 
-    /** 单场景字数的可接受范围：严格区间上下各放宽5%，向内取整，放宽幅度不超过5%。
+    /** 单场景字数的5%容差：严格区间上下各放宽5%，向内取整。
      * @param  array{min: int, max: int}  $budget
      * @return array{0: int, 1: int}
      */
     public static function tolerated(array $budget): array
     {
         return [(int) ceil($budget['min'] * (1 - self::LENGTH_TOLERANCE)), (int) floor($budget['max'] * (1 + self::LENGTH_TOLERANCE))];
+    }
+
+    /** 单场景最终接受范围：5%容差之外再给40字，且不超过该端区间本身的5%。整章合计仍用原区间。
+     * @param  array{min: int, max: int}  $budget
+     * @return array{0: int, 1: int}
+     */
+    public static function acceptedLength(array $budget): array
+    {
+        [$low, $high] = self::tolerated($budget);
+
+        return [$low - min(self::LENGTH_EDGE, (int) floor($budget['min'] * self::LENGTH_TOLERANCE)), $high + min(self::LENGTH_EDGE, (int) floor($budget['max'] * self::LENGTH_TOLERANCE))];
     }
 
     /** 正文阶段按场景检查的文字问题：照搬细纲、叙述转述相邻对白、混入写作说明。
@@ -879,8 +893,8 @@ final class ContentExecutionContract
             [$problems, $text] = self::paragraphList($slot, $data['paragraphs'][$slot], $budget['complete_paragraphs'] ?? false);
             $errors = [...$errors, ...$problems];
             $count = ContentSchema::count($text);
-            // 单个场景允许偏离区间5%，模型计数误差不再让整章作废；整章合计仍受冻结篇幅约束。
-            [$lowest, $highest] = self::tolerated($budget);
+            // 单个场景在5%容差外再给40字，差几十字不再整场重写；整章合计仍受冻结篇幅约束。
+            [$lowest, $highest] = self::acceptedLength($budget);
             if ($count < $lowest || $count > $highest) {
                 $errors[] = $slot.'实际'.$count.'字，要求'.$budget['min'].'至'.$budget['max'].'字';
             }

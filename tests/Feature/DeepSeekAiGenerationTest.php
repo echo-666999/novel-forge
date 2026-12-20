@@ -12,6 +12,7 @@ use App\Services\Pipeline\ContextBuilder;
 use App\Services\Pipeline\ProductionRunService;
 use App\Settings\GeneralSettings;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -230,7 +231,7 @@ class DeepSeekAiGenerationTest extends TestCase
         Http::assertNothingSent();
     }
 
-    /** 超时保留未知状态与未知费用，不自动重试或降级供应商。 */
+    /** 空连接自动重发一次；两次都失败时保留未知状态与未知费用，不降级供应商，也不第三次调用。 */
     public function test_connection_failure_remains_unknown(): void
     {
         Http::fake(['api.deepseek.com/*' => Http::failedConnection()]);
@@ -239,9 +240,33 @@ class DeepSeekAiGenerationTest extends TestCase
             $this->fail('必须报告连接异常');
         } catch (AiGenerationException $error) {
             $this->assertSame('unknown', $error->status);
+            $this->assertStringContainsString('空连接已自动重发一次，仍没有返回', $error->getMessage());
+            $this->assertStringNotContainsString('不会自动重发', $error->getMessage());
         }
         $this->assertSame('unknown', CostLog::sole()->status);
         $this->assertNull(CostLog::sole()->actual_cost);
+        $this->assertArrayHasKey('empty_connection_replay', CostLog::sole()->request_parameters);
+        Http::assertSentCount(2);
+    }
+
+    /** 第一次没有返回、第二次成功时，仍是一条成功的费用记录。 */
+    public function test_empty_connection_replay_keeps_the_successful_response(): void
+    {
+        $calls = 0;
+        Http::fake(['https://api.deepseek.com/v1/responses' => function () use (&$calls) {
+            $calls++;
+            if ($calls === 1) {
+                throw new ConnectionException('隔离瞬时断线');
+            }
+
+            return Http::response($this->response(), 200, ['x-request-id' => 'replayed']);
+        }]);
+        $log = app(AiTextGenerationService::class)->generate('测试JSON设定', 'real', 'deepseek-flash', options: TextRequestOptions::setting(0.5));
+        $this->assertSame(2, $calls);
+        $this->assertSame('succeeded', $log->status);
+        $this->assertSame(1, CostLog::count());
+        $this->assertSame('replayed', $log->provider_request_id);
+        $this->assertLessThan(1000, $log->request_parameters['empty_connection_replay']['after_ms']);
     }
 
     /** 提交评审的低推理容量真实发送并记账，不污染普通请求配置。 */

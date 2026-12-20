@@ -232,7 +232,7 @@ class A03AiGenerationTest extends TestCase
         Http::assertSentCount(1);
     }
 
-    /** 超时未知时保留风险状态，不制造零账单或再次调用。 */
+    /** 空连接自动重发一次；两次都没有返回时保留未知状态，不制造零账单，也不第三次调用。 */
     public function test_connection_failure_is_unknown_and_not_retried(): void
     {
         Http::fake(['https://api.openai.com/v1/responses' => Http::failedConnection()]);
@@ -241,7 +241,8 @@ class A03AiGenerationTest extends TestCase
         $this->assertSame('unknown', $log->status);
         $this->assertNull($log->actual_cost);
         $this->assertNull($log->input_tokens);
-        Http::assertSentCount(1);
+        $this->assertArrayHasKey('empty_connection_replay', $log->request_parameters);
+        Http::assertSentCount(2);
     }
 
     /** 空正文失败仍保留原始响应和已知 Token 用量，供后续审计。 */
