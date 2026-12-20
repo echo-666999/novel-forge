@@ -638,6 +638,24 @@ class ChapterSubmissionTest extends TestCase
         }
     }
 
+    /** 待核台账使提交准备变成三次请求；剩余额度只够两次时，一键提交把本书上限补到够用。 */
+    public function test_one_click_submission_raises_the_cap_when_the_ledger_needs_a_third_request(): void
+    {
+        [$version, $operator] = self::candidate();
+        $novel = $version->chapter->novel;
+        $novel->update(['execution_count' => 107, 'max_execution_count' => 108]);
+        $this->actingAs($operator);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionVisible('submitInOneStep')
+            ->mountAction('submitInOneStep')->assertMountedActionModalSee(['最多3次模型请求', '确认后上限调到 110'])
+            ->setActionData(['auto_commit' => true, 'acknowledge' => true])->callMountedAction()->assertHasNoActionErrors()->assertNotNotified('操作未执行');
+        $run = ChapterSubmissionRun::sole();
+        $this->assertSame(3, $run->request_limit);
+        $this->assertTrue($run->config['open_item_step']);
+        $this->assertSame(110, $novel->fresh()->max_execution_count);
+        $this->assertSame(110, $run->control_history[0]['new_execution_limit']);
+    }
+
     /** 无新实体、有新实体待批准、评审未通过三种结果。
      * @return array<string, array{string, string, int}>
      */

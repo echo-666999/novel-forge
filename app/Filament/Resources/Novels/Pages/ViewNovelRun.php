@@ -252,7 +252,11 @@ class ViewNovelRun extends Page implements HasTable
             $at = $control['at'] ?? '';
 
             return [
-                'action' => ($control['action'] ?? '') === 'pause' ? '暂停' : '恢复',
+                'action' => match ($control['action'] ?? '') {
+                    'pause' => '暂停',
+                    'raise_limit' => '提高上限',
+                    default => '恢复',
+                },
                 'reason' => (string) ($control['reason'] ?? ''),
                 'at' => filled($at) ? Carbon::parse($at)->timezone((string) config('app.timezone'))->format('n月j日 H:i') : '',
             ];

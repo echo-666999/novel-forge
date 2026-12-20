@@ -1162,20 +1162,54 @@ class ViewChapterContent extends Page implements HasTable
         try {
             $action();
         } catch (InvalidArgumentException $exception) {
-            Notification::make()->danger()->title('首章操作未执行')->body($exception->getMessage())->send();
+            Notification::make()->danger()->title('操作未执行')->body(match ($exception->getMessage()) {
+                'EXECUTION_LIMIT_CONFIRMATION_REQUIRED' => '本书剩余执行次数不够完成本次操作。请刷新页面后重新确认，确认后会把执行上限补到够用。',
+                default => $exception->getMessage(),
+            })->send();
         }
     }
 
-    /** 弹窗只确认本次请求上限；本书执行总上限不足时按本次所需补足，不会调低。 */
+    /** 弹窗只确认本次请求上限；本书执行总上限不足时按本次所需补足，不会调低。按数据库里的当前次数计算，避免页面停留期间又产生了新请求。 */
     private function executionLimitFor(int $requests): int
     {
-        return max($this->getRecord()->max_execution_count, $this->getRecord()->execution_count + $requests);
+        $novel = $this->getRecord();
+        $novel->refresh();
+
+        return max($novel->max_execution_count, $novel->execution_count + $requests);
     }
 
     /** 本书执行次数现状，提示不足时会自动补足。 */
     private function executionLimitHint(): string
     {
-        return '本书执行次数已用 '.$this->getRecord()->execution_count.' / '.$this->getRecord()->max_execution_count.'，不足时按本次请求总上限自动补足。';
+        $novel = $this->getRecord();
+        $novel->refresh();
+
+        return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'，不足时按本次请求总上限自动补足。';
+    }
+
+    /** 当前候选提交准备的请求数。正文冻结了待核台账时，评审和提取之外还要单独做一次台账。 */
+    private function submissionRequestCount(): int
+    {
+        return array_key_exists('open_items', $this->run()?->snapshot ?? []) ? 3 : 2;
+    }
+
+    /** 与请求次数对应的步骤说明。 */
+    private function submissionStepsLabel(): string
+    {
+        return $this->submissionRequestCount() === 3 ? '评审、事件提取、待核台账' : '评审、事件提取';
+    }
+
+    /** 执行次数不够这次提交时，写明确认后会调到的上限。 */
+    private function submissionLimitNote(): string
+    {
+        $novel = $this->getRecord();
+        $novel->refresh();
+        $needed = $novel->execution_count + $this->submissionRequestCount();
+        if ($needed <= $novel->max_execution_count) {
+            return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'。';
+        }
+
+        return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'，确认后上限调到 '.$needed.'。';
     }
 
     /** 根据保留产物显示预算，服务仍会重新校验选择的策略和全局修订设置。 */
@@ -1622,10 +1656,10 @@ class ViewChapterContent extends Page implements HasTable
                 ->visible(fn (): bool => $this->candidate() !== null && $this->run()?->chapter->formal_version_id === null && ! $this->runActive())
                 ->url(fn (): string => NovelResource::getUrl('editor', ['record' => $this->getRecord(), 'chapter' => $this->chapterNumber])), Action::make('retrySubmission')->label('重跑失败评审 / 提取')
                 ->visible(fn (): bool => $this->submission()?->status === 'failed')
-                ->modalDescription(fn (): string => ($this->submissionFailureReason() ?? '准备失败').'。保留旧正文、评审、提取和费用，新建后继准备；最多重新评审和提取各一次，未知费用不冲销。')
+                ->modalDescription(fn (): string => ($this->submissionFailureReason() ?? '准备失败').'。保留旧正文、评审、提取和费用，新建后继准备；最多'.$this->submissionRequestCount().'次请求（'.$this->submissionStepsLabel().'），未知费用不冲销。'.$this->submissionLimitNote())
                 ->schema([TextInput::make('predecessor_id')->label('失败准备编号')->default(fn (): ?int => $this->submission()?->id)->readOnly()->required(),
                     // 回填失败原因，作者可直接提交或补充说明。
-                    Textarea::make('reason')->label('重跑原因')->default(fn (): ?string => $this->submissionFailureReason() === null ? null : '重跑：'.$this->submissionFailureReason())->required(), Checkbox::make('accept_request')->label('已核查旧调用，授权最多两次真实请求及可能重复费用')->accepted()])
+                    Textarea::make('reason')->label('重跑原因')->default(fn (): ?string => $this->submissionFailureReason() === null ? null : '重跑：'.$this->submissionFailureReason())->required(), Checkbox::make('accept_request')->label(fn (): string => '已核查旧调用，授权最多'.$this->submissionRequestCount().'次真实请求及可能重复费用')->accepted()])
                 ->action(function (array $data): void {
                     // 冻结弹窗打开时的失败编号，过期页面不得接管另一次失败。
                     $this->performContentAction(function () use ($data): void {
@@ -1634,22 +1668,22 @@ class ViewChapterContent extends Page implements HasTable
                             throw new InvalidArgumentException('失败准备已变化，请刷新页面');
                         }
                         app(ChapterSubmissionService::class)->prepare($run->version_id, Filament::auth()->user(), $run->expected_state_version,
-                            $data['reason'], $this->executionLimitFor(2), retryOf: $run->id);
+                            $data['reason'], $this->executionLimitFor($this->submissionRequestCount()), retryOf: $run->id);
                     });
                     $this->getRecord()->refresh();
                 }), Action::make('submitInOneStep')->label('一键正式提交')->color('success')->visible(fn (): bool => $this->run()?->stop_reason === 'b04_accepted' && $this->submission() === null)
                 ->modalHeading('评审、提取并正式提交')
-                ->modalDescription('当前正文保持冻结，依次做一次独立评审和一次事件提取（最多两次模型请求），任何失败立即停止，不自动重试。评审未通过或有新实体待批准时停下，在本页处理。')
+                ->modalDescription(fn (): string => '当前正文保持冻结，依次做'.$this->submissionStepsLabel().'（最多'.$this->submissionRequestCount().'次模型请求），任何失败立即停止，不自动重试。评审未通过或有新实体待批准时停下，在本页处理。'.$this->submissionLimitNote())
                 ->schema([
                     // 不勾选时只做评审与提取，之后用“正式提交当前章”逐项批准后提交。
                     Checkbox::make('auto_commit')->label('评审通过且没有新实体待批准时自动正式提交')->default(true)
-                        ->helperText('取消勾选则只做评审和事件提取，完成后再点“正式提交当前章”手动提交。'),
-                    Checkbox::make('acknowledge')->label('我已核对当前正文，批准最多两次请求及费用')->accepted()])
+                        ->helperText('取消勾选则完成上述请求后，再点「正式提交当前章」手动提交。'),
+                    Checkbox::make('acknowledge')->label(fn (): string => '我已核对当前正文，批准最多'.$this->submissionRequestCount().'次请求及费用')->accepted()])
                 ->action(function (array $data): void {
                     // 提交原因由程序按操作生成并留档，作者无需另填。
                     $reason = ($data['auto_commit'] ?? false) ? '作者一键正式提交第'.$this->chapterNumber.'章' : '作者准备正式提交第'.$this->chapterNumber.'章，评审与提取后手动提交';
                     $this->performContentAction(fn () => app(ChapterSubmissionService::class)->prepare($this->candidate()->id, Filament::auth()->user(),
-                        app(CanonicalBaselines::class)->activeStateBefore($this->getRecord(), $this->candidate()->chapter->number), $reason, $this->executionLimitFor(2),
+                        app(CanonicalBaselines::class)->activeStateBefore($this->getRecord(), $this->candidate()->chapter->number), $reason, $this->executionLimitFor($this->submissionRequestCount()),
                         autoCommit: ($data['auto_commit'] ?? false) ? ['reason' => $reason] : null));
                     $this->getRecord()->refresh();
                 }), $this->commitChapterAction('commitChapter'), Action::make('recoverContent')->label('追加额度继续生成')->modalHeading('追加额度，继续生成本章')
