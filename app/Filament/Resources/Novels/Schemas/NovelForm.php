@@ -12,12 +12,15 @@ use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\StageModels;
 use App\Services\Pipeline\StoryProfile;
 use App\Settings\GeneralSettings;
+use Filament\Forms\Components\CheckboxList;
+use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Slider;
 use Filament\Forms\Components\Slider\Enums\PipsMode;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Notifications\Notification;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
@@ -25,6 +28,8 @@ use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Components\Wizard\Step;
 use Filament\Support\RawJs;
+use InvalidArgumentException;
+use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 /** 建书向导：创意输入 → 篇幅 → 生产方式 → 确认启动。运行字段不进入作者输入，模拟流程只保留给命令行自检。 */
 class NovelForm
@@ -34,7 +39,7 @@ class NovelForm
         'target_readers' => '例如：喜欢现实题材、节奏偏慢的成年读者', 'selling_points' => '例如：小镇修复手艺与人情冲突',
         'forbidden_content' => '例如：不写穿越、不写重生、不出现血腥描写', 'style' => '例如：克制、生活化，对白多于旁白',
         'ending_preference' => '例如：开放式结局，但主线冲突必须解决',
-        'style_sample' => '贴一段你自己的文字，只学语气和节奏，不要照搬情节',
+        'style_sample' => '贴一段你自己的文字，或用上面的 txt / md 导入。只学语气和节奏，不要照搬情节',
     ];
 
     /** 预算币种选项，通用设置的默认币种共用。 */
@@ -65,6 +70,63 @@ class NovelForm
             ->dehydrateStateUsing(fn (mixed $state): string => StoryProfile::intensityKey($state));
     }
 
+    /** 主文风之外最多两种。选项随时去掉当前主文风，避免叠成同一套。 */
+    public static function styleLayers(): Select
+    {
+        return Select::make('style_layers')->label('叠加文风（可选）')->multiple()->maxItems(2)->native(false)
+            ->options(fn (Get $get): array => array_diff_key(StoryPreset::options('style'), array_filter([(string) $get('style_preset') => true])))
+            ->helperText('最多两种，加在主文风上。爽点和节奏仍按题材包。锁定核心设定前还能改。')
+            ->columnSpanFull();
+    }
+
+    /** 三条人味指令。强度仍由滑杆决定。 */
+    public static function styleBoosts(): CheckboxList
+    {
+        return CheckboxList::make('style_boosts')->label('人味（可选）')->options(StoryProfile::STYLE_BOOSTS)
+            ->helperText('勾选后写进正文和「再去AI味」。强度仍用上面的滑杆。')
+            ->columnSpanFull();
+    }
+
+    /** 把 txt 或 md 的前 2000 字写进文风参考片段，不另存文件。 */
+    public static function styleSampleUpload(): FileUpload
+    {
+        return FileUpload::make('style_sample_file')->label('导入文风参考（txt / md）')
+            ->extraInputAttributes(['accept' => '.txt,.md,text/plain,text/markdown'])
+            ->storeFiles(false)->dehydrated(false)->maxSize(256)
+            ->helperText('只取前 2000 字，学语气和节奏，不照搬情节。导入后写进下面的「文风参考片段」，不另存文件。')
+            ->afterStateUpdated(function (mixed $state, Set $set): void {
+                $file = $state instanceof TemporaryUploadedFile ? $state : null;
+                if ($file === null && is_array($state)) {
+                    foreach (array_reverse($state) as $item) {
+                        if ($item instanceof TemporaryUploadedFile) {
+                            $file = $item;
+                            break;
+                        }
+                    }
+                }
+                if (! $file instanceof TemporaryUploadedFile) {
+                    return;
+                }
+                try {
+                    $contents = $file->get();
+                    $excerpt = StoryProfile::referenceFromUpload($file->getClientOriginalName(), $contents);
+                } catch (InvalidArgumentException $exception) {
+                    Notification::make()->danger()->title('文风参考未导入')->body($exception->getMessage())->send();
+
+                    return;
+                }
+                if ($excerpt === '') {
+                    Notification::make()->danger()->title('文风参考未导入')->body('文件里没有文字。')->send();
+
+                    return;
+                }
+                $set('creative_brief.style_sample', $excerpt);
+                if (mb_strlen(trim($contents)) > StoryProfile::SAMPLE_LIMIT) {
+                    Notification::make()->success()->title('文风参考已导入')->body('只保留前 2000 字。只学语气和节奏，不照搬情节。')->send();
+                }
+            })->columnSpanFull();
+    }
+
     /** 向导的四个步骤。
      * @return list<Step>
      */
@@ -85,13 +147,18 @@ class NovelForm
                         })
                         ->helperText('决定爽点类型、节奏和题材禁忌。'),
                     // 不选文风时正文会落回通用腔（第23、24本），因此必选：默认口语化，选题材包后换成它推荐的文风。
-                    Select::make('style_preset')->label('文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->required()
+                    Select::make('style_preset')->label('文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->required()->live()
                         ->default(fn (): ?string => array_key_exists(self::DEFAULT_STYLE, StoryPreset::options('style')) ? self::DEFAULT_STYLE : array_key_first(StoryPreset::options('style')))
+                        ->afterStateUpdated(function (?string $state, Get $get, Set $set): void {
+                            $set('style_layers', array_values(array_filter((array) $get('style_layers'), fn (mixed $key): bool => $key !== $state)));
+                        })
                         ->validationMessages(['required' => '请选择文风。'])
                         ->helperText('默认口语化；选题材包后自动带出推荐文风，可以改。'),
                     TextInput::make('genre')->label('题材补充（可选）')->maxLength(255)->placeholder('例如：年代·重生·美食')
                         ->helperText('不填时用题材包名称。'),
                     self::styleIntensity()->columnSpanFull(),
+                    self::styleLayers(),
+                    self::styleBoosts(),
                 ]),
                 // 一本书只有一个主题材包；创意里另有重生、穿越等设定时，勾选为叠加元素，其世界规则、禁忌和开篇必备交代一并冻结。
                 Select::make('story_elements')->label('叠加设定元素（可选）')->multiple()->maxItems(3)->native(false)
@@ -105,9 +172,12 @@ class NovelForm
                     ->placeholder('写下故事背景、人物目标和主要矛盾，保留你希望实现的具体细节。')
                     ->helperText('原始创意会完整保存，不做摘要或改写。')->regex('/(*UCP)\S/u')
                     ->validationMessages(['required' => '请输入原始创意。', 'regex' => '原始创意不能只包含空白。']),
-                Section::make('补充创作要求（可选）')->description('填写后会和原始创意一起冻结进设定、大纲和正文的输入，作为约束交给模型。')->collapsible()->collapsed()->columns(2)
-                    ->schema(collect(CreateNovelService::BRIEF_FIELDS)->map(fn (string $label, string $key): Textarea => Textarea::make('creative_brief.'.$key)->label($label)->rows(2)->maxLength(2000)
-                        ->placeholder(self::BRIEF_HINTS[$key]))->values()->all()),
+                Section::make('补充创作要求（可选）')->description('填写后会和原始创意一起冻结进设定、大纲和正文的输入，作为约束交给模型。文风参考可以粘贴，也可以导入 txt 或 md，只取前 2000 字。')->collapsible()->collapsed()->columns(2)
+                    ->schema([
+                        self::styleSampleUpload(),
+                        ...collect(CreateNovelService::BRIEF_FIELDS)->map(fn (string $label, string $key): Textarea => Textarea::make('creative_brief.'.$key)->label($label)->rows(2)->maxLength(2000)
+                            ->placeholder(self::BRIEF_HINTS[$key]))->values()->all(),
+                    ]),
             ]),
             Step::make('篇幅')->columns(3)->schema([
                 // 预填值来自通用设置的“新书默认值”。
@@ -158,6 +228,14 @@ class NovelForm
             ['label' => '文风', 'value' => StoryPreset::options('style')[$get('style_preset')] ?? '未选文风'],
             ['label' => '文风强度', 'value' => StoryProfile::INTENSITIES[StoryProfile::intensityKey($get('style_intensity'))]],
         ];
+        $layers = array_values(array_intersect_key(StoryPreset::options('style'), array_flip((array) $get('style_layers'))));
+        if ($layers !== []) {
+            $book[] = ['label' => '叠加文风', 'value' => implode('、', $layers)];
+        }
+        $boosts = array_values(array_intersect_key(StoryProfile::STYLE_BOOSTS, array_flip((array) $get('style_boosts'))));
+        if ($boosts !== []) {
+            $book[] = ['label' => '人味', 'value' => implode('', $boosts)];
+        }
         if (filled($get('genre'))) {
             $book[] = ['label' => '题材补充', 'value' => (string) $get('genre')];
         }

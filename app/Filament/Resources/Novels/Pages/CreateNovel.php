@@ -61,6 +61,8 @@ class CreateNovel extends CreateRecord
             'genre_pack' => $source->story_profile['genre']['key'] ?? null,
             'style_preset' => $source->story_profile['style']['key'] ?? null,
             'style_intensity' => StoryProfile::intensityPosition($source->story_profile['style_intensity'] ?? 'mid'),
+            'style_layers' => array_column($source->story_profile['style_layers'] ?? [], 'key'),
+            'style_boosts' => $source->story_profile['style_boosts'] ?? [],
             'story_elements' => array_column($source->story_profile['elements'] ?? [], 'key'),
             'era_preset' => $source->story_profile['era']['key'] ?? null,
             'stage_models' => StageModels::configured($source->generation_config),

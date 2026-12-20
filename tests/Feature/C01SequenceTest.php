@@ -1466,6 +1466,28 @@ class C01SequenceTest extends TestCase
         $this->assertSame(['s1' => 'accept', 's2' => 'reject'], $first->refresh()->decisions);
     }
 
+    /** 已提交的单章从正文页发起正式稿修订，只建任务，不发模型请求。 */
+    public function test_committed_chapter_starts_ai_polish_without_dispatching(): void
+    {
+        $author = User::factory()->create();
+        $novel = $this->committedFour($author);
+        $novel->update(['story_profile' => StoryProfile::freeze(null, 'colloquial')]);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        $intent = StoryProfile::polishIntent($novel->fresh()->story_profile);
+        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])
+            ->assertActionVisible('reduceAiFlavorCommitted')
+            ->callAction('reduceAiFlavorCommitted', ['intent' => $intent, 'accept' => true])
+            ->assertHasNoActionErrors()
+            ->assertNotified('已发起本章正式稿修订');
+        $revision = FormalRevision::sole();
+        $this->assertSame([$novel->chapters_done, $novel->chapters_done, 2], [$revision->from_chapter, $revision->to_chapter, $revision->request_limit]);
+        $this->assertSame($intent, $revision->intent);
+        $this->assertSame(0, $revision->requests_used);
+        $this->assertSame('pending', $revision->chapters()->sole()->status);
+        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionHidden('reduceAiFlavorCommitted');
+    }
+
     /** 正式稿修订的假供应商：建议把第1段整段加上开头语，并附一条引文不存在的建议；核对按设定给出结论并重新定位待定位证据。
      * @return array<string, mixed>
      */

@@ -73,4 +73,34 @@ class StoryProfileTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         StoryProfile::intensityKey('max');
     }
+
+    /** 叠加文风和人味各写一次；主文风不重复。参考文本只留前 2000 字。 */
+    public function test_layers_and_boosts_are_injected_once(): void
+    {
+        $style = fn (string $name, string $attitude): array => ['key' => $name, 'name' => $name, 'version' => 1, 'content' => StoryProfile::normalize('style', ['narrator_attitude' => $attitude])];
+        $profile = ['style' => $style('泼辣', '大姐讲古'), 'style_layers' => [$style('冷', '一句一断')], 'style_boosts' => ['spoken_dialogue', 'short_sentences'], 'style_intensity' => 'mid'];
+        $text = StoryProfile::instructions($profile);
+        $this->assertSame(1, substr_count($text, '本书文风「泼辣」'));
+        $this->assertStringContainsString('本书另叠文风「冷」：叙述口吻：一句一断', $text);
+        $this->assertStringContainsString('多用短句', $text);
+        $this->assertStringContainsString('增加口语化对话', $text);
+        $this->assertStringNotContainsString('减少说明性旁白', $text);
+        $intent = StoryProfile::polishIntent($profile);
+        $this->assertStringContainsString('并带上「冷」', $intent);
+        $this->assertStringContainsString('另叠「冷」', $intent);
+        $this->assertStringContainsString('多用短句', $intent);
+        $this->assertSame(
+            [StoryProfile::STYLE_BOOSTS['short_sentences'], StoryProfile::STYLE_BOOSTS['spoken_dialogue']],
+            StoryProfile::bodyPayload($profile)['style_boosts'],
+        );
+        $this->assertSame('甲', StoryProfile::referenceFromUpload('voice.md', " 甲 \n"));
+        $this->assertSame(2000, mb_strlen(StoryProfile::referenceFromUpload('a.txt', str_repeat('字', 2005))));
+    }
+
+    /** 文风参考不收 Word。 */
+    public function test_reference_upload_rejects_word_files(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        StoryProfile::referenceFromUpload('book.docx', '文字');
+    }
 }

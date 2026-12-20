@@ -42,6 +42,8 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
+use Filament\Schemas\Components\Utilities\Get;
+use Filament\Schemas\Components\Utilities\Set;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\HtmlString;
 use Illuminate\Validation\ValidationException;
@@ -194,19 +196,26 @@ class ViewNovel extends ViewRecord
                 ->fillForm(fn (): array => [
                     'genre_pack' => $this->getRecord()->story_profile['genre']['key'] ?? null,
                     'style_preset' => $this->getRecord()->story_profile['style']['key'] ?? null,
+                    'style_layers' => array_column($this->getRecord()->story_profile['style_layers'] ?? [], 'key'),
+                    'style_boosts' => $this->getRecord()->story_profile['style_boosts'] ?? [],
                     'story_elements' => array_column($this->getRecord()->story_profile['elements'] ?? [], 'key'),
                     'era_preset' => $this->getRecord()->story_profile['era']['key'] ?? null,
                     'style_intensity' => StoryProfile::intensityPosition($this->getRecord()->story_profile['style_intensity'] ?? 'mid'),
                 ])
                 ->schema([
                     Select::make('genre_pack')->label('题材包')->options(fn (): array => StoryPreset::options('genre'))->native(false)->placeholder('不使用'),
-                    Select::make('style_preset')->label('文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->required(),
+                    Select::make('style_preset')->label('文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->required()->live()
+                        ->afterStateUpdated(function (?string $state, Get $get, Set $set): void {
+                            $set('style_layers', array_values(array_filter((array) $get('style_layers'), fn (mixed $key): bool => $key !== $state)));
+                        }),
+                    NovelForm::styleLayers(),
+                    NovelForm::styleBoosts(),
                     Select::make('story_elements')->label('叠加设定元素')->multiple()->maxItems(3)->options(fn (): array => StoryPreset::options('genre'))->native(false),
                     Select::make('era_preset')->label('时代资料')->options(fn (): array => StoryPreset::options('era'))->native(false)->placeholder('不使用'),
                     NovelForm::styleIntensity(),
                 ])->action(function (array $data): void {
                     try {
-                        StoryProfile::retarget($this->getRecord(), $data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid');
+                        StoryProfile::retarget($this->getRecord(), $data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid', array_values($data['style_layers'] ?? []), array_values($data['style_boosts'] ?? []));
                     } catch (InvalidArgumentException $exception) {
                         Notification::make()->danger()->title('题材与文风未改')->body($exception->getMessage())->send();
 

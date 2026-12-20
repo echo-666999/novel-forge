@@ -106,8 +106,10 @@ class NovelInfolist
                                         return null;
                                     }
                                     $intensity = StoryProfile::INTENSITIES[StoryProfile::intensityKey(data_get($record->story_profile, 'style_intensity'))];
+                                    $layers = array_column(data_get($record->story_profile, 'style_layers', []), 'name');
+                                    $extra = $layers === [] ? '' : '，另叠'.implode('、', $layers);
 
-                                    return '文风：'.$name.' · '.$intensity;
+                                    return '文风：'.$name.' · '.$intensity.$extra;
                                 }),
                             TextEntry::make('model_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(fn (Novel $record): ?string => filled(data_get($record->generation_config, 'model')) ? StageModels::summary($record->generation_config) : null),

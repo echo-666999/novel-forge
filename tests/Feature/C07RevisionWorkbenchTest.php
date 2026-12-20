@@ -20,6 +20,7 @@ use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ParagraphDiff;
 use App\Services\Pipeline\RevisionWorkbench;
+use App\Services\Pipeline\StoryProfile;
 use Filament\Actions\Testing\TestAction;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -334,6 +335,32 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
         $this->assertSame('pass', $child->fresh()->chapter->progression_result['verdict']);
         $this->assertNull($child->fresh()->chapter->formal_version_id);
         Livewire::test(ViewChapterContent::class, ['record' => $parent->chapter->novel_id])->assertSee($issue)->assertSee('1 / 2');
+    }
+
+    /** 未提交的候选可以按本书文风再去一轮 AI 味；已提交章节的入口不出现。 */
+    public function test_reduce_ai_flavor_starts_one_workbench_round(): void
+    {
+        $parent = $this->start(false);
+        $this->drain();
+        $novel = $parent->chapter->novel;
+        $profile = StoryProfile::freeze(null, 'colloquial', boostKeys: ['short_sentences']);
+        $novel->update(['story_profile' => $profile]);
+        $intent = StoryProfile::workbenchIssue($profile);
+        $versionId = $parent->chapter->fresh()->current_candidate_version_id;
+        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])
+            ->assertActionVisible('reduceAiFlavor')
+            ->assertActionHidden('reduceAiFlavorCommitted')
+            ->mountAction('reduceAiFlavor')
+            ->assertActionDataSet(fn (array $data): bool => ($data['issue'] ?? '') === $intent)
+            ->setActionData(['accept_request' => true])
+            ->callMountedAction()
+            ->assertHasNoActionErrors();
+        $child = ChapterGenerationRun::latest('id')->firstOrFail();
+        $this->assertSame($parent->id, $child->parent_run_id);
+        $this->assertSame(3, $child->request_limit);
+        $this->assertSame([$intent], $child->config['workbench']['issues']);
+        $this->assertSame($versionId, $child->config['workbench']['version_id']);
+        $this->assertSame('作者再去AI味', collect($child->control_history)->last()['reason']);
     }
 
     /** 两轮后未经确认的第三轮和旧恢复入口都被拒绝；拒绝不创建运行或请求。 */

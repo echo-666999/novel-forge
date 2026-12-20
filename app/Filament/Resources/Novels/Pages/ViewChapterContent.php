@@ -15,6 +15,7 @@ use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
 use App\Models\CostLog;
 use App\Models\Foreshadow;
+use App\Models\FormalRevision;
 use App\Models\IssueDisposition;
 use App\Models\NovelStage;
 use App\Models\ProductionRun;
@@ -35,12 +36,14 @@ use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ContentStyleRules;
 use App\Services\Pipeline\ContextBuilder;
 use App\Services\Pipeline\EmotionPalette;
+use App\Services\Pipeline\FormalRevisionService;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\RevisionWorkbench;
+use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StyleSignals;
 use App\Services\Pipeline\SubmissionPresenter;
 use App\Services\Pipeline\VolumeMilestones;
@@ -1524,6 +1527,51 @@ class ViewChapterContent extends Page implements HasTable
             });
     }
 
+    /** 未提交的候选：一轮工作台修订，只改表达，最多三次请求。 */
+    private function reduceAiFlavorAction(): Action
+    {
+        return Action::make('reduceAiFlavor')->label('再去AI味')->visible(fn (): bool => $this->canStartWorkbench())
+            ->modalHeading('按本书文风再去一轮AI味')
+            ->modalDescription('只改表达：去套话、句子长短交错、对白分出腔调。不改事实、情节和人物关系。本轮是工作台修订，最多 3 次请求。')
+            ->schema([
+                Hidden::make('version_id')->default(fn (): ?int => $this->candidate()?->id),
+                Textarea::make('issue')->label('修订要求')->rows(6)->required()->maxLength(1000)
+                    ->default(fn (): string => StoryProfile::workbenchIssue($this->getRecord()->story_profile ?? [])),
+                $this->extraRoundField(),
+                Checkbox::make('accept_request')->label('授权本轮修订与复评及对应费用')->accepted(),
+            ])->action(function (array $data): void {
+                $this->startIssueRevision([trim($data['issue'])], (int) $data['version_id'], (bool) ($data['extra_round'] ?? false), '作者再去AI味');
+            });
+    }
+
+    /** 已提交的本章：发起单章正式稿修订，不在这里发模型请求。 */
+    private function canPolishCommittedChapter(): bool
+    {
+        $chapter = $this->getRecord()->chapters()->where('number', $this->chapterNumber)->first();
+
+        return $chapter !== null && $chapter->formal_version_id !== null && $chapter->number <= $this->getRecord()->chapters_done
+            && ProductionRun::drivingChapter($this->getRecord()->id, $this->chapterNumber) === null
+            && FormalRevision::query()->where('novel_id', $this->getRecord()->id)->whereIn('status', ['open', 'ready'])->doesntExist();
+    }
+
+    /** 已提交章节走正式稿修订：只建任务，建议仍到正式稿修订页生成。 */
+    private function reduceAiFlavorCommittedAction(): Action
+    {
+        return Action::make('reduceAiFlavorCommitted')->label('再去AI味')->visible(fn (): bool => $this->canPolishCommittedChapter())
+            ->modalHeading('对这一章正式稿再去AI味')
+            ->modalDescription('发起本章的正式稿修订，只改表达，不改事实。本次最多 2 次请求（建议 1 次、核对 1 次）。当前正式稿不会马上改；到正式稿修订页生成建议并取舍。')
+            ->schema([
+                Textarea::make('intent')->label('修订意图')->rows(6)->required()
+                    ->default(fn (): string => StoryProfile::polishIntent($this->getRecord()->story_profile ?? [])),
+                Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
+            ])->action(function (array $data): void {
+                $this->performContentAction(function () use ($data): void {
+                    app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent'], 2);
+                    Notification::make()->success()->title('已发起本章正式稿修订')->body('到正式稿修订页生成建议并取舍。当前正式稿还没改。')->send();
+                });
+            });
+    }
+
     /** 停在推进检查且当前候选还没有结论时：采用已付费的检查，或只对当前正文再查一次。自动流程正在推进本章时不露出，避免两头同时领用。
      * @return list<Action>
      */
@@ -1581,6 +1629,8 @@ class ViewChapterContent extends Page implements HasTable
         if (ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null) {
             return [$this->selectChapterAction(), Action::make('automationRun')->label('自动生成进度 / 恢复')->url(fn (): string => NovelResource::getUrl('run', ['record' => $this->getRecord()])),
                 ...$this->checkRecoveryActions(),
+                // 自动流程已经写完并提交的章，不再和生成抢同一章；只发起正式稿修订，不在这里发请求。
+                $this->reduceAiFlavorCommittedAction(),
                 Action::make('refresh')->label('刷新状态')->action(function (): void {
                     $this->resolvedRun = null;
                     $this->resolvedFormalVersion = null;
@@ -1588,7 +1638,7 @@ class ViewChapterContent extends Page implements HasTable
                 }), Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
         }
 
-        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), Action::make('reviseIssues')->label('针对指定问题修订')
+        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), $this->reduceAiFlavorAction(), $this->reduceAiFlavorCommittedAction(), Action::make('reviseIssues')->label('针对指定问题修订')
             ->visible(fn (): bool => $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
                 && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
                 && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id))

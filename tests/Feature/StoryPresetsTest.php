@@ -130,10 +130,12 @@ class StoryPresetsTest extends TestCase
         ]))->novel;
         $this->assertSame('low', $novel->story_profile['style_intensity']);
         $this->assertSame('她把伞往旁边一偏，自己半边肩膀湿了。', $novel->creative_brief['style_sample']);
-        StoryProfile::retarget($novel, 'xuanhuan', 'passionate', ['rebirth'], null, 'high');
+        StoryProfile::retarget($novel, 'xuanhuan', 'passionate', ['rebirth'], null, 'high', ['humorous', 'passionate'], ['spoken_dialogue']);
         $profile = $novel->fresh()->story_profile;
         $this->assertSame(['xuanhuan', 'passionate', 'high'], [$profile['genre']['key'], $profile['style']['key'], $profile['style_intensity']]);
         $this->assertSame(['rebirth'], array_column($profile['elements'], 'key'));
+        $this->assertSame(['humorous'], array_column($profile['style_layers'], 'key'));
+        $this->assertSame(['spoken_dialogue'], $profile['style_boosts']);
         NovelSettingConfirmation::factory()->create(['novel_id' => $novel->id]);
         $this->expectException(InvalidArgumentException::class);
         StoryProfile::retarget($novel->fresh(), 'era', 'colloquial', [], null, 'mid');
@@ -147,6 +149,40 @@ class StoryPresetsTest extends TestCase
         $profile = Novel::sole()->story_profile;
         $this->assertSame('high', $profile['style_intensity']);
         $this->assertStringContainsString('顶格执行', StoryProfile::instructions($profile));
+    }
+
+    /** 建书冻结最多两种叠加文风和人味指令；主文风不重复写入叠加项。 */
+    public function test_wizard_stores_style_layers_and_boosts(): void
+    {
+        Livewire::test(CreateNovel::class)->fillForm($this->input([
+            'style_preset' => 'colloquial',
+            'style_layers' => ['humorous'],
+            'style_boosts' => ['less_narration', 'short_sentences'],
+        ]))->assertFormFieldExists('style_sample_file')->assertFormFieldExists('style_layers')->assertFormFieldExists('style_boosts')
+            ->call('create')->assertHasNoFormErrors();
+        $profile = Novel::sole()->story_profile;
+        $this->assertSame(['humorous'], array_column($profile['style_layers'], 'key'));
+        $this->assertSame(['short_sentences', 'less_narration'], $profile['style_boosts']);
+        $this->assertStringContainsString('本书另叠文风「幽默风趣」', StoryProfile::instructions($profile));
+        $this->assertStringNotContainsString('本书另叠文风「生活口语', StoryProfile::instructions($profile));
+        $this->assertStringContainsString('多用短句', StoryProfile::polishIntent($profile));
+        $this->assertStringContainsString('减少说明性旁白', StoryProfile::instructions($profile));
+        $skipped = app(CreateNovelService::class)->createAndStart($this->input([
+            'title' => '主文风不重复', 'style_preset' => 'colloquial', 'style_layers' => ['colloquial', 'humorous'],
+        ]))->novel;
+        $this->assertSame(['humorous'], array_column($skipped->story_profile['style_layers'], 'key'));
+        try {
+            app(CreateNovelService::class)->createAndStart($this->input(['title' => '三种文风', 'style_layers' => ['humorous', 'rigorous', 'passionate']]));
+            $this->fail('叠加文风不能超过两种');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('style_layers', $exception->errors());
+        }
+        try {
+            app(CreateNovelService::class)->createAndStart($this->input(['title' => '未知文风', 'style_layers' => ['nope']]));
+            $this->fail('不存在的叠加文风不能建书');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('style_layers', $exception->errors());
+        }
     }
 
     /** 向导选题材包后自动带出推荐文风，建书后两者都冻结。 */

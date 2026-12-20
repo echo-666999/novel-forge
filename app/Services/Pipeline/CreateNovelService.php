@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use LogicException;
@@ -53,6 +54,10 @@ final class CreateNovelService
             'genre_pack' => ['nullable', 'string', 'max:64'],
             'style_preset' => ['nullable', 'string', 'max:64'],
             'style_intensity' => ['nullable'],
+            'style_layers' => ['nullable', 'array', 'max:2'],
+            'style_layers.*' => ['string', 'max:64'],
+            'style_boosts' => ['nullable', 'array'],
+            'style_boosts.*' => ['string', Rule::in(array_keys(StoryProfile::STYLE_BOOSTS))],
             'era_preset' => ['nullable', 'string', 'max:64'],
             'story_elements' => ['nullable', 'array', 'max:3'],
             'draft_model' => ['nullable', 'string', 'max:128'],
@@ -64,16 +69,24 @@ final class CreateNovelService
             'max' => ':attribute超出允许范围。', 'min' => ':attribute必须大于0。',
             'integer' => ':attribute必须为整数。', 'regex' => ':attribute不能只包含空白。',
             'in' => '生成模式不合法。', 'review_strictness.in' => '评审严格度不合法。', 'array' => '篇幅策略格式不正确。', 'gte' => '每章字数上限不得小于下限。',
+            'style_boosts.*.in' => '人味指令只能是多用短句、增加口语化对话、减少说明性旁白。',
+            'style_layers.max' => '叠加文风最多两种。',
         ], [
             'generation_mode' => '生成模式', 'title' => '书名', 'genre' => '题材', 'premise_raw' => '原始创意', 'target_chapters' => '目标章数',
             'chapter_length_policy.min_characters' => '每章字数下限', 'chapter_length_policy.max_characters' => '每章字数上限',
             'budget_amount' => '预算金额', 'budget_currency' => '预算币种', 'review_strictness' => '评审严格度',
+            'style_layers' => '叠加文风', 'style_layers.*' => '叠加文风', 'style_boosts' => '人味', 'style_boosts.*' => '人味',
             ...collect(self::BRIEF_FIELDS)->mapWithKeys(fn (string $label, string $key): array => ['creative_brief.'.$key => $label])->all(),
         ])->validate();
         try {
-            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid');
+            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid', array_values($data['style_layers'] ?? []), array_values($data['style_boosts'] ?? []));
         } catch (InvalidArgumentException $exception) {
-            $field = str_contains($exception->getMessage(), '文风强度') ? 'style_intensity' : 'genre_pack';
+            $field = match (true) {
+                str_contains($exception->getMessage(), '文风强度') => 'style_intensity',
+                str_contains($exception->getMessage(), '人味') => 'style_boosts',
+                str_contains($exception->getMessage(), '叠加文风') => 'style_layers',
+                default => 'genre_pack',
+            };
             throw ValidationException::withMessages([$field => $exception->getMessage()]);
         }
         $brief = array_filter(array_map(fn ($value): string => trim((string) $value), $data['creative_brief'] ?? []), fn (string $value): bool => $value !== '');

@@ -22,6 +22,16 @@ final class StoryProfile
     /** 滑杆位置。0 低，1 中，2 高。 */
     public const INTENSITY_POSITIONS = ['low' => 0, 'mid' => 1, 'high' => 2];
 
+    /** 文风参考片段最多保留的字数。只学语气，多出来的丢掉。 */
+    public const SAMPLE_LIMIT = 2000;
+
+    /** 可叠加的人味指令。键写入 story_profile.style_boosts，句子注入正文和润色。 */
+    public const STYLE_BOOSTS = [
+        'short_sentences' => '多用短句：一句一件事，少用长从句和排比。',
+        'spoken_dialogue' => '增加口语化对话：对白像活人说话，少用书面说明代替对白。',
+        'less_narration' => '减少说明性旁白：少解释人物心理和道理，改成能看见的动作和对白。',
+    ];
+
     /** 按强度注入的语言约束。中是文风原文，低少用特征，高则顶格。 */
     public const INTENSITY_RULES = [
         'low' => '文风强度：低。少用这种文风的特殊句式、幽默和修辞，句子保持平常；对白可以少于文风建议的比例。禁用词仍然不用。不要为了像这种文风而加腔调。',
@@ -36,11 +46,13 @@ final class StoryProfile
     public const STYLE_FIELDS = ['narrator_attitude' => false, 'sentence_rhythm' => false, 'dialogue_share' => false, 'humor_level' => false, 'humor_devices' => true,
         'emotion_expression' => false, 'vocabulary' => false, 'banned_words' => true, 'samples' => true, 'draft_fragment' => false];
 
-    /** 建书时冻结所选题材包、文风预设和叠加的设定元素（其他题材包，如历史书里的"穿越"）；都没选时返回 null，旧书输入保持不变。
+    /** 建书时冻结所选题材包、文风预设、最多两种叠加文风、人味指令和叠加的设定元素（其他题材包，如历史书里的"穿越"）；都没选时返回 null，旧书输入保持不变。
      * @param  list<string>  $elementKeys
+     * @param  list<string>  $styleLayerKeys
+     * @param  list<string>  $boostKeys
      * @return array<string, mixed>|null
      */
-    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = [], ?string $eraKey = null, mixed $intensity = 'mid'): ?array
+    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = [], ?string $eraKey = null, mixed $intensity = 'mid', array $styleLayerKeys = [], array $boostKeys = []): ?array
     {
         $profile = [];
         foreach (['genre' => $genreKey, 'style' => $styleKey, 'era' => $eraKey] as $kind => $key) {
@@ -64,12 +76,96 @@ final class StoryProfile
         if ($elements !== []) {
             $profile['elements'] = $elements;
         }
+        $layers = self::styleLayers($styleKey, $styleLayerKeys);
+        $boosts = self::boostKeys($boostKeys);
+        if ($layers !== [] && ! isset($profile['style'])) {
+            throw new InvalidArgumentException('叠加文风须先选定主文风');
+        }
+        if ($boosts !== [] && ! isset($profile['style'])) {
+            throw new InvalidArgumentException('人味指令须先选定主文风');
+        }
+        if ($layers !== []) {
+            $profile['style_layers'] = $layers;
+        }
+        if ($boosts !== []) {
+            $profile['style_boosts'] = $boosts;
+        }
 
         if ($profile === []) {
             return null;
         }
 
         return ['version' => self::VERSION, 'style_intensity' => self::intensityKey($intensity), ...$profile];
+    }
+
+    /** 主文风之外最多两种。与主文风相同或空白的项丢掉；不存在或已停用的项拒绝。
+     * @param  list<mixed>  $keys
+     * @return list<array{key: string, name: string, version: int, content: array<string, mixed>}>
+     */
+    public static function styleLayers(?string $primary, array $keys): array
+    {
+        $chosen = [];
+        foreach ($keys as $key) {
+            if (! is_string($key) || $key === '' || $key === $primary) {
+                continue;
+            }
+            $chosen[$key] = true;
+        }
+        if (count($chosen) > 2) {
+            throw new InvalidArgumentException('叠加文风最多两种');
+        }
+        $layers = [];
+        foreach (array_keys($chosen) as $key) {
+            $preset = StoryPreset::query()->enabled()->where('kind', 'style')->where('key', $key)->first();
+            if ($preset === null) {
+                throw new InvalidArgumentException('叠加文风「'.$key.'」不存在或已停用');
+            }
+            $layers[] = ['key' => $preset->key, 'name' => $preset->name, 'version' => $preset->version, 'content' => self::normalize('style', $preset->content)];
+        }
+
+        return $layers;
+    }
+
+    /** 只保留三种人味指令，按固定顺序。未知的键拒绝。
+     * @param  list<mixed>  $keys
+     * @return list<string>
+     */
+    public static function boostKeys(array $keys): array
+    {
+        $chosen = [];
+        foreach ($keys as $key) {
+            if (! is_string($key) || $key === '') {
+                continue;
+            }
+            if (! array_key_exists($key, self::STYLE_BOOSTS)) {
+                throw new InvalidArgumentException('人味指令只能是多用短句、增加口语化对话、减少说明性旁白');
+            }
+            $chosen[$key] = true;
+        }
+
+        return array_values(array_filter(array_keys(self::STYLE_BOOSTS), fn (string $key): bool => isset($chosen[$key])));
+    }
+
+    /** 导入的 txt 或 md：去掉首尾空白，只留前 2000 字。 */
+    public static function referenceExcerpt(string $text): string
+    {
+        $text = trim($text);
+
+        return mb_strlen($text) <= self::SAMPLE_LIMIT ? $text : mb_substr($text, 0, self::SAMPLE_LIMIT);
+    }
+
+    /** 文风参考只收 txt、md 的 UTF-8 文本，并截到 2000 字。 */
+    public static function referenceFromUpload(string $filename, string $contents): string
+    {
+        $name = strtolower($filename);
+        if (! str_ends_with($name, '.txt') && ! str_ends_with($name, '.md')) {
+            throw new InvalidArgumentException('文风参考只接受 .txt 或 .md');
+        }
+        if (! mb_check_encoding($contents, 'UTF-8')) {
+            throw new InvalidArgumentException('文风参考须是 UTF-8 文本');
+        }
+
+        return self::referenceExcerpt($contents);
     }
 
     /** 校验并整理一份内容：只保留已知字段，文本去空白，列表去空项；爽点权重为0至100的整数。
@@ -173,6 +269,13 @@ final class StoryProfile
         if (isset($profile['style']) || isset($profile['style_intensity'])) {
             $payload['style_intensity'] = self::INTENSITIES[self::intensityKey($profile['style_intensity'] ?? null)];
         }
+        if (($profile['style_layers'] ?? []) !== []) {
+            $payload['style_layers'] = array_map(fn (array $layer): array => ['name' => $layer['name'], 'samples' => $layer['content']['samples'] ?? []], $profile['style_layers']);
+        }
+        $boosts = self::boostLines($profile);
+        if ($boosts !== []) {
+            $payload['style_boosts'] = $boosts;
+        }
 
         return $payload;
     }
@@ -187,9 +290,49 @@ final class StoryProfile
     {
         $style = $profile['style'] ?? null;
         $intensity = self::intensityKey($profile['style_intensity'] ?? null);
-        $how = ! is_array($style) ? '' : '按本书文风「'.$style['name'].'」润色（'.self::INTENSITY_RULES[$intensity].'）：'.self::appliedFragment($style['content'], $intensity);
+        $layerNames = array_map(fn (array $layer): string => $layer['name'], $profile['style_layers'] ?? []);
+        $how = ! is_array($style) ? '' : '按本书文风「'.$style['name'].'」润色'
+            .($layerNames === [] ? '' : '，并带上「'.implode('」「', $layerNames).'」')
+            .'（'.self::INTENSITY_RULES[$intensity].'）：'.self::appliedFragment($style['content'], $intensity);
+        foreach ($profile['style_layers'] ?? [] as $layer) {
+            $how .= '另叠「'.$layer['name'].'」：'.self::appliedFragment($layer['content'], $intensity);
+        }
+        $boosts = self::boostLines($profile);
+        if ($boosts !== []) {
+            $how .= implode('', $boosts);
+        }
 
         return trim($how.'只改表达：去掉套话、空泛比喻和程式化小动作，句子长短交错，对白带出各人的腔调；不改事实、情节、人物关系、时间、数字和物件归属，不增删情节。');
+    }
+
+    /** 工作台一条问题最多 1000 字。正式稿修订用完整的 polishIntent。 */
+    public static function workbenchIssue(array $profile): string
+    {
+        $intent = self::polishIntent($profile);
+
+        return mb_strlen($intent) <= 1000 ? $intent : mb_substr($intent, 0, 1000);
+    }
+
+    /** 已勾选的人味句子，按固定顺序。
+     * @param  array<string, mixed>  $profile
+     * @return list<string>
+     */
+    public static function boostLines(array $profile): array
+    {
+        $chosen = [];
+        foreach ($profile['style_boosts'] ?? [] as $key) {
+            if (is_string($key) && isset(self::STYLE_BOOSTS[$key])) {
+                $chosen[$key] = true;
+            }
+        }
+        $lines = [];
+        foreach (self::STYLE_BOOSTS as $key => $line) {
+            if (isset($chosen[$key])) {
+                $lines[] = $line;
+            }
+        }
+
+        return $lines;
     }
 
     /** 贴进系统指令的示范：最多两段。没有示范时为空，调用方可以不追加。
@@ -230,6 +373,13 @@ final class StoryProfile
                 default => 'story_profile.style.samples是这种文风的示范段落，只学语气、节奏和用词，不照搬其中的人物、情节和句子。',
             };
             $text .= "\n本书文风「".$profile['style']['name'].'」：'.self::appliedFragment($profile['style']['content'], $intensity).$sampleNote;
+        }
+        foreach ($profile['style_layers'] ?? [] as $layer) {
+            $text .= "\n本书另叠文风「".$layer['name'].'」：'.self::appliedFragment($layer['content'], $intensity);
+        }
+        $boosts = self::boostLines($profile);
+        if ($boosts !== []) {
+            $text .= "\n".implode('', $boosts);
         }
         if (isset($profile['genre'])) {
             $text .= "\n本书题材「".$profile['genre']['name'].'」：给读者的承诺是'.preg_replace('/。+$/u', '', $profile['genre']['content']['core_promise']).'。本章要让读者感到这个承诺在兑现或在蓄力。'
@@ -293,12 +443,16 @@ final class StoryProfile
         return $intensity === 'high' ? $text.'以上每一条都要在对白和描写里反复出现。' : $text;
     }
 
-    /** 核心设定锁定前更换题材、文风和强度。已有确认快照时拒绝，避免正文和设定各说各的。 */
-    public static function retarget(Novel $novel, ?string $genreKey, ?string $styleKey, array $elementKeys, ?string $eraKey, mixed $intensity): void
+    /** 核心设定锁定前更换题材、文风、叠加文风、人味指令和强度。已有确认快照时拒绝，避免正文和设定各说各的。
+     * @param  list<string>  $elementKeys
+     * @param  list<string>  $styleLayerKeys
+     * @param  list<string>  $boostKeys
+     */
+    public static function retarget(Novel $novel, ?string $genreKey, ?string $styleKey, array $elementKeys, ?string $eraKey, mixed $intensity, array $styleLayerKeys = [], array $boostKeys = []): void
     {
         if ($novel->settingConfirmations()->exists()) {
             throw new InvalidArgumentException('核心设定已锁定，不能再改题材或文风');
         }
-        $novel->update(['story_profile' => self::freeze($genreKey, $styleKey, $elementKeys, $eraKey, $intensity)]);
+        $novel->update(['story_profile' => self::freeze($genreKey, $styleKey, $elementKeys, $eraKey, $intensity, $styleLayerKeys, $boostKeys)]);
     }
 }
