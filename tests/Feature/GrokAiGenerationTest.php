@@ -64,7 +64,7 @@ class GrokAiGenerationTest extends TestCase
             $this->assertSame('json_schema', $request['text']['format']['type']);
             $this->assertSame(['effort' => 'low'], $request['reasoning']);
             $this->assertFalse($request['store']);
-            $this->assertSame(4096, $request['max_output_tokens']);
+            $this->assertSame(4916, $request['max_output_tokens']);
 
             return Http::response($this->response(), 200, ['x-request-id' => 'grok-request']);
         }]);

@@ -20,6 +20,7 @@ use App\Models\ProductionRun;
 use App\Models\User;
 use App\Services\Ai\AiTextGenerationService;
 use App\Services\Ai\ModelProfiles;
+use App\Services\Ai\RequestMargin;
 use App\Services\Ai\TextRequestOptions;
 use App\Services\Search\ContextRetrieval;
 use App\Settings\GeneralSettings;
@@ -886,7 +887,7 @@ final class ContentGenerationService
     /** 硬上限不能通过表单或CLI增大；允许明确选择更小预算。默认按“生成 + 自动修订复查”预留，作者可多授权一次，供正文格式不合格时运行内补发后仍能自动修订。阅读重写和默认润色另加轮次，只对冻结了开关的书。 */
     private function limit(?int $requested, int $base, int $retries, int $extraCycles = 0): int
     {
-        $maximum = $base + 2 * ($retries + $extraCycles) + 1;
+        $maximum = $base + 2 * ($retries + $extraCycles) + RequestMargin::spare($base);
         $limit = $requested ?? $maximum - 1;
         if ($limit < $base || $limit > $maximum) {
             throw new InvalidArgumentException('请求额度超出本次有限生成范围');

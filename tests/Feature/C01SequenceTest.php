@@ -2,7 +2,6 @@
 
 namespace Tests\Feature;
 
-use App\Enums\ProductionFailure;
 use App\Enums\Stage;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Filament\Resources\Novels\Pages\FormalRevisions;
@@ -634,25 +633,19 @@ class C01SequenceTest extends TestCase
             ->assertSee('原始要求与覆盖')->assertSee('成品验收')->assertDontSee('B04');
     }
 
-    /** O4：续写运行遇到预算不足时，第11章在发送请求前停下，停止原因可读，补足预算后恢复继续。 */
-    public function test_extension_stops_before_request_when_budget_is_insufficient(): void
+    /** 金额预算只记录：续写余额不足仍发送请求并完成两章，新费用都留下预留金额。 */
+    public function test_extension_records_an_insufficient_budget_and_still_completes(): void
     {
         $service = app(ProductionRunService::class);
         $author = User::factory()->create();
         $first = $this->drain($service->start([...B02SettingTest::input(), 'target_chapters' => 20, 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 10));
         ModelPrice::factory()->create(['model' => 'gpt-6.1-terra', 'currency' => 'CNY']);
-        app(NovelBudget::class)->set($first->novel_id, $author, '0.000001', 'CNY', '隔离验证预算拦截');
+        app(NovelBudget::class)->set($first->novel_id, $author, '0.000001', 'CNY', '隔离验证预算只记录');
         $logs = CostLog::count();
-        $run = $this->drain($service->extend($first->novel_id, $author, 2, null, '预算不足的续写', false));
-        // 第11章进入已生成章节的最后一卷，先要生成下一卷的章节大纲：预算在这次请求前就被拦下。
-        $this->assertSame(['failed', 'OUTLINE_STOPPED:budget_exhausted'], [$run->status, $run->error]);
-        $this->assertSame($logs, CostLog::count());
-        $this->assertStringContainsString('预算不足', ProductionFailure::describe($run->error, $run->step)['label']);
-        // 提高预算后显式恢复，从同一断点继续并完成两章。
-        app(NovelBudget::class)->set($first->novel_id, $author, '1000', 'CNY', '补足预算');
-        $run = $this->drain($service->retry($run->id, $author));
+        $run = $this->drain($service->extend($first->novel_id, $author, 2, null, '余额不足仍继续', false));
         $this->assertSame('completed', $run->status, $run->error ?? '');
         $this->assertSame(12, Novel::findOrFail($first->novel_id)->chapters_done);
+        $this->assertGreaterThan($logs, CostLog::count());
         $this->assertSame(0, CostLog::where('id', '>', $logs)->whereNull('reserved_cost')->count());
     }
 

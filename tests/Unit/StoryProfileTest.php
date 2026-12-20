@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\StoryProfile;
+use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
 /** 题材与文风的整理、渲染和正文要求。 */
@@ -43,9 +44,33 @@ class StoryProfileTest extends TestCase
         $this->assertStringContainsString('1. 示范一。', ContentExecutionContract::draftWriting(['story_profile' => $profile, 'sample_instruction' => true]));
         $this->assertStringNotContainsString('1. 示范一。', ContentExecutionContract::draftWriting(['story_profile' => $profile]));
         $this->assertStringContainsString('换一个开场地点', ContentExecutionContract::draftWriting(['scene_streak' => '开场地点「灯塔」配上收尾人物「工头」已经连续2章。本章换一个开场地点，或换掉收尾时在场的人。']));
+        $this->assertStringContainsString('文风强度：中。', $text);
         $this->assertStringContainsString('给读者的承诺是日子越过越红火。', $text);
         $this->assertStringContainsString('题材禁忌：受辱不反击。', $text);
         $this->assertSame(['name' => '泼辣', 'samples' => ['示范一。']], StoryProfile::bodyPayload($profile)['style']);
-        $this->assertSame('', StoryProfile::instructions(['version' => StoryProfile::VERSION]));
+        $this->assertSame('中', StoryProfile::bodyPayload($profile)['style_intensity']);
+        $this->assertSame("\n".StoryProfile::intensityLine([]), StoryProfile::instructions(['version' => StoryProfile::VERSION]));
+    }
+
+    /** 低少用句式和幽默，高要求文风特征反复出现，滑杆数字与档位对应。 */
+    public function test_intensity_changes_the_injected_style_rules(): void
+    {
+        $style = ['key' => 'x', 'name' => '泼辣', 'version' => 1, 'content' => StoryProfile::normalize('style', [
+            'narrator_attitude' => '大姐讲古', 'sentence_rhythm' => '短句抖包袱', 'humor_level' => 'high', 'humor_devices' => ['反差'], 'banned_words' => ['空气凝固'], 'samples' => ['示范一。'],
+        ])];
+        $low = StoryProfile::instructions(['style' => $style, 'style_intensity' => 'low']);
+        $high = StoryProfile::instructions(['style' => $style, 'style_intensity' => 2]);
+        $this->assertStringContainsString('少用这种文风的特殊句式', $low);
+        $this->assertStringContainsString('可以略带「大姐讲古」', $low);
+        $this->assertStringContainsString('不用这些词：空气凝固', $low);
+        $this->assertStringNotContainsString('幽默程度高', $low);
+        $this->assertStringContainsString('不要照着腔调写满', $low);
+        $this->assertStringContainsString('顶格执行', $high);
+        $this->assertStringContainsString('幽默程度高，手法以反差为主', $high);
+        $this->assertStringContainsString('以上每一条都要在对白和描写里反复出现', $high);
+        $this->assertStringContainsString('语气要贯穿对白和描写', $high);
+        $this->assertSame(['low', 'mid', 'high'], [StoryProfile::intensityKey(0), StoryProfile::intensityKey(1), StoryProfile::intensityKey('high')]);
+        $this->expectException(InvalidArgumentException::class);
+        StoryProfile::intensityKey('max');
     }
 }

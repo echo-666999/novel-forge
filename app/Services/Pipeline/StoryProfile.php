@@ -2,6 +2,7 @@
 
 namespace App\Services\Pipeline;
 
+use App\Models\Novel;
 use App\Models\StoryPreset;
 use InvalidArgumentException;
 
@@ -15,6 +16,19 @@ final class StoryProfile
 
     public const HUMOR_LEVELS = ['none' => '无', 'low' => '低', 'mid' => '中', 'high' => '高'];
 
+    /** 一本书的文风强度。滑杆三档，锁定前可改，锁定后随副本生效。 */
+    public const INTENSITIES = ['low' => '低', 'mid' => '中', 'high' => '高'];
+
+    /** 滑杆位置。0 低，1 中，2 高。 */
+    public const INTENSITY_POSITIONS = ['low' => 0, 'mid' => 1, 'high' => 2];
+
+    /** 按强度注入的语言约束。中是文风原文，低少用特征，高则顶格。 */
+    public const INTENSITY_RULES = [
+        'low' => '文风强度：低。少用这种文风的特殊句式、幽默和修辞，句子保持平常；对白可以少于文风建议的比例。禁用词仍然不用。不要为了像这种文风而加腔调。',
+        'mid' => '文风强度：中。口吻、句子节奏、对白比例、幽默和用词按文风写。禁用词不用。',
+        'high' => '文风强度：高。句式、节奏、幽默手法、情绪和用词都按文风顶格执行，对白和描写里都要能看出来，不要只在一两句里点一下。禁用词一个不用。',
+    ];
+
     /** 题材包字段：键为字段名，值为是否列表。 */
     public const GENRE_FIELDS = ['core_promise' => false, 'payoff_types' => true, 'beat_template' => false, 'world_rules_hints' => false, 'archetypes' => true, 'taboos' => true, 'default_style' => false, 'opening_checklist' => true];
 
@@ -26,7 +40,7 @@ final class StoryProfile
      * @param  list<string>  $elementKeys
      * @return array<string, mixed>|null
      */
-    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = [], ?string $eraKey = null): ?array
+    public static function freeze(?string $genreKey, ?string $styleKey, array $elementKeys = [], ?string $eraKey = null, mixed $intensity = 'mid'): ?array
     {
         $profile = [];
         foreach (['genre' => $genreKey, 'style' => $styleKey, 'era' => $eraKey] as $kind => $key) {
@@ -51,7 +65,11 @@ final class StoryProfile
             $profile['elements'] = $elements;
         }
 
-        return $profile === [] ? null : ['version' => self::VERSION, ...$profile];
+        if ($profile === []) {
+            return null;
+        }
+
+        return ['version' => self::VERSION, 'style_intensity' => self::intensityKey($intensity), ...$profile];
     }
 
     /** 校验并整理一份内容：只保留已知字段，文本去空白，列表去空项；爽点权重为0至100的整数。
@@ -152,6 +170,9 @@ final class StoryProfile
         if (isset($profile['style'])) {
             $payload['style'] = ['name' => $profile['style']['name'], 'samples' => $profile['style']['content']['samples']];
         }
+        if (isset($profile['style']) || isset($profile['style_intensity'])) {
+            $payload['style_intensity'] = self::INTENSITIES[self::intensityKey($profile['style_intensity'] ?? null)];
+        }
 
         return $payload;
     }
@@ -165,7 +186,8 @@ final class StoryProfile
     public static function polishIntent(array $profile): string
     {
         $style = $profile['style'] ?? null;
-        $how = ! is_array($style) ? '' : '按本书文风「'.$style['name'].'」润色：'.self::fragment($style['content']);
+        $intensity = self::intensityKey($profile['style_intensity'] ?? null);
+        $how = ! is_array($style) ? '' : '按本书文风「'.$style['name'].'」润色（'.self::INTENSITY_RULES[$intensity].'）：'.self::appliedFragment($style['content'], $intensity);
 
         return trim($how.'只改表达：去掉套话、空泛比喻和程式化小动作，句子长短交错，对白带出各人的腔调；不改事实、情节、人物关系、时间、数字和物件归属，不增删情节。');
     }
@@ -197,10 +219,17 @@ final class StoryProfile
      */
     public static function instructions(array $profile): string
     {
-        $text = '';
+        $intensity = self::intensityKey($profile['style_intensity'] ?? null);
+        $text = "\n".self::intensityLine($profile);
         if (isset($profile['style'])) {
-            $text .= "\n本书文风「".$profile['style']['name'].'」：'.self::fragment($profile['style']['content'])
-                .($profile['style']['content']['samples'] === [] ? '' : 'story_profile.style.samples是这种文风的示范段落，只学语气、节奏和用词，不照搬其中的人物、情节和句子。');
+            $samples = $profile['style']['content']['samples'] ?? [];
+            $sampleNote = match (true) {
+                $samples === [] => '',
+                $intensity === 'low' => '示范段落只供偶尔参照，不要照着腔调写满。',
+                $intensity === 'high' => '示范段落的语气要贯穿对白和描写，只学语气、节奏和用词，不照搬其中的人物、情节和句子。',
+                default => 'story_profile.style.samples是这种文风的示范段落，只学语气、节奏和用词，不照搬其中的人物、情节和句子。',
+            };
+            $text .= "\n本书文风「".$profile['style']['name'].'」：'.self::appliedFragment($profile['style']['content'], $intensity).$sampleNote;
         }
         if (isset($profile['genre'])) {
             $text .= "\n本书题材「".$profile['genre']['name'].'」：给读者的承诺是'.preg_replace('/。+$/u', '', $profile['genre']['content']['core_promise']).'。本章要让读者感到这个承诺在兑现或在蓄力。'
@@ -213,5 +242,63 @@ final class StoryProfile
         }
 
         return $text;
+    }
+
+    /** 文风强度一句。旧书和空值按中。滑杆数字 0、1、2 分别是低、中、高。 */
+    public static function intensityKey(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return 'mid';
+        }
+        if (is_string($value) && array_key_exists($value, self::INTENSITIES)) {
+            return $value;
+        }
+        if (is_int($value) || is_float($value) || (is_string($value) && is_numeric($value))) {
+            $key = array_search((int) round((float) $value), self::INTENSITY_POSITIONS, true);
+            if (is_string($key)) {
+                return $key;
+            }
+        }
+
+        throw new InvalidArgumentException('文风强度只能是低、中、高');
+    }
+
+    /** 滑杆用的位置。 */
+    public static function intensityPosition(mixed $value): int
+    {
+        return self::INTENSITY_POSITIONS[self::intensityKey($value)];
+    }
+
+    /** 文风强度约束。旧书没有这个字段时按中。 */
+    public static function intensityLine(array $profile): string
+    {
+        return self::INTENSITY_RULES[self::intensityKey($profile['style_intensity'] ?? null)];
+    }
+
+    /** 按强度取用文风字段。低只留一点口吻和禁用词；中、高用完整写法，高要求每条都反复出现。作者手写的要求始终保留。
+     * @param  array<string, mixed>  $style
+     */
+    public static function appliedFragment(array $style, string $intensity): string
+    {
+        $intensity = self::intensityKey($intensity);
+        if ($intensity === 'low' && ! filled($style['draft_fragment'] ?? null)) {
+            $style = [
+                'narrator_attitude' => filled($style['narrator_attitude'] ?? null) ? '可以略带「'.$style['narrator_attitude'].'」，句子仍以平常短句为主' : '',
+                'banned_words' => $style['banned_words'] ?? [],
+                'humor_level' => 'none',
+            ];
+        }
+        $text = self::fragment($style);
+
+        return $intensity === 'high' ? $text.'以上每一条都要在对白和描写里反复出现。' : $text;
+    }
+
+    /** 核心设定锁定前更换题材、文风和强度。已有确认快照时拒绝，避免正文和设定各说各的。 */
+    public static function retarget(Novel $novel, ?string $genreKey, ?string $styleKey, array $elementKeys, ?string $eraKey, mixed $intensity): void
+    {
+        if ($novel->settingConfirmations()->exists()) {
+            throw new InvalidArgumentException('核心设定已锁定，不能再改题材或文风');
+        }
+        $novel->update(['story_profile' => self::freeze($genreKey, $styleKey, $elementKeys, $eraKey, $intensity)]);
     }
 }

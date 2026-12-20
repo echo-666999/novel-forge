@@ -13,6 +13,7 @@ use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\ProductionRun;
+use App\Models\StoryPreset;
 use App\Models\User;
 use App\Services\Ai\CostForecast;
 use App\Services\Ai\ModelProfiles;
@@ -27,6 +28,7 @@ use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\StageModels;
+use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StoryStructure;
 use App\Settings\GeneralSettings;
 use BackedEnum;
@@ -176,7 +178,7 @@ class ViewNovel extends ViewRecord
                 }),
             // 调整未来预算：只影响之后的请求，历史费用与预留不改写，原因写入预算记录。
             Action::make('adjustBudget')->label('调整预算')->modalHeading('调整本书金额预算')
-                ->modalDescription(fn (): string => app(NovelBudget::class)->describe($this->getRecord()).' 清空金额即取消预算。设了预算后，所用模型必须已登记同币种单价，否则请求会在发送前被拒绝。')
+                ->modalDescription(fn (): string => app(NovelBudget::class)->describe($this->getRecord()).' 清空金额即取消预算。预算只记录花费，用完也不会拦住请求。')
                 ->fillForm(fn (): array => ['amount' => $this->getRecord()->budget_amount === null ? null : (string) $this->getRecord()->budget_amount, 'currency' => $this->getRecord()->budget_currency ?? 'CNY'])
                 ->schema([
                     TextInput::make('amount')->label('预算金额')->regex('/\A\d{1,12}(?:\.\d{1,8})?\z/'),
@@ -185,6 +187,32 @@ class ViewNovel extends ViewRecord
                 ])->action(function (array $data): void {
                     app(NovelBudget::class)->set($this->getRecord()->id, Filament::auth()->user(), $data['amount'] ?? null, $data['currency'], $data['reason']);
                     Notification::make()->success()->title('预算已更新')->body(app(NovelBudget::class)->describe($this->getRecord()->refresh()))->send();
+                }),
+            Action::make('retargetProfile')->label('调整题材与文风')->visible(fn (): bool => $this->getRecord()->settingConfirmations()->doesntExist())
+                ->modalHeading('锁定前调整题材与文风')
+                ->modalDescription('核心设定确认后不能再改。已经生成的设定稿不会自动重写；之后新的大纲和正文按这次选择。')
+                ->fillForm(fn (): array => [
+                    'genre_pack' => $this->getRecord()->story_profile['genre']['key'] ?? null,
+                    'style_preset' => $this->getRecord()->story_profile['style']['key'] ?? null,
+                    'story_elements' => array_column($this->getRecord()->story_profile['elements'] ?? [], 'key'),
+                    'era_preset' => $this->getRecord()->story_profile['era']['key'] ?? null,
+                    'style_intensity' => StoryProfile::intensityPosition($this->getRecord()->story_profile['style_intensity'] ?? 'mid'),
+                ])
+                ->schema([
+                    Select::make('genre_pack')->label('题材包')->options(fn (): array => StoryPreset::options('genre'))->native(false)->placeholder('不使用'),
+                    Select::make('style_preset')->label('文风')->options(fn (): array => StoryPreset::options('style'))->native(false)->required(),
+                    Select::make('story_elements')->label('叠加设定元素')->multiple()->maxItems(3)->options(fn (): array => StoryPreset::options('genre'))->native(false),
+                    Select::make('era_preset')->label('时代资料')->options(fn (): array => StoryPreset::options('era'))->native(false)->placeholder('不使用'),
+                    NovelForm::styleIntensity(),
+                ])->action(function (array $data): void {
+                    try {
+                        StoryProfile::retarget($this->getRecord(), $data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid');
+                    } catch (InvalidArgumentException $exception) {
+                        Notification::make()->danger()->title('题材与文风未改')->body($exception->getMessage())->send();
+
+                        return;
+                    }
+                    Notification::make()->success()->title('题材与文风已更新')->send();
                 }),
             // 评审严格度只影响之后新建的提交准备，进行中和已完成的准备沿用各自冻结的口径。
             Action::make('adjustReviewStrictness')->label('评审严格度')->modalHeading('调整提交评审严格度')

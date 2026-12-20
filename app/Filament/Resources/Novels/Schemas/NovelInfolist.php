@@ -19,6 +19,7 @@ use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\StageModels;
+use App\Services\Pipeline\StoryProfile;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
 use Filament\Infolists\Components\TextEntry;
@@ -99,7 +100,15 @@ class NovelInfolist
                                 ->visible(fn (Novel $record): bool => $record->generation_mode !== GenerationMode::SettingReal),
                             // 建书时冻结的文风与生产设置；模型、正文模型和评审严格度可在右上角“更多”里调整。
                             TextEntry::make('style_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
-                                ->state(fn (Novel $record): ?string => filled(data_get($record->story_profile, 'style.name')) ? '文风：'.data_get($record->story_profile, 'style.name') : null),
+                                ->state(function (Novel $record): ?string {
+                                    $name = data_get($record->story_profile, 'style.name');
+                                    if (! filled($name)) {
+                                        return null;
+                                    }
+                                    $intensity = StoryProfile::INTENSITIES[StoryProfile::intensityKey(data_get($record->story_profile, 'style_intensity'))];
+
+                                    return '文风：'.$name.' · '.$intensity;
+                                }),
                             TextEntry::make('model_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(fn (Novel $record): ?string => filled(data_get($record->generation_config, 'model')) ? StageModels::summary($record->generation_config) : null),
                             TextEntry::make('review_strictness')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (ReviewStrictness $state): string => '评审：'.$state->label()),

@@ -163,7 +163,7 @@ class FormalRevisions extends Page implements HasTable
                     TextInput::make('from')->label('起始章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(1)->required(),
                     TextInput::make('to')->label('结束章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(fn (): int => min(10, $this->getRecord()->chapters_done))->required(),
                     // 风格化润色：按本书冻结的文风预设填好修订意图，只改表达；事实由修订后的事实核对把关。
-                    Checkbox::make('style_polish')->label('按本书文风润色')->live()
+                    Checkbox::make('style_polish')->label('再去AI味')->live()
                         ->afterStateUpdated(fn (bool $state, Set $set) => $state ? $set('intent', $this->polishIntent()) : null)
                         ->helperText('自动填写修订意图：按本书文风改表达、去套话，不改事实；每章约2次请求。'),
                     Textarea::make('intent')->label('修订意图')->placeholder('例如：去掉反复出现的“按双人流程请小林到场”和清场倒计时式结尾')->required(),

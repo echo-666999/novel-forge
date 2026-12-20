@@ -38,6 +38,7 @@ class ManageGeneralSettingsTest extends TestCase
             'max_tokens_per_chapter' => 4000,
             'auto_revise_on_check_failure' => false,
             'max_execution_count' => 8,
+            'request_margin_ratio' => 0.2,
             'enable_fine_outline' => false,
             'default_target_chapters' => 30,
             'default_min_characters' => 2000,
@@ -77,7 +78,7 @@ class ManageGeneralSettingsTest extends TestCase
         app()->forgetInstance(GeneralSettings::class);
         $this->assertSame($values, app(GeneralSettings::class)->toArray());
         Livewire::test(ManageGeneralSettings::class)->assertSchemaStateSet($values);
-        $this->assertSame(19, DB::table('settings')->where('group', 'general')->count());
+        $this->assertSame(20, DB::table('settings')->where('group', 'general')->count());
     }
 
     #[DataProvider('invalidSettings')]
@@ -104,6 +105,8 @@ class ManageGeneralSettingsTest extends TestCase
             'fractional token budget' => ['max_tokens_per_chapter', 1.5],
             'token budget above cap' => ['max_tokens_per_chapter', 8193],
             'zero execution count' => ['max_execution_count', 0],
+            'negative request margin' => ['request_margin_ratio', -0.1],
+            'request margin above one' => ['request_margin_ratio', 1.5],
             'fractional execution count' => ['max_execution_count', 1.5],
             'zero default chapters' => ['default_target_chapters', 0],
             'max below min characters' => ['default_max_characters', 100],
@@ -136,7 +139,7 @@ class ManageGeneralSettingsTest extends TestCase
         $settings = app(GeneralSettings::class);
         $this->assertSame('existing-model', $settings->default_model);
         $this->assertSame(0.7, $settings->temperature);
-        $this->assertSame(19, DB::table('settings')->where('group', 'general')->count());
+        $this->assertSame(20, DB::table('settings')->where('group', 'general')->count());
     }
 
     /** 原重试次数按 0 与非 0 转为开关，行为不变；回滚还原为次数。 */
@@ -170,6 +173,6 @@ class ManageGeneralSettingsTest extends TestCase
         app()->forgetInstance(GeneralSettings::class);
         $this->assertSame(4000, app(GeneralSettings::class)->max_tokens_per_chapter);
         $this->assertSame(100, app(GeneralSettings::class)->max_execution_count);
-        $this->assertSame(19, DB::table('settings')->where('group', 'general')->count());
+        $this->assertSame(20, DB::table('settings')->where('group', 'general')->count());
     }
 }

@@ -23,6 +23,9 @@ class GeneralSettings extends BaseSettings
     /** 新书创建时的执行次数上限。 */
     public int $max_execution_count = 100;
 
+    /** 请求余量比例。0.2 表示输出 Token 和章节请求空位再留 20%，不超过该步骤原有天花板。 */
+    public float $request_margin_ratio = 0.2;
+
     public bool $enable_fine_outline = true;
 
     /** 新建小说表单的默认目标章数。 */

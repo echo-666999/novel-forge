@@ -110,7 +110,7 @@ final class AiTextGenerationService
                 'schema_hash' => PlanningJson::hash($schema)];
         }
         // 必须在调用前写入数据库；写入失败直接停止，避免产生没有本地记录的费用。
-        // 设了预算的书在同一事务内锁定小说并预留本次上限金额，超出时在发送前拒绝。
+        // 设了预算且登记了同币种单价时，在同一事务内记下本次上限金额。超出预算仍发送。
         $inputEstimate = mb_strlen($prompt) + mb_strlen((string) data_get($parameters, 'prompt_audit.system_prompt', ''));
         $log = DB::transaction(fn (): CostLog => $this->createPendingLog($mode, $provider, $model, $novelId, $novelStageId, $options, $promptVersion, $prompt, $parameters,
             $mode === 'real' && $novelId !== null ? app(NovelBudget::class)->reserve($novelId, $model, $inputEstimate, $options->maxOutputTokens) : null));

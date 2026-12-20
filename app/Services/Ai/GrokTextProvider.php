@@ -45,6 +45,7 @@ final class GrokTextProvider implements TextProvider
                 $options->outlineRange !== null => new OutlineGenerationAgent($options),
                 $options->structuredSetting => new SettingGenerationAgent($options),
                 $options->productionAssistant => new ProductionAssistantAgent,
+                $options->styleSamples => new StyleSamplesAgent,
                 default => new TextGenerationAgent,
             };
             $response = $agent->prompt($prompt, provider: 'xai', model: $model, timeout: $options->timeoutSeconds);

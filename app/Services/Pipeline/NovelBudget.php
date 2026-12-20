@@ -5,12 +5,11 @@ namespace App\Services\Pipeline;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\User;
-use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\ModelPrices;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
-/** 按书金额预算：请求前按单价上限预留，已花＋在途预留＋本次预留超过预算时在发送前拒绝。全程使用十进制字符串。 */
+/** 按书金额预算：只估算和记录，不拦截请求。有同币种单价时记下本次预留，超出预算或没有单价仍发送。全程使用十进制字符串。 */
 final class NovelBudget
 {
     /** 达到预算的这一比例时显示预警。 */
@@ -55,7 +54,7 @@ final class NovelBudget
         if ($s['budget'] === null) {
             return '未设预算：请求不受金额限制，只受执行次数上限约束。'.($s['unknown'] > 0 ? '有'.$s['unknown'].'次请求金额未知（未登记单价），不代表免费。' : '');
         }
-        $label = ['normal' => '正常', 'warning' => '已用超过80%', 'exhausted' => '预算已用完，新请求会在发送前被拒绝'][$s['state']];
+        $label = ['normal' => '正常', 'warning' => '已用超过80%', 'exhausted' => '已超出预算，请求仍会发送，这里只记录'][$s['state']];
 
         return '预算 '.self::money($s['budget'], $s['currency']).'，已花 '.self::money($s['spent'], $s['currency']).'，在途预留 '.self::money($s['reserved'], $s['currency'])
             .'，剩余 '.self::money($s['remaining'], $s['currency']).'（'.$label.'）。'.($s['unknown'] > 0 ? '另有'.$s['unknown'].'次请求金额未知，未计入。' : '');
@@ -79,10 +78,8 @@ final class NovelBudget
         });
     }
 
-    /** 在写入待返回记录的同一事务中调用：锁定小说，按单价上限计算本次预留，超出剩余预算时拒绝，尚未发送任何请求。
-     * @return array{amount: string, currency: string}|null 未设预算时返回空
-     *
-     * @throws AiGenerationException
+    /** 在写入待返回记录的同一事务中调用：有同币种单价时记下本次上限金额，供费用明细对照。超出预算或不登记单价都不拒绝。
+     * @return array{amount: string, currency: string}|null 未设预算或无法计价时返回空
      */
     public function reserve(int $novelId, string $model, int $inputTokens, int $maxOutputTokens): ?array
     {
@@ -92,14 +89,10 @@ final class NovelBudget
         }
         $price = app(ModelPrices::class)->current($model);
         if ($price === null || ($price['currency'] ?? null) !== $novel->budget_currency) {
-            throw new AiGenerationException('本书设了'.$novel->budget_currency.'预算，但模型'.$model.'没有登记同币种单价，无法按预算控制，尚未发送请求。', 'budget_price_unknown', 'failed');
+            return null;
         }
         $rates = ModelPrices::ceilingRates($price, $inputTokens);
         $amount = bcadd(bcdiv(bcadd(bcmul((string) $inputTokens, $rates['input'], 8), bcmul((string) $maxOutputTokens, $rates['output'], 8), 8), '1000000', 10), '0.000000005', 8);
-        $summary = $this->summary($novel);
-        if (bccomp($amount, $summary['remaining'], 8) > 0) {
-            throw new AiGenerationException('预算不足：本次请求最多需要'.self::money($amount, $novel->budget_currency).'，剩余'.self::money($summary['remaining'], $novel->budget_currency).'，尚未发送请求。', 'budget_exhausted', 'failed');
-        }
 
         return ['amount' => $amount, 'currency' => $novel->budget_currency];
     }

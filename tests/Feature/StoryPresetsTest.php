@@ -6,6 +6,7 @@ use App\Filament\Pages\ManageStoryPresets;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Models\CostLog;
 use App\Models\Novel;
+use App\Models\NovelSettingConfirmation;
 use App\Models\StoryPreset;
 use App\Models\User;
 use App\Services\Pipeline\CreateNovelService;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -46,7 +48,8 @@ class StoryPresetsTest extends TestCase
     protected function tearDown(): void
     {
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
-        DB::table('novels')->update(['generation_mode' => 'simulation']);
+        DB::table('novel_setting_confirmations')->delete();
+        DB::table('novels')->update(['generation_mode' => 'simulation', 'creative_brief' => null]);
         parent::tearDown();
     }
 
@@ -59,11 +62,11 @@ class StoryPresetsTest extends TestCase
             'chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500], ...$extra];
     }
 
-    /** 迁移带上六个内置题材包和六个内置文风，避开现实生活与现实悬疑。 */
+    /** 迁移带上原有六个题材包和文风，并在其后追加内置目录；避开现实生活与现实悬疑。 */
     public function test_builtin_presets_are_seeded(): void
     {
-        $this->assertSame(['era', 'rebirth', 'transmigration', 'history', 'alt_history', 'xuanhuan'], array_keys(StoryPreset::options('genre')));
-        $this->assertSame(['humorous', 'rigorous', 'colloquial', 'passionate', 'sweet', 'classical'], array_keys(StoryPreset::options('style')));
+        $this->assertSame(['era', 'rebirth', 'transmigration', 'history', 'alt_history', 'xuanhuan', 'xianxia', 'urban', 'scifi', 'suspense', 'game', 'military', 'ancient_romance', 'modern_romance', 'quick_transmigration', 'heroine', 'system', 'farming', 'rules_horror', 'infinite', 'checkin', 'space', 'livestream', 'upgrade', 'invincible'], array_keys(StoryPreset::options('genre')));
+        $this->assertSame(['humorous', 'rigorous', 'colloquial', 'passionate', 'sweet', 'classical', 'shuangwen', 'plain', 'seasoned', 'plain_narration', 'ornate', 'literary', 'strategic', 'chuunibyou'], array_keys(StoryPreset::options('style')));
         foreach (StoryPreset::all() as $preset) {
             $this->assertSame($preset->content, StoryProfile::normalize($preset->kind, $preset->content), $preset->key.'的内置内容应已是规范结构');
         }
@@ -118,6 +121,34 @@ class StoryPresetsTest extends TestCase
         $this->assertSame(0, Novel::count());
     }
 
+    /** 锁定核心设定前可以改题材、文风和强度；文风参考片段随补充要求保存。确认后拒绝再改。 */
+    public function test_profile_can_change_until_the_setting_is_confirmed(): void
+    {
+        $novel = app(CreateNovelService::class)->createAndStart($this->input([
+            'genre_pack' => 'era', 'style_preset' => 'colloquial', 'style_intensity' => 'low',
+            'creative_brief' => ['style_sample' => '她把伞往旁边一偏，自己半边肩膀湿了。'],
+        ]))->novel;
+        $this->assertSame('low', $novel->story_profile['style_intensity']);
+        $this->assertSame('她把伞往旁边一偏，自己半边肩膀湿了。', $novel->creative_brief['style_sample']);
+        StoryProfile::retarget($novel, 'xuanhuan', 'passionate', ['rebirth'], null, 'high');
+        $profile = $novel->fresh()->story_profile;
+        $this->assertSame(['xuanhuan', 'passionate', 'high'], [$profile['genre']['key'], $profile['style']['key'], $profile['style_intensity']]);
+        $this->assertSame(['rebirth'], array_column($profile['elements'], 'key'));
+        NovelSettingConfirmation::factory()->create(['novel_id' => $novel->id]);
+        $this->expectException(InvalidArgumentException::class);
+        StoryProfile::retarget($novel->fresh(), 'era', 'colloquial', [], null, 'mid');
+    }
+
+    /** 建书滑杆停在高时，冻结的文风强度是 high，并带上顶格约束。 */
+    public function test_wizard_slider_stores_high_intensity(): void
+    {
+        Livewire::test(CreateNovel::class)->fillForm($this->input())->assertFormFieldExists('style_intensity')->set('data.style_intensity', 2)
+            ->call('create')->assertHasNoFormErrors();
+        $profile = Novel::sole()->story_profile;
+        $this->assertSame('high', $profile['style_intensity']);
+        $this->assertStringContainsString('顶格执行', StoryProfile::instructions($profile));
+    }
+
     /** 向导选题材包后自动带出推荐文风，建书后两者都冻结。 */
     public function test_wizard_suggests_style_from_genre(): void
     {
@@ -161,6 +192,10 @@ class StoryPresetsTest extends TestCase
         $this->assertStringStartsWith('老周把秤砣', $samples[0]);
         $this->assertSame(2, $preset->fresh()->version);
         $this->assertSame('style-samples-v1', CostLog::sole()->prompt_version);
-        Http::assertSentCount(1);
+        Http::assertSent(function ($request): bool {
+            $payload = json_encode($request->data(), JSON_UNESCAPED_UNICODE);
+
+            return $request['max_output_tokens'] === 2048 && str_contains((string) $payload, '三段原创示范');
+        });
     }
 }

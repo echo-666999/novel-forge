@@ -30,7 +30,7 @@ use Livewire\Livewire;
 use LogicException;
 use Tests\TestCase;
 
-/** O4：单价登记、按书预算的请求前预留与拦截、费用区间估算、补充创作要求进入冻结输入。全部使用隔离的假响应，不发真实请求。 */
+/** O4：单价登记、按书预算只记录不拦截、费用区间估算、补充创作要求进入冻结输入。全部使用隔离的假响应，不发真实请求。 */
 class BudgetAndPricingTest extends TestCase
 {
     use DatabaseMigrations;
@@ -74,21 +74,18 @@ class BudgetAndPricingTest extends TestCase
         Http::fake(['https://api.openai.com/v1/responses' => Http::response(B02SettingTest::response('收到'))]);
     }
 
-    /** 余额不足时在发送前拒绝：没有请求、没有费用记录。 */
-    public function test_budget_blocks_request_before_sending(): void
+    /** 余额不足仍发送请求，并记下按单价算出的上限金额，供费用明细对照。 */
+    public function test_budget_records_overrun_and_still_sends(): void
     {
         $this->price();
         $this->fakeProvider();
         $novel = Novel::factory()->create(['budget_amount' => '0.0001', 'budget_currency' => 'CNY']);
-        try {
-            app(AiTextGenerationService::class)->generate('请只回复收到', 'real', 'gpt-4.1-mini', $novel->id);
-            $this->fail('预算不足必须拒绝');
-        } catch (AiGenerationException $exception) {
-            $this->assertSame('budget_exhausted', $exception->category);
-            $this->assertNull($exception->costLogId);
-        }
-        $this->assertSame(0, CostLog::count());
-        Http::assertNothingSent();
+        $log = app(AiTextGenerationService::class)->generate('请只回复收到', 'real', 'gpt-4.1-mini', $novel->id);
+        $this->assertSame('succeeded', $log->status);
+        $this->assertSame('0.00026200', $log->reserved_cost);
+        $this->assertSame(1, CostLog::count());
+        Http::assertSentCount(1);
+        $this->assertSame('exhausted', app(NovelBudget::class)->summary($novel->fresh())['state']);
     }
 
     /** 余额充足时预留上限、按登记单价结算，预算摘要计入实际估算。 */
@@ -109,21 +106,18 @@ class BudgetAndPricingTest extends TestCase
         $this->assertSame(['0.00098000', '0.00000000', '0.99902000', 'normal'], [$summary['spent'], $summary['reserved'], $summary['remaining'], $summary['state']]);
     }
 
-    /** 设了预算但模型没有登记同币种单价时拒绝，避免无法控制的花费。 */
-    public function test_budget_without_matching_price_is_blocked(): void
+    /** 设了预算但没有同币种单价时仍发送，费用记为未知，不预留金额。 */
+    public function test_budget_without_matching_price_still_sends(): void
     {
         $this->fakeProvider();
         $novel = Novel::factory()->create(['budget_amount' => '100', 'budget_currency' => 'USD']);
         $this->price();
-        try {
-            app(AiTextGenerationService::class)->generate('请只回复收到', 'real', 'gpt-4.1-mini', $novel->id);
-            $this->fail('缺少同币种单价必须拒绝');
-        } catch (AiGenerationException $exception) {
-            $this->assertSame('budget_price_unknown', $exception->category);
-            $this->assertStringContainsString('尚未发送请求', $exception->getMessage());
-        }
-        $this->assertSame(0, CostLog::count());
-        Http::assertNothingSent();
+        $log = app(AiTextGenerationService::class)->generate('请只回复收到', 'real', 'gpt-4.1-mini', $novel->id);
+        $this->assertSame('succeeded', $log->status);
+        $this->assertNull($log->reserved_cost);
+        $this->assertNull($log->reserved_currency);
+        $this->assertSame(1, CostLog::count());
+        Http::assertSentCount(1);
     }
 
     /** 未设预算的书保持原行为：不预留，未登记单价时金额为未知。 */

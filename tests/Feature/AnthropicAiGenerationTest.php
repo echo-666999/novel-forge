@@ -65,7 +65,7 @@ class AnthropicAiGenerationTest extends TestCase
             $this->assertSame('pending', CostLog::sole()->status);
             $this->assertSame('sk-ant-test-secret', $request->header('x-api-key')[0]);
             $this->assertSame('claude-sonnet-5-5', $request['model']);
-            $this->assertSame(4096, $request['max_tokens']);
+            $this->assertSame(4916, $request['max_tokens']);
             $this->assertSame('json_schema', $request['output_config']['format']['type']);
             $this->assertSame('low', $request['output_config']['effort']);
             $this->assertArrayNotHasKey('temperature', $request->data());

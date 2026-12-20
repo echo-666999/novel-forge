@@ -24,7 +24,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false, public bool $styleSamples = false) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -133,7 +133,7 @@ final readonly class TextRequestOptions
 
         $thinkingReview = $purpose === 'review' && ($context['deepseek_reasoning_effort'] ?? null) === 'low';
 
-        return new self($thinkingReview ? 16384 : ($purpose === 'review' ? 4096 : 8192), $thinkingReview ? self::EXTENDED_TIMEOUT_SECONDS : 180, 0.0, false, submissionPurpose: $purpose, submissionContext: $context);
+        return new self($thinkingReview ? 16384 : ($purpose === 'review' ? RequestMargin::tokens(4096, 8192) : 8192), $thinkingReview ? self::EXTENDED_TIMEOUT_SECONDS : 180, 0.0, false, submissionPurpose: $purpose, submissionContext: $context);
     }
 
     /** 新旧协议选项隔离；统一执行器显式冻结版本并稳定JSONB目录顺序。 */
@@ -151,7 +151,7 @@ final readonly class TextRequestOptions
         }
         $context['version'] = ContentExecutionContract::VERSION;
 
-        return new self(($step === 'fine' || $step === 'check') && ! $repairThinking ? 4096 : $bodyTokens, $repairThinking && $bodyTokens > 8192 ? self::EXTENDED_TIMEOUT_SECONDS : 180, $step === 'check' ? 0.0 : $temperature, false, null, $step, $context);
+        return new self(($step === 'fine' || $step === 'check') && ! $repairThinking ? RequestMargin::tokens(4096, 8192) : $bodyTokens, $repairThinking && $bodyTokens > 8192 ? self::EXTENDED_TIMEOUT_SECONDS : 180, $step === 'check' ? 0.0 : $temperature, false, null, $step, $context);
     }
 
     /** 正文请求的版本固定，不再根据已退役的策略字段推测版本。 */
@@ -160,10 +160,10 @@ final readonly class TextRequestOptions
         return ContentExecutionContract::VERSION;
     }
 
-    /** 文风示范段落：无结构的单次短文本请求，用于后台让模型起草示范段落，作者再改。 */
+    /** 文风示范段落：单独的短文本代理，输出上限 2048。连通测试的 128 写不完三段。 */
     public static function styleSamples(): self
     {
-        return new self(2048, 120, 0.9, false);
+        return new self(2048, 120, 0.9, false, styleSamples: true);
     }
 
     /** 保持 A03 短文本连通验证的原有行为。 */
@@ -218,7 +218,7 @@ final readonly class TextRequestOptions
             throw new InvalidArgumentException('摘要参数不合法');
         }
 
-        return new self(4096, 180, 0.2, false, storySummary: ['scope' => $scope, 'start' => (int) $range['start'], 'end' => (int) $range['end'], 'title' => (string) ($range['title'] ?? '')]);
+        return new self(RequestMargin::tokens(4096, 8192), 180, 0.2, false, storySummary: ['scope' => $scope, 'start' => (int) $range['start'], 'end' => (int) $range['end'], 'title' => (string) ($range['title'] ?? '')]);
     }
 
     /** 冻结一卷复盘的范围。 */
@@ -228,7 +228,7 @@ final readonly class TextRequestOptions
             throw new InvalidArgumentException('卷复盘范围不合法');
         }
 
-        return new self(4096, 180, 0.2, false, volumeReview: ['start' => $start, 'end' => $end]);
+        return new self(RequestMargin::tokens(4096, 8192), 180, 0.2, false, volumeReview: ['start' => $start, 'end' => $end]);
     }
 
     /** 扩展人物卡每张约多一倍字段，输出上限与等待时间相应放宽，仍小于设定任务的执行时限。 */
@@ -246,7 +246,7 @@ final readonly class TextRequestOptions
             throw new InvalidArgumentException('设定输出上限不合法');
         }
 
-        return new self($cards ? ($maxOutputTokens ?? 8192) : 4096, $cards ? ($timeoutSeconds ?? 80) : 45, $temperature, true);
+        return new self($cards ? ($maxOutputTokens ?? 8192) : RequestMargin::tokens(4096, 8192), $cards ? ($timeoutSeconds ?? 80) : 45, $temperature, true);
     }
 
     /** 新书设定请求的等待时间（扩展人物卡）。 */

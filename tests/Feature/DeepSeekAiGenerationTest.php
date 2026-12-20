@@ -73,7 +73,7 @@ class DeepSeekAiGenerationTest extends TestCase
             $this->assertSame('json_object', $request['text']['format']['type']);
             $this->assertStringContainsString('JSON Schema', $request['instructions']);
             $this->assertSame(['effort' => 'none'], $request['reasoning']);
-            $this->assertSame(4096, $request['max_output_tokens']);
+            $this->assertSame(4916, $request['max_output_tokens']);
             $this->assertFalse($request['store']);
             $this->assertSame('system', $request['input'][0]['role']);
             $this->assertStringContainsString('"properties"', $request['instructions']);

@@ -25,7 +25,7 @@ use Throwable;
 final class CreateNovelService
 {
     /** 补充创作要求的字段与中文名称。 */
-    public const BRIEF_FIELDS = ['target_readers' => '目标读者', 'selling_points' => '核心卖点', 'forbidden_content' => '禁用内容', 'style' => '文风', 'ending_preference' => '结局偏好'];
+    public const BRIEF_FIELDS = ['target_readers' => '目标读者', 'selling_points' => '核心卖点', 'forbidden_content' => '禁用内容', 'style' => '文风', 'style_sample' => '文风参考片段', 'ending_preference' => '结局偏好'];
 
     /** 校验业务字段，先提交小说，再投递 Redis；投递失败仍保留原始创意。
      * @param  array<string, mixed>  $input
@@ -52,6 +52,7 @@ final class CreateNovelService
             'review_strictness' => ['nullable', 'in:loose,standard,strict'],
             'genre_pack' => ['nullable', 'string', 'max:64'],
             'style_preset' => ['nullable', 'string', 'max:64'],
+            'style_intensity' => ['nullable'],
             'era_preset' => ['nullable', 'string', 'max:64'],
             'story_elements' => ['nullable', 'array', 'max:3'],
             'draft_model' => ['nullable', 'string', 'max:128'],
@@ -70,9 +71,10 @@ final class CreateNovelService
             ...collect(self::BRIEF_FIELDS)->mapWithKeys(fn (string $label, string $key): array => ['creative_brief.'.$key => $label])->all(),
         ])->validate();
         try {
-            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null);
+            $profile = StoryProfile::freeze($data['genre_pack'] ?? null, $data['style_preset'] ?? null, array_values($data['story_elements'] ?? []), $data['era_preset'] ?? null, $data['style_intensity'] ?? 'mid');
         } catch (InvalidArgumentException $exception) {
-            throw ValidationException::withMessages(['genre_pack' => $exception->getMessage()]);
+            $field = str_contains($exception->getMessage(), '文风强度') ? 'style_intensity' : 'genre_pack';
+            throw ValidationException::withMessages([$field => $exception->getMessage()]);
         }
         $brief = array_filter(array_map(fn ($value): string => trim((string) $value), $data['creative_brief'] ?? []), fn (string $value): bool => $value !== '');
         $budget = filled($data['budget_amount'] ?? null) ? (string) $data['budget_amount'] : null;

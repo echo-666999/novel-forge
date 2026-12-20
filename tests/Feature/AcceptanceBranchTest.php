@@ -195,7 +195,7 @@ class AcceptanceBranchTest extends B04ExecutionTest
         $check = TextRequestOptions::executionChapter('check', 0, [...$context, 'accepted_branch_continuation' => true], 16384);
         $this->assertSame(16384, $check->maxOutputTokens);
         $ordinary = TextRequestOptions::executionChapter('check', 0, ['anchors' => [], 'rules' => [], 'findings' => []]);
-        $this->assertSame(4096, $ordinary->maxOutputTokens);
+        $this->assertSame(4916, $ordinary->maxOutputTokens);
         unset($context['draft_repair_slot']);
         $draft = TextRequestOptions::executionChapter('draft', 0, [...$context, 'accepted_branch_continuation' => true], 16384);
         $this->assertSame(16384, $draft->maxOutputTokens);
@@ -211,7 +211,7 @@ class AcceptanceBranchTest extends B04ExecutionTest
         $this->assertSame(32768, $fine->maxOutputTokens);
         $this->assertSame(300, $fine->timeoutSeconds);
         $plainFine = TextRequestOptions::executionChapter('fine', 0, ['anchors' => [], 'rules' => [], 'findings' => []]);
-        $this->assertSame(4096, $plainFine->maxOutputTokens);
+        $this->assertSame(4916, $plainFine->maxOutputTokens);
         $this->assertSame(180, $plainFine->timeoutSeconds);
         try {
             TextRequestOptions::executionChapter('fine', 0, ['anchors' => [], 'rules' => [], 'findings' => [], 'deepseek_reasoning_effort' => 'low', 'extended_output' => true], 32769);

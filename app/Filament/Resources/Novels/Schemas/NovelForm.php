@@ -10,9 +10,12 @@ use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\OutlineGenerationService;
 use App\Services\Pipeline\StageModels;
+use App\Services\Pipeline\StoryProfile;
 use App\Settings\GeneralSettings;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\Slider;
+use Filament\Forms\Components\Slider\Enums\PipsMode;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Grid;
@@ -21,6 +24,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Components\Wizard\Step;
+use Filament\Support\RawJs;
 
 /** 建书向导：创意输入 → 篇幅 → 生产方式 → 确认启动。运行字段不进入作者输入，模拟流程只保留给命令行自检。 */
 class NovelForm
@@ -30,6 +34,7 @@ class NovelForm
         'target_readers' => '例如：喜欢现实题材、节奏偏慢的成年读者', 'selling_points' => '例如：小镇修复手艺与人情冲突',
         'forbidden_content' => '例如：不写穿越、不写重生、不出现血腥描写', 'style' => '例如：克制、生活化，对白多于旁白',
         'ending_preference' => '例如：开放式结局，但主线冲突必须解决',
+        'style_sample' => '贴一段你自己的文字，只学语气和节奏，不要照搬情节',
     ];
 
     /** 预算币种选项，通用设置的默认币种共用。 */
@@ -44,6 +49,21 @@ class NovelForm
 
     /** 没有题材包推荐时的默认文风。 */
     public const DEFAULT_STYLE = 'colloquial';
+
+    /** 文风强度滑杆：低、中、高三档。提交时写成 low、mid、high。 */
+    public static function styleIntensity(): Slider
+    {
+        $labels = <<<'JS'
+            function (value) {
+                return ({0: '低', 1: '中', 2: '高'})[value] ?? ''
+            }
+        JS;
+
+        return Slider::make('style_intensity')->label('文风强度')->range(0, 2)->step(1)->default(StoryProfile::intensityPosition('mid'))
+            ->decimalPlaces(0)->tooltips(RawJs::make($labels))->pips(PipsMode::Values)->pipsValues([0, 1, 2])->pipsFormatter(RawJs::make($labels))
+            ->helperText('低少用文风的句式和修辞，中按文风写，高则口吻、节奏和禁用词都顶格。锁定核心设定前还能改。')
+            ->dehydrateStateUsing(fn (mixed $state): string => StoryProfile::intensityKey($state));
+    }
 
     /** 向导的四个步骤。
      * @return list<Step>
@@ -71,6 +91,7 @@ class NovelForm
                         ->helperText('默认口语化；选题材包后自动带出推荐文风，可以改。'),
                     TextInput::make('genre')->label('题材补充（可选）')->maxLength(255)->placeholder('例如：年代·重生·美食')
                         ->helperText('不填时用题材包名称。'),
+                    self::styleIntensity()->columnSpanFull(),
                 ]),
                 // 一本书只有一个主题材包；创意里另有重生、穿越等设定时，勾选为叠加元素，其世界规则、禁忌和开篇必备交代一并冻结。
                 Select::make('story_elements')->label('叠加设定元素（可选）')->multiple()->maxItems(3)->native(false)
@@ -95,7 +116,7 @@ class NovelForm
                 self::integerField('chapter_length_policy.max_characters', '每章字数上限', app(GeneralSettings::class)->default_max_characters)->suffix('字')
                     ->gte('chapter_length_policy.min_characters'),
                 TextInput::make('budget_amount')->label('本书金额预算（可选）')->regex('/\A\d{1,12}(?:\.\d{1,8})?\z/')->live(onBlur: true)
-                    ->helperText('设了预算后，每次请求前按单价上限预留，余额不足时在发送前停下。需要先在“模型单价”登记所用模型的单价。')->columnSpan(2),
+                    ->helperText('可选。只用来对照花费，余额用完或没登记单价都不会拦住请求。')->columnSpan(2),
                 Select::make('budget_currency')->label('币种')->options(self::CURRENCIES)->default(fn (): string => app(GeneralSettings::class)->default_budget_currency)->native(false)->requiredWith('budget_amount'),
             ]),
             Step::make('生产方式')->schema([
@@ -135,6 +156,7 @@ class NovelForm
             ['label' => '篇幅', 'value' => $chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字'],
             ['label' => '题材', 'value' => StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包'],
             ['label' => '文风', 'value' => StoryPreset::options('style')[$get('style_preset')] ?? '未选文风'],
+            ['label' => '文风强度', 'value' => StoryProfile::INTENSITIES[StoryProfile::intensityKey($get('style_intensity'))]],
         ];
         if (filled($get('genre'))) {
             $book[] = ['label' => '题材补充', 'value' => (string) $get('genre')];

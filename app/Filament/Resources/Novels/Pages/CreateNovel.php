@@ -10,6 +10,7 @@ use App\Models\ProductionRun;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\StageModels;
+use App\Services\Pipeline\StoryProfile;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
@@ -59,6 +60,7 @@ class CreateNovel extends CreateRecord
             'review_strictness' => $source->review_strictness->value,
             'genre_pack' => $source->story_profile['genre']['key'] ?? null,
             'style_preset' => $source->story_profile['style']['key'] ?? null,
+            'style_intensity' => StoryProfile::intensityPosition($source->story_profile['style_intensity'] ?? 'mid'),
             'story_elements' => array_column($source->story_profile['elements'] ?? [], 'key'),
             'era_preset' => $source->story_profile['era']['key'] ?? null,
             'stage_models' => StageModels::configured($source->generation_config),

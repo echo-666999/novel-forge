@@ -76,6 +76,14 @@ class ManageGeneralSettings extends SettingsPage
                             ->minValue(1)
                             ->helperText('新建小说时的初始执行次数上限，之后可在生成弹窗或续写授权中追加；不影响已有小说。')
                             ->required(),
+                        TextInput::make('request_margin_ratio')
+                            ->label('请求余量')
+                            ->numeric()
+                            ->step('0.05')
+                            ->minValue(0)
+                            ->maxValue(1)
+                            ->helperText('0～1。0.2 表示细纲、检查、设定等 4096 Token 的请求再留 20%，不超过该步骤原来的上限。章节请求额度同样至少留出这个比例的空位。')
+                            ->required(),
                     ]),
                 Section::make('流程开关')
                     ->columns(2)
