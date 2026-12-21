@@ -55,18 +55,45 @@ class NovelForm
     /** 没有题材包推荐时的默认文风。 */
     public const DEFAULT_STYLE = 'colloquial';
 
-    /** 文风强度滑杆：低、中、高三档。提交时写成 low、mid、high。 */
+    /** 文风强度滑杆。轨道按住可拖，方向键每次挪一截，保存时归到最近的低、中、高。刻度只写表达式，$value 由滑杆传入。 */
     public static function styleIntensity(): Slider
     {
         $labels = <<<'JS'
-            function (value) {
-                return ({0: '低', 1: '中', 2: '高'})[value] ?? ''
-            }
+            ({0: '低', 1: '中', 2: '高'})[Math.round($value)] ?? ''
+        JS;
+        $drag = <<<'JS'
+            if ($event.button !== 0 || !slider || $el._styleDrag || $event.target.closest('.noUi-handle')) return;
+            const base = $el.querySelector('.noUi-base');
+            const bounds = $el.querySelector('.noUi-handle');
+            if (!base || !bounds) return;
+            $el._styleDrag = true;
+            const sliderApi = slider;
+            const data = $data;
+            const place = (event) => {
+                const rect = base.getBoundingClientRect();
+                const span = rect.width || 1;
+                const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / span));
+                const min = Number(bounds.getAttribute('aria-valuemin'));
+                const max = Number(bounds.getAttribute('aria-valuemax'));
+                sliderApi.set(min + (ratio * (max - min)), false);
+            };
+            const stop = () => {
+                $el._styleDrag = false;
+                window.removeEventListener('pointermove', place);
+                window.removeEventListener('pointerup', stop);
+                window.removeEventListener('pointercancel', stop);
+                data.state = Number(sliderApi.get());
+            };
+            window.addEventListener('pointermove', place);
+            window.addEventListener('pointerup', stop);
+            window.addEventListener('pointercancel', stop);
+            place($event);
         JS;
 
-        return Slider::make('style_intensity')->label('文风强度')->range(0, 2)->step(1)->default(StoryProfile::intensityPosition('mid'))
-            ->decimalPlaces(0)->tooltips(RawJs::make($labels))->pips(PipsMode::Values)->pipsValues([0, 1, 2])->pipsFormatter(RawJs::make($labels))
-            ->helperText('低少用文风的句式和修辞，中按文风写，高则口吻、节奏和禁用词都顶格。锁定核心设定前还能改。')
+        return Slider::make('style_intensity')->label('文风强度')->range(0, 2)->default(StoryProfile::intensityPosition('mid'))
+            ->behavior(null)->extraAlpineAttributes(['x-on:pointerdown' => $drag])
+            ->tooltips(RawJs::make($labels))->pips(PipsMode::Values)->pipsValues([0, 1, 2])->pipsFormatter(RawJs::make($labels))
+            ->helperText('可以拖动，方向键每次挪一截。保存时归到最近的一档：低少用文风的句式和修辞，中按文风写，高则口吻、节奏和禁用词都顶格。锁定核心设定前还能改。')
             ->dehydrateStateUsing(fn (mixed $state): string => StoryProfile::intensityKey($state));
     }
 

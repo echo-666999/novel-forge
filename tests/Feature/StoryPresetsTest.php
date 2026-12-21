@@ -146,7 +146,15 @@ class StoryPresetsTest extends TestCase
     /** 建书滑杆停在高时，冻结的文风强度是 high，并带上顶格约束。 */
     public function test_wizard_slider_stores_high_intensity(): void
     {
-        Livewire::test(CreateNovel::class)->fillForm($this->input())->assertFormFieldExists('style_intensity')->set('data.style_intensity', 2)
+        $page = Livewire::test(CreateNovel::class);
+        $html = $page->html();
+        $this->assertStringNotContainsString('function (value)', $html);
+        $this->assertStringContainsString("({0: '低', 1: '中', 2: '高'})[Math.round(\$value)]", $html);
+        $this->assertStringContainsString("behavior: 'none'", $html);
+        $this->assertStringContainsString('step: null', $html);
+        $this->assertStringContainsString('_styleDrag', $html);
+        $this->assertStringNotContainsString('step: 1', $html);
+        $page->fillForm($this->input())->assertFormFieldExists('style_intensity')->set('data.style_intensity', 1.6)
             ->call('create')->assertHasNoFormErrors();
         $profile = Novel::sole()->story_profile;
         $this->assertSame('high', $profile['style_intensity']);

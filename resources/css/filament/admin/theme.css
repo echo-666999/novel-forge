@@ -76,3 +76,19 @@
     background-color: #88c0d0;
     color: var(--primary-950);
 }
+
+/* 手柄在滑杆的变换层里会收不到鼠标；刻度和提示不要挡住拖动。 */
+.fi-fo-slider .noUi-base,
+.fi-fo-slider .noUi-handle {
+    cursor: ew-resize;
+}
+
+.fi-fo-slider .noUi-handle {
+    backface-visibility: visible;
+    -webkit-backface-visibility: visible;
+}
+
+.fi-fo-slider .noUi-tooltip,
+.fi-fo-slider .noUi-pips {
+    pointer-events: none;
+}
