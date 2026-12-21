@@ -4,12 +4,14 @@ namespace Tests\Feature;
 
 use App\Filament\Pages\ManageStoryPresets;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
+use App\Filament\Resources\Novels\Schemas\NovelForm;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\NovelSettingConfirmation;
 use App\Models\StoryPreset;
 use App\Models\User;
 use App\Services\Pipeline\CreateNovelService;
+use App\Services\Pipeline\StoryPresetExchange;
 use App\Services\Pipeline\StoryProfile;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
@@ -65,7 +67,7 @@ class StoryPresetsTest extends TestCase
     /** 迁移带上原有六个题材包和文风，并在其后追加内置目录；避开现实生活与现实悬疑。 */
     public function test_builtin_presets_are_seeded(): void
     {
-        $this->assertSame(['era', 'rebirth', 'transmigration', 'history', 'alt_history', 'xuanhuan', 'xianxia', 'urban', 'scifi', 'suspense', 'game', 'military', 'ancient_romance', 'modern_romance', 'quick_transmigration', 'heroine', 'system', 'farming', 'rules_horror', 'infinite', 'checkin', 'space', 'livestream', 'upgrade', 'invincible'], array_keys(StoryPreset::options('genre')));
+        $this->assertSame(['era', 'rebirth', 'transmigration', 'history', 'alt_history', 'xuanhuan', 'xianxia', 'urban', 'scifi', 'suspense', 'game', 'military', 'ancient_romance', 'modern_romance', 'quick_transmigration', 'heroine', 'system', 'farming', 'rules_horror', 'infinite', 'checkin', 'space', 'livestream', 'upgrade', 'invincible', 'apocalypse', 'interstellar', 'household', 'palace', 'son_in_law', 'entertainment', 'female_suspense', 'war_god'], array_keys(StoryPreset::options('genre')));
         $this->assertSame(['humorous', 'rigorous', 'colloquial', 'passionate', 'sweet', 'classical', 'shuangwen', 'plain', 'seasoned', 'plain_narration', 'ornate', 'literary', 'strategic', 'chuunibyou'], array_keys(StoryPreset::options('style')));
         foreach (StoryPreset::all() as $preset) {
             $this->assertSame($preset->content, StoryProfile::normalize($preset->kind, $preset->content), $preset->key.'的内置内容应已是规范结构');
@@ -203,10 +205,11 @@ class StoryPresetsTest extends TestCase
         $custom = StoryPreset::where('key', 'dialect')->sole();
         $this->assertFalse($custom->is_builtin);
         $this->assertSame('唠嗑', $custom->content['narrator_attitude']);
-        $page->callTableAction('edit', $custom, ['content' => ['vocabulary' => '东北方言']])->assertHasNoTableActionErrors();
-        $this->assertSame([2, '东北方言'], [$custom->fresh()->version, $custom->fresh()->content['vocabulary']]);
+        $page->callTableAction('edit', $custom, ['content' => ['vocabulary' => '东北方言'], 'priority' => 9])->assertHasNoTableActionErrors();
+        $this->assertSame([2, '东北方言', 9], [$custom->fresh()->version, $custom->fresh()->content['vocabulary'], $custom->fresh()->priority]);
         $page->callTableAction('duplicate', $custom, ['key' => 'dialect_two', 'name' => '东北话二'])->assertHasNoTableActionErrors();
         $this->assertSame('东北方言', StoryPreset::where('key', 'dialect_two')->sole()->content['vocabulary']);
+        $this->assertSame(9, StoryPreset::where('key', 'dialect_two')->sole()->priority);
         $builtin = StoryPreset::where('key', 'humorous')->sole();
         $page->callTableAction('toggle', $builtin)->assertTableActionHidden('delete', $builtin);
         $this->assertNotNull($builtin->fresh()->disabled_at);
@@ -233,5 +236,58 @@ class StoryPresetsTest extends TestCase
 
             return $request['max_output_tokens'] === 2048 && str_contains((string) $payload, '三段原创示范');
         });
+    }
+
+    /** 总字数只存下来并估算章数；预设可导入导出，权重能排到内置项前面。 */
+    public function test_words_priority_and_preset_exchange(): void
+    {
+        Livewire::test(CreateNovel::class)->assertSee('节奏变化')->assertSee('偶发细节')->assertSee('非完美逻辑')->assertFormFieldExists('expected_words');
+        $this->assertSame(286, NovelForm::chaptersForWords(1000000, 3500));
+        $this->assertNull(NovelForm::chaptersForWords('', 3500));
+        $novel = app(CreateNovelService::class)->createAndStart($this->input([
+            'expected_words' => 1000000,
+            'style_preset' => 'colloquial',
+            'style_boosts' => ['imperfect_logic', 'incidental_detail', 'rhythm_variation'],
+        ]))->novel;
+        $this->assertSame(1000000, $novel->expected_words);
+        $this->assertSame(10, $novel->target_chapters);
+        $this->assertArrayNotHasKey('expected_words', $novel->planningInput());
+        $this->assertSame(['rhythm_variation', 'incidental_detail', 'imperfect_logic'], $novel->story_profile['style_boosts']);
+        StoryPreset::create([
+            'kind' => 'genre', 'key' => 'ahead', 'name' => '靠前', 'is_builtin' => false, 'version' => 1, 'priority' => 5,
+            'content' => StoryProfile::normalize('genre', ['core_promise' => '先看见']),
+        ]);
+        $this->assertSame('ahead', array_key_first(StoryPreset::options('genre')));
+        $exchange = app(StoryPresetExchange::class);
+        $document = $exchange->document();
+        $this->assertSame(1, $document['version']);
+        $this->assertSame(['created' => 0, 'skipped' => count($document['presets'])], $exchange->import($document));
+        $this->assertSame(['created' => 0, 'skipped' => 0], $exchange->import(['version' => 1, 'presets' => []]));
+        $imported = $exchange->import(['version' => 1, 'presets' => [[
+            'kind' => 'genre', 'key' => 'custom_pack', 'name' => '自建题材', 'description' => '说明',
+            'content' => ['core_promise' => '承诺'], 'disabled' => true, 'priority' => 40, 'is_builtin' => true,
+        ]]]);
+        $this->assertSame(['created' => 1, 'skipped' => 0], $imported);
+        $row = StoryPreset::where('key', 'custom_pack')->sole();
+        $this->assertFalse($row->is_builtin);
+        $this->assertSame(40, $row->priority);
+        $this->assertNotNull($row->disabled_at);
+        $this->assertSame('承诺', $row->content['core_promise']);
+        try {
+            $exchange->import(['version' => 1, 'presets' => [
+                ['kind' => 'style', 'key' => 'kept_out', 'name' => '不该留下'],
+                ['kind' => 'style', 'key' => 'too_long_name', 'name' => str_repeat('名', 65)],
+            ]]);
+            $this->fail('超长名称应拒绝');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertStringContainsString('64', $exception->getMessage());
+        }
+        $this->assertNull(StoryPreset::where('key', 'kept_out')->first());
+        $json = json_encode($exchange->document(), JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+        Livewire::test(ManageStoryPresets::class)->callAction('exportPresets')->assertFileDownloaded('story-presets.json', $json, 'application/json; charset=UTF-8');
+        Livewire::test(ManageStoryPresets::class)->callAction('importPresets', ['document' => '{'])->assertNotified('预设未导入');
+        Livewire::test(ManageStoryPresets::class)->callAction('importPresets', ['document' => json_encode(['version' => 1, 'presets' => [['kind' => 'style', 'key' => 'imported_voice', 'name' => '导入腔']]], JSON_UNESCAPED_UNICODE)])
+            ->assertNotified('已导入 1 项');
+        $this->assertFalse(StoryPreset::where('key', 'imported_voice')->sole()->is_builtin);
     }
 }

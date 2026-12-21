@@ -79,7 +79,7 @@ class NovelForm
             ->columnSpanFull();
     }
 
-    /** 三条人味指令。强度仍由滑杆决定。 */
+    /** 人味指令。强度仍由滑杆决定。 */
     public static function styleBoosts(): CheckboxList
     {
         return CheckboxList::make('style_boosts')->label('人味（可选）')->options(StoryProfile::STYLE_BOOSTS)
@@ -185,6 +185,16 @@ class NovelForm
                 self::integerField('chapter_length_policy.min_characters', '每章字数下限', app(GeneralSettings::class)->default_min_characters)->suffix('字'),
                 self::integerField('chapter_length_policy.max_characters', '每章字数上限', app(GeneralSettings::class)->default_max_characters)->suffix('字')
                     ->gte('chapter_length_policy.min_characters'),
+                TextInput::make('expected_words')->label('总字数（可选）')->numeric()->integer()->minValue(1)->maxValue(2147483647)
+                    ->suffix('字')->live(onBlur: true)->columnSpanFull()
+                    ->helperText('例如 1000000。按每章上限估算目标章数，仍可改章数。只存下来，不写进生成要求。')
+                    ->afterStateUpdated(function (mixed $state, Get $get, Set $set): void {
+                        $chapters = self::chaptersForWords($state, $get('chapter_length_policy.max_characters'));
+                        if ($chapters !== null) {
+                            $set('target_chapters', $chapters);
+                        }
+                    })
+                    ->validationMessages(['integer' => '总字数必须为整数。', 'min' => '总字数必须大于0。', 'max' => '总字数超出允许范围。']),
                 TextInput::make('budget_amount')->label('本书金额预算（可选）')->regex('/\A\d{1,12}(?:\.\d{1,8})?\z/')->live(onBlur: true)
                     ->helperText('可选。只用来对照花费，余额用完或没登记单价都不会拦住请求。')->columnSpan(2),
                 Select::make('budget_currency')->label('币种')->options(self::CURRENCIES)->default(fn (): string => app(GeneralSettings::class)->default_budget_currency)->native(false)->requiredWith('budget_amount'),
@@ -223,7 +233,7 @@ class NovelForm
         [$modeTitle, $modeDetail] = array_pad(explode('：', $modeText, 2), 2, '');
         $book = [
             ['label' => '书名', 'value' => $get('title') ?: '（未填写）'],
-            ['label' => '篇幅', 'value' => $chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字'],
+            ['label' => '篇幅', 'value' => $chapters.'章，每章'.$get('chapter_length_policy.min_characters').'～'.$get('chapter_length_policy.max_characters').'字'.(filled($get('expected_words')) ? '，约'.$get('expected_words').'字' : '')],
             ['label' => '题材', 'value' => StoryPreset::options('genre')[$get('genre_pack')] ?? '未选题材包'],
             ['label' => '文风', 'value' => StoryPreset::options('style')[$get('style_preset')] ?? '未选文风'],
             ['label' => '文风强度', 'value' => StoryProfile::INTENSITIES[StoryProfile::intensityKey($get('style_intensity'))]],
@@ -305,6 +315,21 @@ class NovelForm
         }
 
         return implode("\n", $parts);
+    }
+
+    /** 总字数按每章上限估算章数。空值或上限无效时不改已填的章数。 */
+    public static function chaptersForWords(mixed $words, mixed $maxCharacters): ?int
+    {
+        if (! is_numeric($words) || ! is_numeric($maxCharacters)) {
+            return null;
+        }
+        $words = (int) $words;
+        $maxCharacters = (int) $maxCharacters;
+        if ($words < 1 || $maxCharacters < 1) {
+            return null;
+        }
+
+        return max(1, (int) ceil($words / $maxCharacters));
     }
 
     /** 统一正整数边界与中文反馈，JSON 内的数值在应用服务中转换为整数。 */

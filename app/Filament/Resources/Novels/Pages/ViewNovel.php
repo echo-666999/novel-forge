@@ -97,9 +97,9 @@ class ViewNovel extends ViewRecord
         $actions = [
             // 正式导出对手动和自动生成小说均开放，只导出从第一章开始的连续正式版本。
             Action::make('exportFormal')->label('导出正式章节')->visible(fn (): bool => $this->getRecord()->chapters_done > 0)
-                ->modalHeading('导出 TXT / Markdown')->modalDescription('从第1章导出至指定章，包含目录。仅使用正式提交版本，缺章或来源损坏时拒绝导出。不调用AI。')
+                ->modalHeading('导出 TXT、Markdown 或 Word')->modalDescription('从第1章导出至指定章，包含目录。仅使用正式提交版本，缺章或来源损坏时拒绝导出。不调用AI。')
                 ->schema([
-                    Select::make('format')->label('文件格式')->options(['txt' => 'TXT（UTF-8）', 'md' => 'Markdown（UTF-8）'])->default('txt')->required()->native(),
+                    Select::make('format')->label('文件格式')->options(FormalChapterExport::FORMATS)->default('txt')->required()->native(),
                     TextInput::make('end_chapter')->label('截至正式章号')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(fn (): int => min(10, $this->getRecord()->chapters_done))->required(),
                 ])->action(function (array $data): ?StreamedResponse {
                     try {

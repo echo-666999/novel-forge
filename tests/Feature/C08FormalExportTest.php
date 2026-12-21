@@ -20,6 +20,7 @@ use InvalidArgumentException;
 use Livewire\Livewire;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+use ZipArchive;
 
 /** 导出只读正式基线，覆盖十章顺序、候选隔离、Unicode和实际下载响应。 */
 class C08FormalExportTest extends TestCase
@@ -91,7 +92,42 @@ class C08FormalExportTest extends TestCase
         Http::assertNothingSent();
     }
 
-    /** 对外只开放两种文本格式。 */
+    /** Word 是压缩包，单独核对正文，不放进文本格式的换行计数。 */
+    public function test_word_export_contains_formal_chapters(): void
+    {
+        $novel = $this->history();
+        $export = app(FormalChapterExport::class)->build($novel->id, 2, 'docx');
+        $again = app(FormalChapterExport::class)->fromManifest($novel->id, $novel->title, $export['manifest'], 'docx');
+        $this->assertSame(hash('sha256', $export['content']), hash('sha256', $again['content']));
+        $this->assertSame('application/vnd.openxmlformats-officedocument.wordprocessingml.document', $export['mime']);
+        $this->assertSame('novel-'.$novel->id.'-chapters-1-2.docx', $export['filename']);
+        $xml = $this->docxDocument($export['content']);
+        $this->assertStringContainsString('正式第1章', $xml);
+        $this->assertStringContainsString('正式第2章', $xml);
+        $this->assertStringNotContainsString('未正式提交', $xml);
+        $this->assertStringNotContainsString('正式第3章', $xml);
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('exportFormal', data: ['format' => 'docx', 'end_chapter' => 2])
+            ->assertHasNoActionErrors()->assertFileDownloaded($export['filename'], $export['content'], $export['mime']);
+        Http::assertNothingSent();
+    }
+
+    /** 从 docx 压缩包取出正文 XML。 */
+    private function docxDocument(string $bytes): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'docx');
+        $this->assertNotFalse($path);
+        file_put_contents($path, $bytes);
+        $zip = new ZipArchive;
+        $this->assertTrue($zip->open($path));
+        $xml = $zip->getFromName('word/document.xml');
+        $zip->close();
+        unlink($path);
+        $this->assertIsString($xml);
+
+        return $xml;
+    }
+
+    /** 文本格式的下载对照。Word 另测。 */
     public static function formats(): array
     {
         return [['txt'], ['md']];

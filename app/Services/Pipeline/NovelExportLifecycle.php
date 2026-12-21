@@ -243,7 +243,7 @@ final class NovelExportLifecycle
     /** 固定目录与服务端UUID，永不使用表单提供的文件路径。 */
     private function path(NovelExport $record): string
     {
-        if (! Str::isUuid($record->uuid) || ! in_array($record->format, ['txt', 'md'], true)) {
+        if (! Str::isUuid($record->uuid) || ! array_key_exists($record->format, FormalChapterExport::FORMATS)) {
             throw new InvalidArgumentException('文件标识无效');
         }
 

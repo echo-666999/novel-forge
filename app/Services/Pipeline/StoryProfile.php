@@ -30,6 +30,9 @@ final class StoryProfile
         'short_sentences' => '多用短句：一句一件事，少用长从句和排比。',
         'spoken_dialogue' => '增加口语化对话：对白像活人说话，少用书面说明代替对白。',
         'less_narration' => '减少说明性旁白：少解释人物心理和道理，改成能看见的动作和对白。',
+        'rhythm_variation' => '节奏变化：紧的地方用短句连着写，松的地方允许停一下，不要每段一样长。',
+        'incidental_detail' => '偶发细节：偶尔写一件和主线无关的小动作或物件，不要每段都解释它的意义。',
+        'imperfect_logic' => '非完美逻辑：人物可以误判、嘴硬或暂时想错，不要每人每步都做最合理的选择。',
     ];
 
     /** 按强度注入的语言约束。中是文风原文，低少用特征，高则顶格。 */
@@ -126,7 +129,7 @@ final class StoryProfile
         return $layers;
     }
 
-    /** 只保留三种人味指令，按固定顺序。未知的键拒绝。
+    /** 只保留已知的人味指令，按固定顺序。未知的键拒绝。
      * @param  list<mixed>  $keys
      * @return list<string>
      */
@@ -138,12 +141,20 @@ final class StoryProfile
                 continue;
             }
             if (! array_key_exists($key, self::STYLE_BOOSTS)) {
-                throw new InvalidArgumentException('人味指令只能是多用短句、增加口语化对话、减少说明性旁白');
+                throw new InvalidArgumentException(self::boostChoiceMessage());
             }
             $chosen[$key] = true;
         }
 
         return array_values(array_filter(array_keys(self::STYLE_BOOSTS), fn (string $key): bool => isset($chosen[$key])));
+    }
+
+    /** 未知人味指令的提示。名称取每条句子冒号前的部分，避免和常量各写一遍。 */
+    public static function boostChoiceMessage(): string
+    {
+        $names = array_map(static fn (string $line): string => explode('：', $line, 2)[0], self::STYLE_BOOSTS);
+
+        return '人味指令只能是'.implode('、', $names);
     }
 
     /** 导入的 txt 或 md：去掉首尾空白，只留前 2000 字。 */

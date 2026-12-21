@@ -92,7 +92,7 @@ class ManageBaselines extends Page implements HasTable
                     ->schema([TextEntry::make('chapter'), TextEntry::make('origin'), TextEntry::make('commit'), TextEntry::make('version'), TextEntry::make('state'), TextEntry::make('title')]),
             ]),
             Action::make('export')->label('导出')->schema([
-                Select::make('format')->label('文件格式')->options(['txt' => 'TXT（UTF-8）', 'md' => 'Markdown（UTF-8）'])->default('txt')->required()->native(),
+                Select::make('format')->label('文件格式')->options(FormalChapterExport::FORMATS)->default('txt')->required()->native(),
             ])->action(function (CanonicalBaseline $record, array $data): ?StreamedResponse {
                 try {
                     abort_unless($record->novel_id === $this->getRecord()->id, 403);

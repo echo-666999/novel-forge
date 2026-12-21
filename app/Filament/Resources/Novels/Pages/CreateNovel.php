@@ -52,6 +52,7 @@ class CreateNovel extends CreateRecord
             'genre' => $source->genre,
             'premise_raw' => $source->premise_raw,
             'target_chapters' => $source->target_chapters,
+            'expected_words' => $source->expected_words,
             'chapter_length_policy' => $source->chapter_length_policy,
             'production_mode' => 'manual',
             'creative_brief' => $source->creative_brief ?? [],

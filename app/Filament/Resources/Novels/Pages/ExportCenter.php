@@ -4,6 +4,7 @@ namespace App\Filament\Resources\Novels\Pages;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\NovelExport;
+use App\Services\Pipeline\FormalChapterExport;
 use App\Services\Pipeline\NovelExportLifecycle;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -73,7 +74,7 @@ class ExportCenter extends Page implements HasTable
             TextColumn::make('byte_size')->label('文件字节数')->placeholder('未生成'), TextColumn::make('created_at')->label('申请时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray'),
             TextColumn::make('expires_at')->label('保留截止')->dateTime('Y-m-d H:i')->placeholder('完成后起算'),
         ])->filters([
-            SelectFilter::make('format')->label('格式')->options(['txt' => 'TXT', 'md' => 'Markdown']),
+            SelectFilter::make('format')->label('格式')->options(['txt' => 'TXT', 'md' => 'Markdown', 'docx' => 'Word']),
             SelectFilter::make('status')->label('状态')->options(self::statuses())
                 ->query(fn (Builder $query, array $data): Builder => match ($data['value'] ?? null) {
                     'expired' => $query->where(fn (Builder $q): Builder => $q->where('status', 'expired')->orWhere(fn (Builder $ready): Builder => $ready->where('status', 'ready')->where('expires_at', '<=', now()))),
@@ -113,7 +114,7 @@ class ExportCenter extends Page implements HasTable
     {
         return [Action::make('createExport')->label('创建导出任务')->schema([
             TextInput::make('end')->label('从第1章至正式章号')->integer()->minValue(1)->maxValue(fn (): int => max(1, $this->getRecord()->chapters_done))->required(),
-            Select::make('format')->label('文件格式')->options(['txt' => 'UTF-8 TXT', 'md' => 'Markdown'])->required(),
+            Select::make('format')->label('文件格式')->options(FormalChapterExport::FORMATS)->required(),
         ])->action(function (array $data): void {
             try {
                 $record = app(NovelExportLifecycle::class)->request($this->getRecord()->id, Filament::auth()->user(), (int) $data['end'], $data['format']);

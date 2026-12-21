@@ -46,7 +46,7 @@ class NovelInfolist
                                 ->formatStateUsing(fn (NovelStatus $state, Novel $record): string => NovelResource::statusLabel($state, $record))
                                 ->color(fn (NovelStatus $state): string => NovelResource::statusColor($state)),
                             TextEntry::make('chapters_overview')->hiddenLabel()->badge()->grow(false)->color('primary')
-                                ->state(fn (Novel $record): string => '已完成 '.$record->chapters_done.' / '.$record->target_chapters.' 章'),
+                                ->state(fn (Novel $record): string => '已完成 '.$record->chapters_done.' / '.$record->target_chapters.' 章'.(filled($record->expected_words) ? ' · 约 '.$record->expected_words.' 字' : '')),
                             TextEntry::make('length_overview')->hiddenLabel()->badge()->grow(false)->color('gray')
                                 ->state(fn (Novel $record): string => filled($record->chapter_length_policy['min_characters'] ?? null) ? '每章 '.$record->chapter_length_policy['min_characters'].'～'.$record->chapter_length_policy['max_characters'].' 字' : '每章字数未设置'),
                             // 执行次数快用完时生成会停下，提前提醒；平时只在底部记录里显示。

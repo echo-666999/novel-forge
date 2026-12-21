@@ -36,12 +36,16 @@ final class CreateNovelService
         if (DB::connection()->transactionLevel() !== 0) {
             throw new LogicException('请在数据库事务之外创建并启动小说');
         }
+        if (($input['expected_words'] ?? null) === '') {
+            $input['expected_words'] = null;
+        }
         $data = Validator::make($input, [
             'generation_mode' => ['sometimes', 'required', 'in:simulation,setting_real'],
             'title' => ['required', 'string', 'max:255', 'regex:/(*UCP)\S/u'],
             'genre' => ['nullable', 'string', 'max:255'],
             'premise_raw' => ['required', 'string', 'regex:/(*UCP)\S/u'],
             'target_chapters' => ['required', 'integer', 'min:1', 'max:2147483647'],
+            'expected_words' => ['nullable', 'integer', 'min:1', 'max:2147483647'],
             'chapter_length_policy' => ['required', 'array:min_characters,max_characters'],
             'chapter_length_policy.min_characters' => ['required', 'integer', 'min:1', 'max:2147483647'],
             'chapter_length_policy.max_characters' => ['required', 'integer', 'min:1', 'max:2147483647', 'gte:chapter_length_policy.min_characters'],
@@ -69,10 +73,10 @@ final class CreateNovelService
             'max' => ':attribute超出允许范围。', 'min' => ':attribute必须大于0。',
             'integer' => ':attribute必须为整数。', 'regex' => ':attribute不能只包含空白。',
             'in' => '生成模式不合法。', 'review_strictness.in' => '评审严格度不合法。', 'array' => '篇幅策略格式不正确。', 'gte' => '每章字数上限不得小于下限。',
-            'style_boosts.*.in' => '人味指令只能是多用短句、增加口语化对话、减少说明性旁白。',
+            'style_boosts.*.in' => StoryProfile::boostChoiceMessage().'。',
             'style_layers.max' => '叠加文风最多两种。',
         ], [
-            'generation_mode' => '生成模式', 'title' => '书名', 'genre' => '题材', 'premise_raw' => '原始创意', 'target_chapters' => '目标章数',
+            'generation_mode' => '生成模式', 'title' => '书名', 'genre' => '题材', 'premise_raw' => '原始创意', 'target_chapters' => '目标章数', 'expected_words' => '总字数',
             'chapter_length_policy.min_characters' => '每章字数下限', 'chapter_length_policy.max_characters' => '每章字数上限',
             'budget_amount' => '预算金额', 'budget_currency' => '预算币种', 'review_strictness' => '评审严格度',
             'style_layers' => '叠加文风', 'style_layers.*' => '叠加文风', 'style_boosts' => '人味', 'style_boosts.*' => '人味',
@@ -150,6 +154,7 @@ final class CreateNovelService
             'story_profile' => $profile,
             'premise_raw' => $data['premise_raw'],
             'target_chapters' => (int) $data['target_chapters'],
+            'expected_words' => filled($data['expected_words'] ?? null) ? (int) $data['expected_words'] : null,
             'chapter_length_policy' => [
                 'min_characters' => (int) $data['chapter_length_policy']['min_characters'],
                 'max_characters' => (int) $data['chapter_length_policy']['max_characters'],

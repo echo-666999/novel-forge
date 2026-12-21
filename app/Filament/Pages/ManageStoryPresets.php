@@ -7,6 +7,7 @@ use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\AiTextGenerationService;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Ai\TextRequestOptions;
+use App\Services\Pipeline\StoryPresetExchange;
 use App\Services\Pipeline\StoryProfile;
 use App\Settings\GeneralSettings;
 use BackedEnum;
@@ -30,6 +31,8 @@ use Filament\Tables\Contracts\HasTable;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Validation\Rules\Unique;
+use InvalidArgumentException;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use UnitEnum;
 
 /** 题材包与文风预设：可新建、复制、修改、停用和删除；建书时整份复制进小说，之后的修改不影响已建的书。 */
@@ -61,7 +64,7 @@ class ManageStoryPresets extends Page implements HasTable
     /** 列表：内置在前；停用的项不出现在建书下拉框。 */
     public function table(Table $table): Table
     {
-        return $table->query(StoryPreset::query())->defaultSort(fn ($query) => $query->orderBy('kind')->orderByDesc('is_builtin')->orderBy('id'))->columns([
+        return $table->query(StoryPreset::query())->defaultSort(fn ($query) => $query->orderBy('kind')->orderByDesc('priority')->orderByDesc('is_builtin')->orderBy('id'))->columns([
             TextColumn::make('kind')->label('类别')->badge()->formatStateUsing(fn (string $state): string => StoryPreset::KINDS[$state] ?? $state)
                 ->color(fn (string $state): string => match ($state) {
                     'genre' => 'info', 'era' => 'success', default => 'warning',
@@ -74,16 +77,17 @@ class ManageStoryPresets extends Page implements HasTable
             })->wrap()->lineClamp(3),
             TextColumn::make('status')->label('状态')->badge()->state(fn (StoryPreset $record): string => $record->disabled_at === null ? '启用' : '已停用')
                 ->color(fn (string $state): string => $state === '启用' ? 'success' : 'gray'),
+            TextColumn::make('priority')->label('权重'),
             TextColumn::make('origin')->label('来源')->state(fn (StoryPreset $record): string => ($record->is_builtin ? '内置' : '自建').' · 第'.$record->version.'版')->color('gray'),
         ])->filters([
             SelectFilter::make('kind')->label('类别')->options(StoryPreset::KINDS),
         ])->recordActions([
             Action::make('edit')->label('修改')->icon(Heroicon::OutlinedPencilSquare)->modalHeading(fn (StoryPreset $record): string => '修改'.StoryPreset::KINDS[$record->kind].'「'.$record->name.'」')
                 ->modalDescription('保存后版本号加一，只影响之后新建的书。')->modalWidth('4xl')
-                ->fillForm(fn (StoryPreset $record): array => ['kind' => $record->kind, 'key' => $record->key, 'name' => $record->name, 'description' => $record->description, 'content' => StoryProfile::normalize($record->kind, $record->content)])
+                ->fillForm(fn (StoryPreset $record): array => ['kind' => $record->kind, 'key' => $record->key, 'name' => $record->name, 'description' => $record->description, 'priority' => $record->priority, 'content' => StoryProfile::normalize($record->kind, $record->content)])
                 ->schema(fn (StoryPreset $record): array => self::form($record))
                 ->action(function (StoryPreset $record, array $data): void {
-                    $record->update(['name' => $data['name'], 'description' => $data['description'] ?? null, 'content' => StoryProfile::normalize($record->kind, $data['content'] ?? []), 'version' => $record->version + 1]);
+                    $record->update(['name' => $data['name'], 'description' => $data['description'] ?? null, 'priority' => self::priorityValue($data['priority'] ?? 0), 'content' => StoryProfile::normalize($record->kind, $data['content'] ?? []), 'version' => $record->version + 1]);
                     Notification::make()->success()->title('已保存为第'.$record->version.'版')->send();
                 }),
             Action::make('samples')->label('AI 写示范段落')->icon(Heroicon::OutlinedSparkles)->visible(fn (StoryPreset $record): bool => $record->kind === 'style')
@@ -120,7 +124,7 @@ class ManageStoryPresets extends Page implements HasTable
                 ->fillForm(fn (StoryPreset $record): array => ['key' => $record->key.'_copy', 'name' => $record->name.'（副本）'])
                 ->schema(fn (StoryPreset $record): array => [self::keyField($record->kind), TextInput::make('name')->label('名称')->required()->maxLength(64)])
                 ->action(function (StoryPreset $record, array $data): void {
-                    StoryPreset::create(['kind' => $record->kind, 'key' => $data['key'], 'name' => $data['name'], 'description' => $record->description, 'content' => $record->content, 'is_builtin' => false, 'version' => 1]);
+                    StoryPreset::create(['kind' => $record->kind, 'key' => $data['key'], 'name' => $data['name'], 'description' => $record->description, 'content' => $record->content, 'is_builtin' => false, 'version' => 1, 'priority' => $record->priority]);
                     Notification::make()->success()->title('已复制为「'.$data['name'].'」')->send();
                 }),
             Action::make('toggle')->label(fn (StoryPreset $record): string => $record->disabled_at === null ? '停用' : '启用')->requiresConfirmation()
@@ -135,13 +139,36 @@ class ManageStoryPresets extends Page implements HasTable
     /** 新建一项。 */
     protected function getHeaderActions(): array
     {
-        return [Action::make('create')->label('新建')->icon(Heroicon::OutlinedPlus)->modalHeading('新建题材包或文风预设')->modalWidth('4xl')
-            ->schema(fn (): array => self::form(null))
-            ->action(function (array $data): void {
-                StoryPreset::create(['kind' => $data['kind'], 'key' => $data['key'], 'name' => $data['name'], 'description' => $data['description'] ?? null,
-                    'content' => StoryProfile::normalize($data['kind'], $data['content'] ?? []), 'is_builtin' => false, 'version' => 1]);
-                Notification::make()->success()->title('已新建「'.$data['name'].'」')->send();
-            })];
+        return [
+            Action::make('exportPresets')->label('导出')->icon(Heroicon::OutlinedArrowDownTray)
+                ->action(function (): StreamedResponse {
+                    $json = json_encode(app(StoryPresetExchange::class)->document(), JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+
+                    return response()->streamDownload(function () use ($json): void {
+                        echo $json;
+                    }, 'story-presets.json', ['Content-Type' => 'application/json; charset=UTF-8']);
+                }),
+            Action::make('importPresets')->label('导入')->icon(Heroicon::OutlinedArrowUpTray)->modalHeading('导入题材与文风')->modalWidth('4xl')
+                ->modalDescription('粘贴导出的 JSON。已有的类别和标识会跳过，不会覆盖。导入的项都算自建。')
+                ->schema([Textarea::make('document')->label('JSON')->required()->rows(12)])
+                ->action(function (array $data): void {
+                    try {
+                        $result = app(StoryPresetExchange::class)->import($data['document'] ?? '');
+                    } catch (InvalidArgumentException $exception) {
+                        Notification::make()->danger()->title('预设未导入')->body($exception->getMessage())->send();
+
+                        return;
+                    }
+                    Notification::make()->success()->title('已导入 '.$result['created'].' 项')->body('跳过已有 '.$result['skipped'].' 项。')->send();
+                }),
+            Action::make('create')->label('新建')->icon(Heroicon::OutlinedPlus)->modalHeading('新建题材包或文风预设')->modalWidth('4xl')
+                ->schema(fn (): array => self::form(null))
+                ->action(function (array $data): void {
+                    StoryPreset::create(['kind' => $data['kind'], 'key' => $data['key'], 'name' => $data['name'], 'description' => $data['description'] ?? null,
+                        'content' => StoryProfile::normalize($data['kind'], $data['content'] ?? []), 'is_builtin' => false, 'version' => 1, 'priority' => self::priorityValue($data['priority'] ?? 0)]);
+                    Notification::make()->success()->title('已新建「'.$data['name'].'」')->send();
+                }),
+        ];
     }
 
     /** 编辑表单：类别决定内容字段；修改时类别与标识固定。
@@ -158,6 +185,7 @@ class ManageStoryPresets extends Page implements HasTable
                 TextInput::make('name')->label('名称')->required()->maxLength(64),
             ]),
             TextInput::make('description')->label('一句话说明')->maxLength(255),
+            TextInput::make('priority')->label('排序权重')->integer()->minValue(0)->maxValue(1000)->default(0)->helperText('越大越靠前。'),
             Section::make('题材包内容')->compact()->visible(fn (Get $get): bool => $kind($get) === 'genre')->schema([
                 Textarea::make('content.core_promise')->label('给读者的核心承诺')->rows(2)->required()->helperText('读者为什么追这本书。正文每章都要让读者感到它在兑现或蓄力。'),
                 Repeater::make('content.payoff_types')->label('爽点类型与权重')->schema([
@@ -203,6 +231,12 @@ class ManageStoryPresets extends Page implements HasTable
                     ->helperText('留空时按上面各项自动生成，写进正文要求。填写后以这里为准。'),
             ]),
         ];
+    }
+
+    /** 排序权重收在 0 到 1000。 */
+    private static function priorityValue(mixed $value): int
+    {
+        return max(0, min(1000, (int) $value));
     }
 
     /** 标识：小写字母开头，同类内唯一。 */

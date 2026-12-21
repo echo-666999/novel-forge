@@ -14,7 +14,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /** 小说及其运行计数骨架，正式剧情由后续提交体系维护。 */
-#[Fillable(['title', 'genre', 'premise_raw', 'target_chapters', 'chapter_length_policy', 'status', 'current_stage', 'execution_count', 'max_execution_count', 'progress', 'chapters_done', 'chapters_total', 'state_version', 'generation_mode', 'generation_config', 'pause_requested', 'run_control_history', 'creative_brief', 'budget_amount', 'budget_currency', 'budget_history', 'active_baseline_id', 'review_strictness', 'story_profile'])]
+#[Fillable(['title', 'genre', 'premise_raw', 'target_chapters', 'expected_words', 'chapter_length_policy', 'status', 'current_stage', 'execution_count', 'max_execution_count', 'progress', 'chapters_done', 'chapters_total', 'state_version', 'generation_mode', 'generation_config', 'pause_requested', 'run_control_history', 'creative_brief', 'budget_amount', 'budget_currency', 'budget_history', 'active_baseline_id', 'review_strictness', 'story_profile'])]
 class Novel extends Model
 {
     /** 使用隔离测试工厂创建关联数据。
@@ -62,6 +62,7 @@ class Novel extends Model
             'current_stage' => Stage::class,
             'chapter_length_policy' => 'array',
             'target_chapters' => 'integer',
+            'expected_words' => 'integer',
             'execution_count' => 'integer',
             'max_execution_count' => 'integer',
             'progress' => 'decimal:2',
