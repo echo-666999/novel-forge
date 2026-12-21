@@ -7,6 +7,7 @@ use App\Models\Chapter;
 use App\Models\ChapterReadingScore;
 use App\Models\ChapterVersion;
 use App\Services\Pipeline\BodyVersionDiff;
+use App\Services\Pipeline\FormalBodyEdit;
 use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\ReadingRecordService;
 use Filament\Actions\Action;
@@ -26,6 +27,7 @@ use Filament\Schemas\Schema;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\HtmlString;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Attributes\Locked;
 use UnitEnum;
 
@@ -115,6 +117,8 @@ class ReadChapter extends Page
                             ->color(fn (string $state): string => $state === '正式版本' ? 'success' : 'warning'),
                         TextEntry::make('source_version')->hiddenLabel()->badge()->grow(false)->color('gray')->state(fn (): ?string => $this->version()?->displayVersion()),
                         TextEntry::make('source_characters')->hiddenLabel()->badge()->grow(false)->color('gray')->state(fn (): ?string => $this->version() === null ? null : number_format($this->version()->character_count).' 字'),
+                        TextEntry::make('manually_edited')->hiddenLabel()->badge()->grow(false)->color('info')->state('已编辑')
+                            ->visible(fn (): bool => $this->formalOnScreen() && $this->version()?->manually_edited === true),
                     ])->extraAttributes(['style' => 'flex-wrap: wrap']),
                     TextEntry::make('body')->hiddenLabel()->state(fn (): ?string => $this->version()?->body)->placeholder('本章尚无正文，请先在工作台生成候选。')
                         ->formatStateUsing(fn (?string $state): HtmlString => self::prose($state))
@@ -180,6 +184,23 @@ class ReadChapter extends Page
                     }
                     Notification::make()->success()->title('已保存'.implode('和', $saved))->send();
                 }),
+            Action::make('editBody')->label('编辑正文')->visible(fn (): bool => $this->formalOnScreen())
+                ->modalHeading('编辑正式正文')->modalDescription('保存后直接替换这一章已经正式提交的正文。可以反复保存，每次都覆盖上一次。')
+                ->modalSubmitActionLabel('保存并替换')->modalWidth('4xl')
+                ->fillForm(fn (): array => ['body' => $this->version()?->body ?? ''])
+                ->schema([
+                    Textarea::make('body')->label('正文')->required()->rows(18)->helperText('这里改的是已经正式提交的正文，不另存一版，也不会重新生成。'),
+                ])->action(function (array $data, Schema $schema): void {
+                    $version = $this->version();
+                    abort_if($version === null, 404);
+                    try {
+                        app(FormalBodyEdit::class)->replace($version, (string) ($data['body'] ?? ''));
+                    } catch (InvalidArgumentException $error) {
+                        Notification::make()->danger()->title('正文未保存')->body($error->getMessage())->send();
+                        throw ValidationException::withMessages([$schema->getStatePath().'.body' => $error->getMessage()]);
+                    }
+                    Notification::make()->success()->title('已替换正式正文')->send();
+                }),
             ActionGroup::make([
                 Action::make('versions')->label('选择版本')->schema([Select::make('version')->label('版本')->options(fn (): array => ChapterVersion::where('chapter_id', $this->chapter()?->id)->orderByDesc('version')->get()->mapWithKeys(fn (ChapterVersion $version): array => [$version->id => $version->displayVersion()])->all())->required()])->action(function (array $data): void {
                     $this->redirect(NovelResource::getUrl('reader', ['record' => $this->getRecord(), 'chapter' => $this->chapterNumber, 'version' => $data['version']]));
@@ -198,6 +219,17 @@ class ReadChapter extends Page
                 Action::make('directory')->label('章节目录')->url(fn (): string => NovelResource::getUrl('chapters', ['record' => $this->getRecord()])),
             ])->label('前往')->icon('heroicon-m-arrow-top-right-on-square')->button()->color('gray'),
         ];
+    }
+
+    /** 当前屏幕上的是本章已经正式提交、并且处在连续正式章里的那一版。 */
+    private function formalOnScreen(): bool
+    {
+        $chapter = $this->chapter();
+        $version = $this->version();
+
+        return $chapter !== null && $version !== null
+            && $chapter->formal_version_id === $version->id
+            && $chapter->number <= $this->getRecord()->chapters_done;
     }
 
     /** 构造本书阅读链接，章节切换不沿用旧章版本编号。 */

@@ -4,16 +4,24 @@ namespace Tests\Feature;
 
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Pages\ReadChapter;
+use App\Models\CanonicalCommit;
 use App\Models\ChapterReadingScore;
+use App\Models\ChapterSubmissionRun;
+use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
 use App\Models\Novel;
 use App\Models\User;
+use App\Services\Pipeline\ContentSchema;
+use App\Services\Pipeline\FormalBodyEdit;
+use App\Services\Pipeline\FormalChapterExport;
 use App\Services\Pipeline\ReadingRecordService;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Livewire;
+use LogicException;
 use Tests\TestCase;
 
 /** 阅读和问题记录绑定不可变版本，不越书、不泄漏账号备注。 */
@@ -159,6 +167,7 @@ class C09ReadingTest extends TestCase
         Livewire::test(ReadChapter::class, ['record' => $version->chapter->novel_id])
             ->assertSee('候选 / 历史版本')->assertSee('12 字')
             ->assertDontSee('我未标记读完')->assertDontSee('我已读完')->assertDontSee('标记此版本已读')
+            ->assertDontSee('已编辑')->assertActionHidden('editBody')
             ->assertSeeHtml('<p style="margin:0 0 .9em;text-indent:2em">第一段正文。</p>')
             ->assertDontSee('我的原文问题')->assertActionDoesNotExist('markRead');
     }
@@ -179,5 +188,131 @@ class C09ReadingTest extends TestCase
         $this->actingAs(User::factory()->create())->get($url)->assertDontSee('仅本账号可见的备注');
         $other = Novel::factory()->create();
         $this->get(NovelResource::getUrl('reader', ['record' => $other, 'version' => $version->id]))->assertNotFound();
+    }
+
+    /** 正式正文可反复原位替换；只有改过的正式稿才显示已编辑，候选和空白保存都不记。 */
+    public function test_reader_replaces_submitted_body_and_marks_only_edited_formal_text(): void
+    {
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs(User::factory()->create());
+        $body = "灶边原来的卤方。\n第二段先留着。";
+        [$version, $commit] = $this->committedChapter($body);
+        $novelId = $version->chapter->novel_id;
+        $candidateBody = '这是还没提交的候选。';
+        $candidate = ChapterVersion::factory()->create([
+            'run_id' => $version->run_id,
+            'body' => $candidateBody,
+            'body_hash' => hash('sha256', $candidateBody),
+            'character_count' => ContentSchema::count($candidateBody),
+            'manually_edited' => true,
+        ]);
+        DB::table('search_documents')->insert([
+            'novel_id' => $novelId, 'chapter_id' => $version->chapter_id, 'commit_id' => $commit->id, 'version_id' => $version->id,
+            'chapter_number' => 1, 'chunk_number' => 0, 'start_offset' => 0, 'body' => $body, 'body_hash' => $version->body_hash,
+            'chunk_hash' => hash('sha256', $body), 'entity_names' => '[]', 'entity_text' => '', 'profile' => 'test', 'indexed_at' => now(),
+        ]);
+        $frozen = app(FormalChapterExport::class)->build($novelId, 1, 'txt');
+
+        Livewire::test(ReadChapter::class, ['record' => $novelId])
+            ->assertSee('正式版本')->assertDontSee('已编辑')->assertActionVisible('editBody')
+            ->callAction('editBody', ['body' => '###'])->assertNotified('正文未保存')->assertHasActionErrors(['body']);
+        $this->assertSame($body, $version->fresh()->body);
+        $this->assertFalse($version->fresh()->manually_edited);
+        $this->assertSame(1, DB::table('search_documents')->where('commit_id', $commit->id)->count());
+
+        $next = "灶边改过的卤方。\n第二段也改了。";
+        Livewire::test(ReadChapter::class, ['record' => $novelId])
+            ->callAction('editBody', ['body' => $next])->assertHasNoActionErrors()->assertNotified('已替换正式正文')
+            ->assertSee('已编辑')->assertSee('灶边改过的卤方。')->assertDontSee('灶边原来的卤方。');
+        $saved = $version->fresh();
+        $this->assertSame($next, $saved->body);
+        $this->assertSame(hash('sha256', $next), $saved->body_hash);
+        $this->assertSame(ContentSchema::count($next), $saved->character_count);
+        $this->assertTrue($saved->manually_edited);
+        $this->assertSame($version->title, $saved->title);
+        $receipt = $commit->fresh()->result;
+        $this->assertSame($saved->body_hash, $receipt['body_hash']);
+        $this->assertSame(2, $receipt['event_count']);
+        $this->assertSame(0, DB::table('search_documents')->where('commit_id', $commit->id)->count());
+
+        $again = '灶边又改了一次。';
+        Livewire::test(ReadChapter::class, ['record' => $novelId])
+            ->callAction('editBody', ['body' => $again])->assertHasNoActionErrors()->assertSee('已编辑')->assertSee($again);
+        $this->assertSame($again, $version->fresh()->body);
+        $this->assertTrue($version->fresh()->manually_edited);
+        $this->assertSame(hash('sha256', $again), $commit->fresh()->result['body_hash']);
+
+        try {
+            app(FormalChapterExport::class)->fromManifest($novelId, '书', $frozen['manifest'], 'txt');
+            $this->fail('改正文前冻结的导出清单不能再按旧摘要下载');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('冻结清单与正式来源不一致', $error->getMessage());
+        }
+        $this->assertStringContainsString($again, app(FormalChapterExport::class)->build($novelId, 1, 'txt')['content']);
+
+        Livewire::withQueryParams(['version' => $candidate->id])->test(ReadChapter::class, ['record' => $novelId])
+            ->assertSee('候选 / 历史版本')->assertSee($candidateBody)->assertDontSee('已编辑')->assertActionHidden('editBody');
+    }
+
+    /** 原位替换不放开候选稿，也不允许改章名或回执里的其他字段。 */
+    public function test_formal_edit_does_not_open_other_fields_or_candidates(): void
+    {
+        $version = ChapterVersion::factory()->create();
+        try {
+            $version->update(['title' => '改名']);
+            $this->fail('候选正文仍不可覆盖');
+        } catch (LogicException $error) {
+            $this->assertSame('成功保存的候选或检查不可覆盖', $error->getMessage());
+        }
+        try {
+            app(FormalBodyEdit::class)->replace($version, '一段还没提交的正文。');
+            $this->fail('未提交的正文不能编辑');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('只有已经正式提交的正文可以编辑', $error->getMessage());
+        }
+        $this->assertSame('林澈对照原档，确认航线被人篡改。', $version->fresh()->body);
+        $this->assertFalse($version->fresh()->manually_edited);
+
+        [$formal, $commit] = $this->committedChapter('已经提交的正文。');
+        try {
+            app(FormalBodyEdit::class)->replace($formal, " \n\t");
+            $this->fail('空白正文不能替换正式稿');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('正文不能为空', $error->getMessage());
+        }
+        $formal->chapter->novel->update(['chapters_done' => 0]);
+        try {
+            app(FormalBodyEdit::class)->replace($formal, '不该写上的正文。');
+            $this->fail('还没计入连续正式章的正文不能编辑');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('只有已经正式提交的正文可以编辑', $error->getMessage());
+        }
+        $this->assertSame('已经提交的正文。', $formal->fresh()->body);
+        try {
+            $commit->update(['reason' => '改理由']);
+            $this->fail('回执其余字段不可覆盖');
+        } catch (LogicException $error) {
+            $this->assertSame('正式或候选审计产物不可覆盖', $error->getMessage());
+        }
+    }
+
+    /** 做一章已正式提交的夹具，回执摘要与正文一致。
+     * @return array{0: ChapterVersion, 1: CanonicalCommit}
+     */
+    private function committedChapter(string $body): array
+    {
+        $version = ChapterVersion::factory()->create([
+            'body' => $body, 'body_hash' => hash('sha256', $body), 'character_count' => ContentSchema::count($body),
+        ]);
+        $version->chapter->novel->update(['chapters_done' => 1, 'state_version' => 1]);
+        $submission = ChapterSubmissionRun::factory()->create(['version_id' => $version->id]);
+        $validation = ChapterSubmissionValidation::factory()->create(['submission_run_id' => $submission->id]);
+        $commit = CanonicalCommit::factory()->create([
+            'validation_id' => $validation->id, 'previous_state_version' => 0, 'state_version' => 1,
+            'result' => ['body_hash' => $version->body_hash, 'event_count' => 2, 'chapters_done' => 1],
+        ]);
+        $version->chapter->update(['formal_version_id' => $version->id, 'canonical_commit_id' => $commit->id]);
+
+        return [$version->fresh(), $commit->fresh()];
     }
 }
