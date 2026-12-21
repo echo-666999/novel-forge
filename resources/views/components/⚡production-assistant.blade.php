@@ -1,8 +1,10 @@
 <?php
 
 use App\Services\Ai\AiGenerationException;
+use App\Services\Ai\PremiseAssistant;
 use App\Services\Ai\ProductionAssistant as ProductionAssistantService;
 use App\Services\Ai\ProductionAssistantContext;
+use Filament\Notifications\Notification;
 use Illuminate\Support\Facades\RateLimiter;
 use Livewire\Component;
 
@@ -12,28 +14,47 @@ new class extends Component
 
     public string $pageUrl = '';
 
+    /** 生产问题，或整理创意。 */
+    public string $mode = 'production';
+
     /** @var list<array{role: string, text: string}> */
     public array $messages = [];
 
-    /** 恢复这个账号最近的对话。 */
+    /** 恢复这个账号最近的对话和上次打开的功能。 */
     public function mount(): void
     {
         abort_unless(auth()->check(), 403);
+        $this->mode = session($this->modeKey()) === 'premise' ? 'premise' : 'production';
         $this->messages = $this->storedMessages();
     }
 
-    /** 按当前页面地址提问。地址只用来读取这本书的状态。 */
+    /** 在生产问题和整理创意之间切换，两边的对话各自保留。 */
+    public function switchMode(string $mode): void
+    {
+        abort_unless(auth()->check(), 403);
+        if (! in_array($mode, ['production', 'premise'], true) || $mode === $this->mode) {
+            return;
+        }
+        $this->remember();
+        $this->mode = $mode;
+        $this->draft = '';
+        $this->resetErrorBag();
+        session([$this->modeKey() => $mode]);
+        $this->messages = $this->storedMessages();
+    }
+
+    /** 按当前功能提问。生产问题用页面地址读这本书的状态；整理创意不读书。 */
     public function ask(string $pageUrl): void
     {
         abort_unless(auth()->check(), 403);
         $question = trim($this->draft);
         if ($question === '') {
-            $this->addError('draft', '先写一下卡住的现象。');
+            $this->addError('draft', $this->mode === 'premise' ? '先写一两句创意。' : '先写一下卡住的现象。');
 
             return;
         }
         if (mb_strlen($question) > 2000) {
-            $this->addError('draft', '问题请写在 2000 字以内。');
+            $this->addError('draft', '请写在 2000 字以内。');
 
             return;
         }
@@ -49,7 +70,9 @@ new class extends Component
         $this->draft = '';
         $this->pageUrl = $pageUrl;
         try {
-            $answer = app(ProductionAssistantService::class)->reply($question, $history, $pageUrl);
+            $answer = $this->mode === 'premise'
+                ? app(PremiseAssistant::class)->reply($question, $history)
+                : app(ProductionAssistantService::class)->reply($question, $history, $pageUrl);
         } catch (AiGenerationException $exception) {
             $answer = $exception->getMessage();
         } catch (\Throwable) {
@@ -59,7 +82,27 @@ new class extends Component
         $this->remember();
     }
 
-    /** 清掉当前对话。 */
+    /** 把最新一份整理稿记下。创建页会把它填进原始创意。 */
+    public function usePremise(): void
+    {
+        abort_unless(auth()->check(), 403);
+        $premise = $this->currentPremise();
+        if ($premise === null) {
+            $this->addError('draft', '先让助手整理一版，再写入原始创意。');
+
+            return;
+        }
+        if (mb_strlen($premise) > PremiseAssistant::DRAFT_LIMIT) {
+            $this->addError('draft', '整理稿超过 8000 字，请让助手再收短一点。');
+
+            return;
+        }
+        session([PremiseAssistant::draftSessionKey() => $premise]);
+        $this->dispatch('premise-draft-accepted', premise: $premise);
+        Notification::make()->success()->title('已写入原始创意')->body('正在创建小说的话，输入框已经换上。否则打开创建页就会带上这份整理稿。')->send();
+    }
+
+    /** 清掉当前功能的对话。整理稿仍留着，直到写入后建书成功。 */
     public function clear(): void
     {
         $this->messages = [];
@@ -68,9 +111,32 @@ new class extends Component
         session()->forget($this->sessionKey());
     }
 
-    /** 侧栏里显示的当前页。还没打开时不把空地址说成未识别。 */
+    /** 最新一份可写入创建页的原文。生产问题没有这份稿。 */
+    public function currentPremise(): ?string
+    {
+        if ($this->mode !== 'premise') {
+            return null;
+        }
+        for ($index = count($this->messages) - 1; $index >= 0; $index--) {
+            if ($this->messages[$index]['role'] !== 'assistant') {
+                continue;
+            }
+            $text = PremiseAssistant::extract($this->messages[$index]['text']);
+
+            return $text === '' ? null : $text;
+        }
+
+        return null;
+    }
+
+    /** 侧栏里显示的当前功能。生产问题还没打开时不把空地址说成未识别。 */
     public function headline(): string
     {
+        if ($this->mode === 'premise') {
+            return $this->currentPremise() === null
+                ? '先写一两句，助手整理成原始创意'
+                : '满意后写入创建页。创建时原始创意用这份整理稿，设定和大纲都按它走。';
+        }
         if (trim($this->pageUrl) === '') {
             return '打开后会带上当前页面';
         }
@@ -105,10 +171,18 @@ new class extends Component
         session([$this->sessionKey() => $this->messages]);
     }
 
-    /** 每个账号一份对话。 */
+    /** 每个账号、每种功能各一份对话。 */
     private function sessionKey(): string
     {
-        return 'production-assistant.'.auth()->id();
+        $prefix = $this->mode === 'premise' ? 'premise-assistant.' : 'production-assistant.';
+
+        return $prefix.auth()->id();
+    }
+
+    /** 记住上次打开的是哪一种功能。 */
+    private function modeKey(): string
+    {
+        return 'assistant-mode.'.auth()->id();
     }
 
     /** 每个账号单独限流。 */
@@ -139,15 +213,20 @@ new class extends Component
         slide-over
         width="xl"
         heading="AI助手"
-        description="根据当前页面说明生产卡在哪里、下一步打开哪一页。不会改书，也不会重发请求。"
+        description="生产问题，或把一两句创意整理成原始创意。"
         icon="heroicon-o-sparkles"
         :click-through="true"
         sticky-footer
     >
+        <div class="nf-assistant-actions">
+            <x-filament::button size="sm" :color="$mode === 'production' ? 'primary' : 'gray'" type="button" wire:click="switchMode('production')">生产问题</x-filament::button>
+            <x-filament::button size="sm" :color="$mode === 'premise' ? 'primary' : 'gray'" type="button" wire:click="switchMode('premise')">整理创意</x-filament::button>
+        </div>
+
         <p class="nf-assistant-empty">{{ $this->headline() }}</p>
 
         @if ($messages === [])
-            <p class="nf-assistant-empty">直接问「这一步为什么停了」，或写下页面上看到的报错。</p>
+            <p class="nf-assistant-empty">{{ $mode === 'premise' ? '一两句话就够，例如：重生回八十年代，摆摊卖卤味养活一家人。助手整理成能定方向的原文，你可以接着改，满意后再写入创建页。' : '直接问「这一步为什么停了」，或写下页面上看到的报错。' }}</p>
         @else
             <div class="nf-assistant-log">
                 @foreach ($messages as $turn)
@@ -159,17 +238,22 @@ new class extends Component
         <x-slot name="footer">
             <form class="nf-assistant-form" x-on:submit.prevent="$wire.ask(window.location.pathname + window.location.search)">
                 <x-filament::input.wrapper>
-                    <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="例如：这一步为什么停了？" maxlength="2000"></textarea>
+                    <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="{{ $mode === 'premise' ? '例如：重生回八十年代，摆摊卖卤味。把年代改成九十年代。' : '例如：这一步为什么停了？' }}" maxlength="2000"></textarea>
                 </x-filament::input.wrapper>
                 @error('draft')
                     <p class="nf-assistant-error">{{ $message }}</p>
                 @enderror
                 <div class="nf-assistant-actions">
                     <x-filament::button color="gray" type="button" wire:click="clear">新对话</x-filament::button>
-                    <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="ask">
-                        <span wire:loading.remove wire:target="ask">发送</span>
-                        <span wire:loading wire:target="ask">正在看状态…</span>
-                    </x-filament::button>
+                    <div class="nf-assistant-actions">
+                        @if ($mode === 'premise')
+                            <x-filament::button color="gray" type="button" wire:click="usePremise" wire:loading.attr="disabled" wire:target="usePremise">写入原始创意</x-filament::button>
+                        @endif
+                        <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="ask">
+                            <span wire:loading.remove wire:target="ask">发送</span>
+                            <span wire:loading wire:target="ask">{{ $mode === 'premise' ? '正在整理…' : '正在看状态…' }}</span>
+                        </x-filament::button>
+                    </div>
                 </div>
             </form>
         </x-slot>

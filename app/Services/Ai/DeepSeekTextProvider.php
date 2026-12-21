@@ -44,6 +44,7 @@ final class DeepSeekTextProvider implements TextProvider
                 $options->outlineRange !== null => new OutlineGenerationAgent($options),
                 $options->structuredSetting => new SettingGenerationAgent($options),
                 $options->productionAssistant => new ProductionAssistantAgent,
+                $options->premiseAssistant => new PremiseAssistantAgent,
                 $options->styleSamples => new StyleSamplesAgent,
                 default => new TextGenerationAgent,
             };

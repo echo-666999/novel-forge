@@ -7,6 +7,7 @@ use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Schemas\NovelForm;
 use App\Models\Novel;
 use App\Models\ProductionRun;
+use App\Services\Ai\PremiseAssistant;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\StageModels;
@@ -19,6 +20,7 @@ use Filament\Resources\Pages\CreateRecord\Concerns\HasWizard;
 use Filament\Schemas\Components\Wizard\Step;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\On;
 
 /** 创建页只保存并入队，HTTP 内不执行阶段，也不允许连续重复建书。 */
 class CreateNovel extends CreateRecord
@@ -44,6 +46,11 @@ class CreateNovel extends CreateRecord
     {
         parent::mount();
         if (! request()->has('copy_from')) {
+            $draft = PremiseAssistant::storedDraft();
+            if ($draft !== null) {
+                $this->data['premise_raw'] = $draft;
+            }
+
             return;
         }
         $source = Novel::findOrFail(request()->integer('copy_from'));
@@ -89,14 +96,27 @@ class CreateNovel extends CreateRecord
         if (in_array($mode, ['auto_first', 'auto_ten'], true)) {
             $run = app(ProductionRunService::class)->start($data, Filament::auth()->user(), true, model: $model, chapterLimit: $mode === 'auto_ten' ? 10 : 1);
             $this->startupConfirmed = $run->status === 'pending';
+            session()->forget(PremiseAssistant::draftSessionKey());
 
             return Novel::findOrFail($run->novel_id);
         }
         // 逐章确认：只生成真实设定候选，之后每一步由作者在工作台确认；模拟流程仅保留给命令行自检。
         $result = app(CreateNovelService::class)->createAndStart([...$data, 'generation_mode' => GenerationMode::SettingReal->value], modelOverride: $model);
         $this->startupConfirmed = $result->startupConfirmed;
+        session()->forget(PremiseAssistant::draftSessionKey());
 
         return $result->novel;
+    }
+
+    /** 助手把整理稿写入原始创意。作者仍可在框里再改。 */
+    #[On('premise-draft-accepted')]
+    public function applyPremiseDraft(string $premise): void
+    {
+        $premise = trim($premise);
+        if ($premise === '') {
+            return;
+        }
+        $this->data['premise_raw'] = $premise;
     }
 
     /** 明确区分保存成功与投递未确认，不丢弃作者已保存的创意。 */

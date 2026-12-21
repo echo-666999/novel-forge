@@ -5,16 +5,20 @@ namespace Tests\Feature;
 use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
+use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\NovelStage;
 use App\Models\User;
+use App\Services\Ai\PremiseAssistant;
+use App\Services\Ai\PremiseAssistantAgent;
 use App\Services\Ai\ProductionAssistant;
 use Filament\Facades\Filament;
 use Filament\Livewire\Topbar;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -43,6 +47,7 @@ class ProductionAssistantTest extends TestCase
     protected function tearDown(): void
     {
         $this->assertSame(':memory:', DB::connection()->getDatabaseName());
+        DB::table('novels')->update(['generation_mode' => 'simulation', 'creative_brief' => null]);
         parent::tearDown();
     }
 
@@ -127,5 +132,53 @@ class ProductionAssistantTest extends TestCase
         Livewire::test('production-assistant')->call('ask', '/admin')->assertHasErrors(['draft']);
 
         $this->assertSame(0, CostLog::query()->where('prompt_version', 'assistant-v1')->count());
+    }
+
+    /** 整理稿取标记之间的原文；没有标记时用整段回复。 */
+    public function test_premise_extract_uses_the_marked_draft(): void
+    {
+        $this->assertStringContainsString('【原始创意】', (new PremiseAssistantAgent)->instructions());
+        $this->assertSame('八十年代摆摊养活一家人。待定：结局。', PremiseAssistant::extract("说明。\n【原始创意】\n八十年代摆摊养活一家人。待定：结局。\n【原始创意结束】\n还可以改年代。"));
+        $this->assertSame('没有标记的全文', PremiseAssistant::extract('没有标记的全文'));
+        $prompt = app(PremiseAssistant::class)->compose('改成九十年代', [
+            ['role' => 'user', 'text' => '重生摆摊'],
+            ['role' => 'assistant', 'text' => "【原始创意】\n八十年代摆摊。\n【原始创意结束】"],
+        ]);
+        $this->assertStringContainsString('改成九十年代', $prompt);
+        $this->assertStringContainsString('重生摆摊', $prompt);
+        $this->assertStringContainsString('八十年代摆摊', $prompt);
+    }
+
+    /** 整理创意的对话不挂在小说上；满意后创建页用这份整理稿，复制旧书时不用。 */
+    public function test_premise_chat_fills_the_create_form_until_the_novel_is_saved(): void
+    {
+        Queue::fake();
+        $assistant = Livewire::test('production-assistant')->call('switchMode', 'premise')->set('draft', '重生摆摊卖卤味')->call('ask', '/admin/novels/create');
+        $assistant->assertSet('draft', '')->assertSee('重生摆摊卖卤味')->assertSee('A03 Fake Provider')->call('usePremise');
+        $draft = PremiseAssistant::storedDraft();
+        $this->assertNotNull($draft);
+        $this->assertStringContainsString('A03 Fake Provider', $draft);
+        $log = CostLog::query()->where('prompt_version', 'premise-assistant-v1')->first();
+        $this->assertNotNull($log);
+        $this->assertNull($log->novel_id);
+        $this->assertSame('premise-assistant', $log->request_parameters['purpose']);
+
+        Livewire::test(CreateNovel::class)->assertSet('data.premise_raw', $draft)->assertSee('整理创意');
+        Livewire::test(CreateNovel::class)->dispatch('premise-draft-accepted', premise: '九十年代的卤摊。')->assertSet('data.premise_raw', '九十年代的卤摊。');
+
+        $source = Novel::factory()->create(['premise_raw' => '原来的创意', 'title' => '原书']);
+        Livewire::withQueryParams(['copy_from' => $source->id])->test(CreateNovel::class)->assertSet('data.premise_raw', '原来的创意');
+
+        Livewire::test(CreateNovel::class)->fillForm([
+            'title' => '灶火人家',
+            'premise_raw' => $draft,
+            'style_preset' => 'colloquial',
+            'target_chapters' => 10,
+            'chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500],
+        ])->call('create')->assertHasNoFormErrors();
+        $this->assertSame($draft, Novel::query()->where('title', '灶火人家')->firstOrFail()->premise_raw);
+        $this->assertNull(PremiseAssistant::storedDraft());
+
+        Livewire::test('production-assistant')->assertSee('重生摆摊卖卤味')->call('switchMode', 'production')->assertDontSee('重生摆摊卖卤味');
     }
 }

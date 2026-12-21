@@ -197,7 +197,7 @@ class NovelForm
                     ->helperText('故事放在真实年代（例如八十年代小镇）时建议选上：设定里各机构管什么、管不了什么、当时怎么说话，以这份资料为准。资料在“题材与文风”后台维护。'),
                 Textarea::make('premise_raw')->label('原始创意')->required()->rows(10)
                     ->placeholder('写下故事背景、人物目标和主要矛盾，保留你希望实现的具体细节。')
-                    ->helperText('原始创意会完整保存，不做摘要或改写。')->regex('/(*UCP)\S/u')
+                    ->helperText('保存后原样进入设定、大纲和正文。只有一两句时，用右上角「AI助手」的「整理创意」定方向，满意后写入这里。')->regex('/(*UCP)\S/u')
                     ->validationMessages(['required' => '请输入原始创意。', 'regex' => '原始创意不能只包含空白。']),
                 Section::make('补充创作要求（可选）')->description('填写后会和原始创意一起冻结进设定、大纲和正文的输入，作为约束交给模型。文风参考可以粘贴，也可以导入 txt 或 md，只取前 2000 字。')->collapsible()->collapsed()->columns(2)
                     ->schema([
