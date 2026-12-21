@@ -550,6 +550,22 @@ class ChapterSubmissionTest extends TestCase
         $this->assertNull($run->chapter->fresh()->formal_version_id);
     }
 
+    /** 其他账号来正式提交时，说明负责账号，不能把账号不符报成提交未就绪。 */
+    public function test_other_account_commit_names_the_responsible_account(): void
+    {
+        [$run, $operator] = self::prepared();
+        $other = User::factory()->create();
+        try {
+            self::commit($run, $other);
+            $this->fail('其他账号不能正式提交');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('本书由账号「'.$operator->name.'」负责，只能由该账号正式提交，请换用该账号登录，或在小说页接管本书', $exception->getMessage());
+        }
+        $this->assertSame(0, CanonicalCommit::count());
+        $this->assertNull($run->chapter->fresh()->formal_version_id);
+        $this->assertSame($run->status, $run->fresh()->status);
+    }
+
     /** 后台展示全部提议证据，显式逐项批准后复用统一事务服务。 */
     public function test_backend_shows_proposals_and_commits_only_explicit_approvals(): void
     {

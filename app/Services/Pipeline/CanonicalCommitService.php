@@ -82,8 +82,11 @@ final class CanonicalCommitService
             if ($chapter->formal_version_id !== null || $chapter->canonical_commit_id !== null) {
                 throw new InvalidArgumentException('CHAPTER_ALREADY_COMMITTED');
             }
+            if (! app(BookAuthorship::class)->allows($novel->id, $operator, $run->config['operator_id'])) {
+                throw new InvalidArgumentException('本书由账号「'.app(BookAuthorship::class)->requiredAccountName($novel->id, $run->config['operator_id']).'」负责，只能由该账号正式提交，请换用该账号登录，或在小说页接管本书');
+            }
             if (! in_array($run->status, ['ready', 'awaiting_approval'], true) || $run->version_id !== $version->id || $run->requests_used !== $run->request_limit
-                || ! app(BookAuthorship::class)->allows($run->novel_id, $operator, $run->config['operator_id']) || $extraction->submission_run_id !== $run->id
+                || $extraction->submission_run_id !== $run->id
                 || $validation->submission_run_id !== $run->id || $validation->review_id !== $reviewId || $validation->extraction_id !== $extractionId
                 || ! in_array($validation->verdict, ['pass', 'requires_approval'], true)
                 || $validation->input_hash !== ChapterSubmissionService::validationInputHash($run, $review, $extraction, [])) {
