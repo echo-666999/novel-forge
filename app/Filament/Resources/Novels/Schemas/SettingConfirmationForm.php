@@ -3,6 +3,7 @@
 namespace App\Filament\Resources\Novels\Schemas;
 
 use App\Services\Pipeline\OpeningBrief;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
@@ -70,6 +71,14 @@ final class SettingConfirmationForm
                         Textarea::make('content')->label('具体内容')->required()->rows(3)->columnSpanFull(),
                         Textarea::make('technique')->label('建议写法')->required()->rows(2)->columnSpanFull(),
                     ])->columns(2)->minItems(OpeningBrief::MIN_ITEMS)->maxItems(OpeningBrief::MAX_ITEMS),
+                ]),
+            Section::make('主角优势（一直带着，碰到再用）')->description('重生或穿越带回来的手艺和对人、事的了解。手艺回到年轻时仍在，每次做这门手艺都按前世水平写。对以后要发生的事，以及对相关人物的爱好、性格、前世结局和做过的事，只要他们出场或这件事逼近，就据此趋吉避凶，做出对自己有利的选择。同一项后面的章节还要再用。')
+                ->visible(fn (Get $get): bool => filled($get('setting.protagonist_advantages')))->schema([
+                    Repeater::make('setting.protagonist_advantages')->label('优势卡（'.ProtagonistAdvantage::MIN_CARDS.'–'.ProtagonistAdvantage::MAX_CARDS.'张）')->schema([
+                        Textarea::make('edge')->label('一直会的手艺，或对某人、某事的了解')->required()->rows(2)->columnSpanFull(),
+                        Textarea::make('enables')->label('据此做出的有利选择')->required()->rows(2),
+                        Textarea::make('cost')->label('代价或会失手的地方')->required()->rows(2),
+                    ])->columns(2)->minItems(ProtagonistAdvantage::MIN_CARDS)->maxItems(ProtagonistAdvantage::MAX_CARDS),
                 ]),
             // 冻结了社会秩序的书才有这一节；旧设定没有这个字段，不显示也不保存。
             Section::make('社会秩序（时代常理与职权）')->description('故事所在年代和地方的常理、各机构和身份管得了什么管不了什么，以及当时的口语称谓。大纲和正文按它安排人物能做什么、怎么说话；检查发现越权或违背常理而正文没交代原因的，会送修订。')

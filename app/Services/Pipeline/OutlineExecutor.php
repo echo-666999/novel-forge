@@ -53,6 +53,9 @@ final class OutlineExecutor implements StageExecutorInterface
             $options = $options->withOutlineRhythm($rhythm);
             // 设定带故事根基时：每批按主线目标阶梯安排，本批包含前三章时另按开篇交代清单安排前三章。
             $options = $options->withStoryFoundation(isset($stage->input['confirmed_setting']['opening_brief']));
+            // 设定里有主角优势卡、且计划冻结了这个标记：本章碰到的手艺、人和事都标上，同一项后文还可以再用。
+            $edges = ProtagonistAdvantage::frozen($config) ? ProtagonistAdvantage::edges($stage->input['confirmed_setting'] ?? []) : [];
+            $options = $options->withProtagonistAdvantage($edges !== [], $edges);
             // 确认设定里有社会秩序时：章纲按职权边界与时代常理安排。
             $options = $options->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
             // 冻结了自动登记伏笔的计划：首批另列长程伏笔。
@@ -65,9 +68,21 @@ final class OutlineExecutor implements StageExecutorInterface
             $readerPoints = ($config['reader_points'] ?? null) === OutlineSchema::READER_POINTS;
             $options = $options->withReaderPoints($readerPoints)->withVolumePlan(isset($stage->input['volume_plan']), $withRoadmap, MasterOutline::units($config))->withUnitReview(isset($stage->input['unit_review']));
             $prefix = isset($stage->input['unit_review']) ? PlanReview::outlinePromptPrefix() : '';
-            $prompt = $prefix.'请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan', 'unit_review'])->all());
+            $prompt = $prefix.'请按范围生成大纲候选。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'range', 'roadmap', 'previous_chapters', 'handoff', 'rhythm_feedback', 'thread_feedback', 'author_arcs', 'volume_plan', 'unit_review', 'advantage_history'])->all());
             $log = $this->ai->generate($prompt, 'real', $config['model'], $novel->id, $stage->id, $config['prompt_version'], $options);
-            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints, $withRoadmap);
+            $batch = OutlineSchema::parse($log->response_text, $range['start'], $range['end'], $range['total'], $rhythm, $foreshadows, $threads, $readerPoints, $withRoadmap, $edges);
+            if ($edges !== []) {
+                $already = [];
+                foreach (is_array($stage->input['advantage_history'] ?? null) ? $stage->input['advantage_history'] : [] as $row) {
+                    if (is_array($row) && is_numeric($row['chapter_number'] ?? null)) {
+                        $already[(int) $row['chapter_number']] = $row['advantage_uses'] ?? [];
+                    }
+                }
+                $problems = ProtagonistAdvantage::assignmentProblems($edges, $already, $batch['chapters'], $range['total'] - $range['end']);
+                if ($problems !== []) {
+                    throw new InvalidArgumentException('主角优势：'.implode('；', $problems));
+                }
+            }
             // 节奏只记录提醒，不让本批失败。
             $issues = $rhythm === null ? [] : ['rhythm_issues' => OutlineRhythm::issues([...($stage->input['previous_chapters'] ?? []), ...$batch['chapters']], $range['start'])];
             // 首批另查全书走向的转折间隔，同样只记提醒。
@@ -98,8 +113,9 @@ final class OutlineExecutor implements StageExecutorInterface
             // 保存失败可能发生在供应商已经响应之后，不能把未知结果当作可安全重发。
             $log ??= CostLog::query()->where('novel_stage_id', $stage->id)->latest('id')->first();
             $schemaFailure = $exception instanceof InvalidArgumentException && $log?->status === 'succeeded';
+            $advantageFailure = $schemaFailure && str_starts_with($exception->getMessage(), '主角优势');
 
-            return StageResult::failed($schemaFailure ? '大纲响应未通过结构校验，原始响应及费用证据已保留。' : '大纲执行结果无法确认，请检查调用记录；未自动重发。', [
+            return StageResult::failed($advantageFailure ? $exception->getMessage() : ($schemaFailure ? '大纲响应未通过结构校验，原始响应及费用证据已保留。' : '大纲执行结果无法确认，请检查调用记录；未自动重发。'), [
                 'schema_version' => OutlineSchema::VERSION, 'cost_log_id' => $log?->id,
                 'error_category' => $schemaFailure ? 'invalid_outline_schema' : 'outline_execution',
                 'outcome' => $schemaFailure ? 'failed' : 'unknown',

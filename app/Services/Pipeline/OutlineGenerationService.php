@@ -78,6 +78,8 @@ final class OutlineGenerationService
                     'outline_threads' => OutlineThreads::VERSION,
                     // 新计划冻结推进点口径第二版：兑现与情绪立场也算推进。
                     'reader_points' => OutlineSchema::READER_POINTS,
+                    // 新书且设定里有优势卡时，章纲才安排使用章节。旧书和没有卡片的书不带这个标记。
+                    ...(ProtagonistAdvantage::frozen($novel->generation_config) && ProtagonistAdvantage::cards($confirmation->setting) !== [] ? ['protagonist_advantage' => ProtagonistAdvantage::VERSION] : []),
                     // 新书先单独生成全书大纲（总纲与分卷），章节大纲按卷滚动：只生成到当前卷和下一卷。
                     // 手动模式生成全书大纲后暂停，作者在卷弧规划页审阅或修改分卷后再继续；自动模式直接继续。
                     ...($master ? ['master_outline' => MasterOutline::VERSION, 'pause_after_master' => ! $production, ...($masterModel === $model ? [] : ['master_model' => $masterModel]),
@@ -253,7 +255,17 @@ final class OutlineGenerationService
         }
         $rhythm = OutlineRhythm::frozen($plan->config) !== null;
         $threaded = OutlineThreads::frozen($plan->config);
-        $previousChapters = $plan->chapters()->where('chapter_number', '>=', max(1, $start - 10))->orderBy('chapter_number')->get()->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', ...($rhythm ? ['rhythm'] : []), ...($threaded ? ['threads'] : [])]))->all();
+        $advantage = ProtagonistAdvantage::frozen($plan->config);
+        $previousChapters = $plan->chapters()->where('chapter_number', '>=', max(1, $start - 10))->orderBy('chapter_number')->get()->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', ...($rhythm ? ['rhythm'] : []), ...($threaded ? ['threads'] : []), ...($advantage ? ['advantage_uses'] : [])]))->all();
+        // 先前用过的优势仍可再用。交给本批看曾经在哪些章用过，不表示已经用完。
+        $advantageHistory = [];
+        if ($advantage) {
+            foreach ($plan->chapters()->whereNotNull('advantage_uses')->orderBy('chapter_number')->get(['chapter_number', 'advantage_uses']) as $chapter) {
+                if (is_array($chapter->advantage_uses) && $chapter->advantage_uses !== []) {
+                    $advantageHistory[] = ['chapter_number' => $chapter->chapter_number, 'advantage_uses' => array_values($chapter->advantage_uses)];
+                }
+            }
+        }
         // 前批节奏提醒交给本批，让模型在本批补上；旧计划不带此字段。
         $feedback = $rhythm ? (data_get($previous?->output, 'data.rhythm_issues') ?? []) : [];
         $threadFeedback = $threaded ? (data_get($previous?->output, 'data.thread_issues') ?? []) : [];
@@ -280,6 +292,7 @@ final class OutlineGenerationService
                 ...($threaded && ($arcs = app(StoryStructure::class)->arcThreads($novel, $start, $end)) !== [] ? ['author_arcs' => $arcs] : []),
                 ...($threadFeedback === [] ? [] : ['thread_feedback' => ['issues' => $threadFeedback, 'instruction' => '前一批大纲的多线问题，本批要补上：断档的线索尽早用一章主推或一个短切镜头带回来，主线独占太久就插一条别的线。']]),
                 ...($feedback === [] ? [] : ['rhythm_feedback' => ['issues' => $feedback, 'instruction' => '前一批大纲的节奏问题，本批要补上：缺中兑现就尽早安排一次完整的先压后扬，钩子类型换一种，同一手段用多了就换别的手段解决冲突。']]),
+                ...($advantageHistory === [] ? [] : ['advantage_history' => $advantageHistory]),
                 'previous_stage_id' => $previous?->id ?? $plan->confirmation->source_stage_id,
                 'execution' => ['execution_count' => $novel->execution_count + 1, 'max_execution_count' => $novel->max_execution_count]],
             'started_at' => now(),

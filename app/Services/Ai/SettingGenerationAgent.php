@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Services\Pipeline\OpeningBrief;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
@@ -30,6 +31,7 @@ final class SettingGenerationAgent implements Agent, HasStructuredOutput
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->characterCards ? SettingSchema::cardInstructions() : '')
             .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions() : '')
+            .($this->options->protagonistAdvantage ? ProtagonistAdvantage::settingInstructions() : '')
             .($this->options->socialOrder ? SocialOrder::settingInstructions($this->options->socialReference) : '');
     }
 
@@ -47,7 +49,7 @@ final class SettingGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder);
+        return SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder, $this->options->protagonistAdvantage);
     }
 
     /** 当前 SDK 支持通过 Agent 方法读取动态输出上限。 */

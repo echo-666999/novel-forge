@@ -226,6 +226,10 @@ final class ContentExecutionService
         if (self::openingRevisionRequested($run, $version)) {
             $issues = [...$issues, ...OpeningBrief::revisionFindings($result['opening_review'] ?? [], OpeningBrief::chapterItems($run->snapshot['confirmed_setting'], $run->chapter->number))];
         }
+        // 主角优势补写：只在为此送修订的运行里列出。只说了来历或没写才补，失手的不改回去。
+        if (self::advantageRevisionRequested($run, $version)) {
+            $issues = [...$issues, ...ProtagonistAdvantage::revisionFindings(is_array($result['advantage_review'] ?? null) ? $result['advantage_review'] : [])];
+        }
         // 阅读重写和文风润色只写进为此送修订的那一版，复查不再重复。
         if (self::passRequested($run, $version, 'reading_rewrite')) {
             $parsed = ReadingQuality::parse($result['reading_quality'] ?? null);
@@ -317,6 +321,35 @@ final class ContentExecutionService
         }
         if ($openingItems !== [] && $step === 'check') {
             $context['opening_review'] = $openingItems;
+        }
+        // 冻结了主角优势：本章章纲点名的几张卡交给细纲、首稿和检查。没点名的也提醒，碰到这门手艺、这些人或这件事就按前世了解做选择。用过的不收回，失手的不再当真。
+        $advantageCards = [];
+        if (($run->config['protagonist_advantage'] ?? null) === ProtagonistAdvantage::VERSION) {
+            $broken = is_array($run->snapshot['advantage_state']['broken'] ?? null) ? $run->snapshot['advantage_state']['broken'] : [];
+            $advantageCards = array_values(array_filter(
+                ProtagonistAdvantage::chapterCards($run->snapshot['confirmed_setting'] ?? [], $run->snapshot['source_chapter']['advantage_uses'] ?? null),
+                fn (array $card): bool => ! in_array($card['edge'], $broken, true),
+            ));
+        }
+        if ($advantageCards !== [] && in_array($step, ['fine', 'draft'], true)) {
+            $context['advantage_card'] = $advantageCards;
+        }
+        if ($advantageCards !== [] && $step === 'check') {
+            $context['advantage_review'] = $advantageCards;
+        }
+        if (isset($run->snapshot['advantage_state']) && in_array($step, ['fine', 'draft'], true)) {
+            $named = array_column($advantageCards, 'edge');
+            $hold = $run->snapshot['advantage_state'];
+            $hold['remaining'] = array_values(array_filter(
+                is_array($hold['remaining'] ?? null) ? $hold['remaining'] : [],
+                fn (string $edge): bool => ! in_array($edge, $named, true),
+            ));
+            if (($hold['remaining'] ?? []) !== [] || (is_array($hold['broken'] ?? null) && $hold['broken'] !== [])) {
+                $context['advantage_hold'] = $hold;
+                if ($openingItems !== []) {
+                    $context['advantage_hold_opening'] = true;
+                }
+            }
         }
         // 冻结了章末交接的运行：细纲与首稿先接住上一章的约定、章末不另起约定；检查记下本章的交接。
         if (ChapterHandoff::frozen($run->config) && in_array($step, ['fine', 'draft'], true)) {
@@ -1018,6 +1051,15 @@ final class ContentExecutionService
             }
             unset($response['opening_review']);
         }
+        $advantage = null;
+        if (isset($context['advantage_review'])) {
+            try {
+                $advantage = ProtagonistAdvantage::parseReviews($response['advantage_review'] ?? null, $context['advantage_review'], ContentSchema::anchors($body));
+            } catch (InvalidArgumentException $exception) {
+                $advantage = ProtagonistAdvantage::uncheckedAll($context['advantage_review'], $exception->getMessage());
+            }
+            unset($response['advantage_review']);
+        }
         $relocated = [];
         if (is_array($response['continuity_issues'] ?? null) && array_is_list($response['continuity_issues'])) {
             [$response['continuity_issues'], $relocated] = ContentQualityContract::separateContinuityIssues($response['continuity_issues']);
@@ -1057,7 +1099,7 @@ final class ContentExecutionService
             }
         }
 
-        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
+        return [...$data, ...($review === null ? [] : ['payoff_review' => $review]), ...($milestone === null ? [] : ['milestone_review' => [...$milestone, 'scope' => $context['milestone_review']['scope'], 'title' => $context['milestone_review']['title'], 'ending_state' => $context['milestone_review']['ending_state']]]), ...($opening === null ? [] : ['opening_review' => $opening]), ...($advantage === null ? [] : ['advantage_review' => $advantage]), ...($handoff === null ? [] : ['handoff' => $handoff]), ...($emotions === null ? [] : ['emotions' => $emotions]), ...($quality === null ? [] : ['reading_quality' => $quality])];
     }
 
     /** 细纲解析。冻结了场景承接的新运行另有两处兜底，都不让生产停下：
@@ -1447,6 +1489,13 @@ final class ContentExecutionService
                         $run->control_history = [...$run->control_history, ['action' => 'opening_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
                         $stop = null;
                     }
+                    // 检查通过但本章安排的优势没用上：每个运行补写一次。只提来历不算用上；消息失手则保留，不改回去。用上过的后面碰到还要再用。
+                    if ($stop === 'awaiting_review' && ($run->config['protagonist_advantage'] ?? null) === ProtagonistAdvantage::VERSION
+                        && ProtagonistAdvantage::revisionFindings(is_array($data['advantage_review'] ?? null) ? $data['advantage_review'] : []) !== []
+                        && ! self::advantageRevised($run) && $this->canRevise($run)) {
+                        $run->control_history = [...$run->control_history, ['action' => 'advantage_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
+                        $stop = null;
+                    }
                     // 检查已经通过：先补开篇，再按阅读分重写一次，最后按文风润色一次。同一轮只做一件，下一轮检查再做下一件。
                     if ($stop === 'awaiting_review') {
                         $continuation = $this->continuationAfterPass($run, $data, $source->body_hash);
@@ -1511,6 +1560,18 @@ final class ContentExecutionService
     private static function openingRevisionRequested(ChapterGenerationRun $run, ?ChapterVersion $version): bool
     {
         return self::passRequested($run, $version, 'opening_revision');
+    }
+
+    /** 本运行是否已经为主角优势送过修订。 */
+    private static function advantageRevised(ChapterGenerationRun $run): bool
+    {
+        return collect($run->control_history)->contains(fn (array $control): bool => ($control['action'] ?? null) === 'advantage_revision');
+    }
+
+    /** 当前正文正是为主角优势送修订的那一版。 */
+    private static function advantageRevisionRequested(ChapterGenerationRun $run, ?ChapterVersion $version): bool
+    {
+        return self::passRequested($run, $version, 'advantage_revision');
     }
 
     /** 当前正文正是为此额外修订送出的那一版。 */

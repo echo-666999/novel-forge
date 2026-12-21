@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use LogicException;
 
 /** 整批通过契约后接纳的章节规划；不会创建正式正文或事件。 */
-#[Fillable(['outline_plan_id', 'source_stage_id', 'chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', 'rhythm', 'threads'])]
+#[Fillable(['outline_plan_id', 'source_stage_id', 'chapter_number', 'title', 'summary', 'objective', 'conflict', 'hook', 'progression_points', 'rhythm', 'threads', 'advantage_uses'])]
 class NovelOutlineChapter extends Model
 {
     /** @use HasFactory<NovelOutlineChapterFactory> */
@@ -33,20 +33,24 @@ class NovelOutlineChapter extends Model
      */
     protected function casts(): array
     {
-        return ['chapter_number' => 'integer', 'progression_points' => 'array', 'rhythm' => 'array', 'threads' => 'array'];
+        return ['chapter_number' => 'integer', 'progression_points' => 'array', 'rhythm' => 'array', 'threads' => 'array', 'advantage_uses' => 'array'];
     }
 
-    /** 没有爽点节奏或多线编排的旧章节不输出这些字段，已冻结的章计划与重建结果保持一致。
+    /** 没有爽点节奏、多线编排或主角优势的旧章节不输出这些字段，已冻结的章计划与重建结果保持一致。
      * @return array<string, mixed>
      */
     public function attributesToArray(): array
     {
         $attributes = parent::attributesToArray();
         // 没有多线编排的章节同样不输出该字段。
-        foreach (['rhythm', 'threads'] as $field) {
+        foreach (['rhythm', 'threads', 'advantage_uses'] as $field) {
             if (($attributes[$field] ?? null) === null) {
                 unset($attributes[$field]);
             }
+        }
+        // 本章没有用到优势时不输出空列表，已冻结的章计划与没有该字段时一致。
+        if (($attributes['advantage_uses'] ?? null) === []) {
+            unset($attributes['advantage_uses']);
         }
 
         return $attributes;

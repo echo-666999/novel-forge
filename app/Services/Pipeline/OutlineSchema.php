@@ -20,9 +20,10 @@ final class OutlineSchema
     public const READER_CHANGE_TYPES = [...self::CHANGE_TYPES, 'payoff', 'emotion'];
 
     /** 首批带全书走向，后续批次只返回章节和延续摘要，不能悄悄重写走向。
+     * @param  list<string>  $advantageEdges  有主角优势卡时每章另填 advantage_uses；空列表表示旧计划
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false, bool $readerPoints = false, ?bool $withRoadmap = null): array
+    public static function schema(JsonSchema $schema, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, bool $threads = false, bool $readerPoints = false, ?bool $withRoadmap = null, array $advantageEdges = []): array
     {
         // 有全书大纲的计划，首批章节也不再输出全书走向；旧计划按首批是否从第1章开始判断。
         $withRoadmap ??= $start === 1;
@@ -36,6 +37,8 @@ final class OutlineSchema
             ...($rhythm === null ? [] : ['rhythm' => OutlineRhythm::schema($schema, $rhythm)]),
             // 冻结了多线编排的计划每章另有主推线索、视角人物与短切镜头。
             ...($threads ? ['threads' => OutlineThreads::chapterSchema($schema)] : []),
+            // 有主角优势卡的计划：每章填写会用到的原文，用不到就留空数组。同一项后文还可以再填。
+            ...($advantageEdges === [] ? [] : ['advantage_uses' => $schema->array()->items($schema->string()->enum($advantageEdges))->max(count($advantageEdges))->required()]),
         ])->withoutAdditionalProperties();
         $fields = [
             'chapters' => $schema->array()->items($chapter)->min($end - $start + 1)->max($end - $start + 1)->required(),
@@ -59,10 +62,11 @@ final class OutlineSchema
     }
 
     /** 严格解析整批；任何章节不合格时整批不接纳，不做截断或自动补章。
+     * @param  array{threads: list<array<string, string>>|null, protagonist: string}|null  $threads  多线编排：后续批次给出首批定义的线索，首批为 null 时从本批 roadmap 取
+     * @param  list<string>  $advantageEdges  有主角优势卡时校验 advantage_uses；空列表表示旧计划
      * @return array<string, mixed>
      */
-    /** @param  array{threads: list<array<string, string>>|null, protagonist: string}|null  $threads  多线编排：后续批次给出首批定义的线索，首批为 null 时从本批 roadmap 取 */
-    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null, bool $readerPoints = false, ?bool $withRoadmap = null): array
+    public static function parse(string $text, int $start, int $end, int $total, ?array $rhythm = null, bool $foreshadows = false, ?array $threads = null, bool $readerPoints = false, ?bool $withRoadmap = null, array $advantageEdges = []): array
     {
         $withRoadmap ??= $start === 1;
         try {
@@ -94,12 +98,32 @@ final class OutlineSchema
                 $chapterThreads = OutlineThreads::parseChapter($chapter['threads'] ?? null, array_column($threadList, 'key'), $threads['protagonist']);
                 unset($chapter['threads']);
             }
+            // 本章会用到的优势原文单独收下：空数组表示本章没有相关的手艺、人或事，不写进章计划。
+            $acceptedUses = [];
+            if ($advantageEdges !== []) {
+                if (! is_array($chapter) || ! array_key_exists('advantage_uses', $chapter) || ! is_array($chapter['advantage_uses']) || ! array_is_list($chapter['advantage_uses'])) {
+                    throw new InvalidArgumentException('主角优势本章缺少advantage_uses');
+                }
+                foreach ($chapter['advantage_uses'] as $edge) {
+                    if (! is_string($edge) || ! in_array($edge, $advantageEdges, true)) {
+                        throw new InvalidArgumentException('主角优势「'.(is_string($edge) ? $edge : '').'」不在设定卡片里');
+                    }
+                    if (in_array($edge, $acceptedUses, true)) {
+                        throw new InvalidArgumentException('主角优势「'.$edge.'」在同一章里重复了');
+                    }
+                    $acceptedUses[] = $edge;
+                }
+                unset($chapter['advantage_uses']);
+            }
             self::stringObject($chapter, ['title', 'summary', 'objective', 'conflict', 'hook'], $rhythm === null ? ['chapter_number', 'progression_points'] : ['chapter_number', 'progression_points', 'rhythm']);
             if ($rhythm !== null) {
                 $chapter['rhythm'] = OutlineRhythm::parse($chapter['rhythm'], $rhythm, $start + $i);
             }
             if ($chapterThreads !== null) {
                 $chapter['threads'] = $chapterThreads;
+            }
+            if ($acceptedUses !== []) {
+                $chapter['advantage_uses'] = $acceptedUses;
             }
             if (! is_int($chapter['chapter_number']) || $chapter['chapter_number'] !== $start + $i || mb_strlen($chapter['title']) > 255 || preg_match('/^第\s*[0-9一二三四五六七八九十百千万零〇]+\s*章[\s：:]*$/u', trim($chapter['title'])) === 1) {
                 throw new InvalidArgumentException('章序不连续或章名只是占位符');

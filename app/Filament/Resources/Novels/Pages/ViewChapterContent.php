@@ -41,6 +41,7 @@ use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\OpeningBrief;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\PlanningJson;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\ReadingQuality;
 use App\Services\Pipeline\RevisionWorkbench;
 use App\Services\Pipeline\StoryProfile;
@@ -965,6 +966,17 @@ class ViewChapterContent extends Page implements HasTable
         $milestone = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['milestone_review'] ?? null) : null;
         // 开篇交代检查同样只记录：前三章逐项列出交代情况。
         $opening = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['opening_review'] ?? []) : [];
+        $advantageRaw = ($result['body_hash'] ?? null) === hash('sha256', $body) && is_array($result['advantage_review'] ?? null) ? $result['advantage_review'] : null;
+        $advantageRows = [];
+        if (is_array($advantageRaw)) {
+            foreach (array_is_list($advantageRaw) ? $advantageRaw : [$advantageRaw] as $advantage) {
+                if (! is_array($advantage)) {
+                    continue;
+                }
+                $advantageRows[] = ['title' => '主角优势：'.($advantage['edge'] ?? ''), 'verdict' => ProtagonistAdvantage::COVERAGE_LABELS[$advantage['coverage'] ?? ''] ?? ($advantage['coverage'] ?? ''),
+                    'note' => (filled($advantage['reason'] ?? null) ? preg_replace('/。+$/u', '', (string) $advantage['reason']).'。' : '').'只说重生或穿越不算用上；手艺和对人的了解后面碰到还要再用；没写到时会补写一次。'];
+            }
+        }
 
         // 章末交接只记录：故事时间、人物所在和新留下的约定；章纲外的约定单独标出。
         $handoff = ($result['body_hash'] ?? null) === hash('sha256', $body) ? ($result['handoff'] ?? null) : null;
@@ -991,6 +1003,7 @@ class ViewChapterContent extends Page implements HasTable
                         .'。下一章生成时会先接住这些约定；只作记录，不影响检查结论。']]),
             ...array_map(fn (array $item): array => ['title' => '开篇交代：'.$item['topic'], 'verdict' => OpeningBrief::COVERAGE_LABELS[$item['coverage']] ?? $item['coverage'],
                 'note' => ($item['reason'] === '' ? '' : preg_replace('/。+$/u', '', $item['reason']).'。').'只作记录，不影响检查结论；没交代清楚时可在正文里手改或按批注重写。'], $opening),
+            ...$advantageRows,
             ...($payoff === null ? [] : [['title' => '兑现点：'.OutlineRhythm::SIZES[$planned['size'] ?? 'small'].'兑现·'.($planned['type'] ?? '').'（'.($planned['description'] ?? '').'）',
                 'verdict' => OutlineRhythm::DELIVERY_LABELS[$payoff['delivery']] ?? $payoff['delivery'],
                 'note' => $payoff['reason'].'。只作记录，不影响检查结论；没写足时可在正文里手改或按批注重写。']]),

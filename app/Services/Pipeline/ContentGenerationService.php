@@ -113,6 +113,10 @@ final class ContentGenerationService
             if ($handoff !== null) {
                 $snapshot['previous_handoff'] = $handoff;
             }
+            // 主角优势还剩哪些、哪些已经失手：只在冻结了这个标记且设定里有卡片的新运行记下。
+            if (ProtagonistAdvantage::frozen($config) && ($advantageState = ProtagonistAdvantage::carry($novel, $chapterNumber, $plan->confirmation->setting)) !== null) {
+                $snapshot['advantage_state'] = $advantageState;
+            }
             // 上一章停在半截场面时，下一章第一场必须在原地演完；只在新运行冻结。
             $opening = ChapterHandoff::unfinishedOpening($novel, $chapterNumber);
             if ($opening !== null) {
@@ -875,6 +879,7 @@ final class ContentGenerationService
             'sample_instruction' => StoryProfile::SAMPLE_VERSION,
             'scene_streak' => ScenePlanning::STREAK_VERSION,
             'prop_cap' => ContentStyleRules::PROP_CAP,
+            'protagonist_advantage' => ProtagonistAdvantage::VERSION,
         ] as $key => $version) {
             if (($source[$key] ?? null) === $version) {
                 $config[$key] = $version;

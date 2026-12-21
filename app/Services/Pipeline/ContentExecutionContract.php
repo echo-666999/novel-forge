@@ -247,6 +247,8 @@ final class ContentExecutionContract
             .(($context['voice_cards'] ?? false) === true ? SettingSchema::voiceInstructions() : '')
             .(isset($context['chapter_rhythm']) && ! isset($context['draft_repair_slot']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']) : '')
             .(isset($context['opening_items']) && ! isset($context['draft_repair_slot']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'draft') : '')
+            .(isset($context['advantage_card']) && ! isset($context['draft_repair_slot']) ? ProtagonistAdvantage::chapterInstructions($context['advantage_card'], 'draft') : '')
+            .(isset($context['advantage_hold']) && ! isset($context['draft_repair_slot']) ? ProtagonistAdvantage::holdInstructions($context['advantage_hold'], ($context['advantage_hold_opening'] ?? false) === true) : '')
             .(isset($context['chapter_milestone']) && ! isset($context['draft_repair_slot']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'draft') : '')
             .(isset($context['social_order']) ? (isset($context['draft_repair_slot']) ? "\n".SocialOrder::languageInstructions() : SocialOrder::chapterInstructions('draft')) : '')
             .(isset($context['scene_transition']) ? self::transitionInstructions('draft') : '')
@@ -289,6 +291,8 @@ final class ContentExecutionContract
                 .(isset($context['opening_mode']) ? ContentStyleRules::fineInstructions($context['opening_mode']) : '')
                 .(isset($context['chapter_rhythm']) ? OutlineRhythm::chapterInstructions($context['chapter_rhythm']).'细纲要给兑现点单独留一个场景，不要挤在场景末尾一笔带过。' : '')
                 .(isset($context['opening_items']) ? OpeningBrief::chapterInstructions($context['opening_items'], 'fine') : '')
+                .(isset($context['advantage_card']) ? ProtagonistAdvantage::chapterInstructions($context['advantage_card'], 'fine') : '')
+                .(isset($context['advantage_hold']) ? ProtagonistAdvantage::holdInstructions($context['advantage_hold'], ($context['advantage_hold_opening'] ?? false) === true) : '')
                 .(isset($context['chapter_milestone']) ? VolumeMilestones::chapterInstructions($context['chapter_milestone'], 'fine') : '')
                 .(isset($context['social_order']) ? SocialOrder::chapterInstructions('fine') : '')
                 .(isset($context['scene_transition']) ? self::transitionInstructions('fine') : '')
@@ -308,6 +312,7 @@ final class ContentExecutionContract
                 .($step === 'check' && isset($context['payoff_review']) ? OutlineRhythm::reviewInstructions($context['payoff_review']) : '')
                 .($step === 'check' && isset($context['milestone_review']) ? VolumeMilestones::reviewInstructions($context['milestone_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
+                .($step === 'check' && isset($context['advantage_review']) ? ProtagonistAdvantage::reviewInstructions($context['advantage_review']) : '')
                 .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts') : '')
                 .($step === 'check' && isset($context['unfinished_opening']) ? ChapterHandoff::bridgeInstructions($context['unfinished_opening'], 'check') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
@@ -836,6 +841,9 @@ final class ContentExecutionContract
             // 前三章带开篇交代清单的检查另记每项交代情况。
             if ($step === 'check' && isset($context['opening_review'])) {
                 $result['opening_review'] = OpeningBrief::reviewSchema($schema, count($context['opening_review']), array_keys($context['anchors']));
+            }
+            if ($step === 'check' && isset($context['advantage_review'])) {
+                $result['advantage_review'] = ProtagonistAdvantage::reviewSchema($schema, array_keys($context['anchors']), is_array($context['advantage_review']) ? $context['advantage_review'] : []);
             }
             if ($step === 'check' && isset($context['handoff_review'])) {
                 $result['handoff'] = ChapterHandoff::schema($schema, in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts');

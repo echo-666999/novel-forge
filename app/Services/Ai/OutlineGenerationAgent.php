@@ -10,6 +10,7 @@ use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\OutlineSchema;
 use App\Services\Pipeline\OutlineThreads;
 use App\Services\Pipeline\PlanReview;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
@@ -39,6 +40,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .($this->options->outlineRhythm !== null && $this->options->outlineRange['start'] === 1 ? ChapterCoherence::outlineInstructions() : '')
             .($this->options->storyFoundation && $this->options->outlineRange['start'] <= OpeningBrief::LAST_CHAPTER ? OpeningBrief::outlineInstructions() : '')
             .($this->options->storyFoundation ? StoryFoundation::outlineInstructions() : '')
+            .($this->options->protagonistAdvantage ? ProtagonistAdvantage::outlineInstructions() : '')
             .($this->options->socialOrder ? SocialOrder::planInstructions() : '')
             .($this->options->outlineForeshadows && $this->firstWithRoadmap() ? OutlineForeshadows::instructions() : '')
             .($this->options->outlineThreads ? OutlineThreads::instructions($this->firstWithRoadmap()) : '')
@@ -63,7 +65,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->firstWithRoadmap(), $this->options->outlineThreads, $this->options->readerPoints, $this->firstWithRoadmap()]);
+        return OutlineSchema::schema($schema, ...[...array_values($this->options->outlineRange), $this->options->outlineRhythm, $this->options->outlineForeshadows && $this->firstWithRoadmap(), $this->options->outlineThreads, $this->options->readerPoints, $this->firstWithRoadmap(), $this->options->advantageEdges]);
     }
 
     /** 本批是否输出全书走向：有全书大纲的计划不输出，旧计划只有首批输出。 */

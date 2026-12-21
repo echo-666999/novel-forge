@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Services\Ai\TextRequestOptions;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\MasterOutline;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\SettingExecutor;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\SocialOrder;
@@ -189,6 +190,7 @@ class B02SettingTest extends TestCase
         $this->assertSame(TextRequestOptions::SETTING_LONG_OUTPUT, $novel->generation_config['max_output_tokens']);
         $this->assertSame(SettingSchema::CARD_VERSION, $novel->generation_config['character_cards']);
         $this->assertSame(StoryFoundation::VERSION, $novel->generation_config['story_foundation']);
+        $this->assertSame(ProtagonistAdvantage::VERSION, $novel->generation_config['protagonist_advantage']);
         $this->assertSame(MasterOutline::VERSION, $novel->generation_config['master_outline']);
         $this->assertArrayNotHasKey('key', $novel->generation_config);
         Queue::assertPushed(RunSettingJob::class, 1);
@@ -215,6 +217,8 @@ class B02SettingTest extends TestCase
             $this->assertStringContainsString('扩展人物卡', json_encode($request->data(), JSON_UNESCAPED_UNICODE));
             // 新书设定另列前三章必须交代的背景。
             $this->assertArrayHasKey('opening_brief', $request['text']['format']['schema']['properties']);
+            // 灯塔来信不是重生或穿越，不要求主角优势卡。
+            $this->assertArrayNotHasKey('protagonist_advantages', $request['text']['format']['schema']['properties']);
             $this->assertArrayHasKey('goal_ladder', $request['text']['format']['schema']['properties']);
             $this->assertStringContainsString('开篇交代清单', json_encode($request->data(), JSON_UNESCAPED_UNICODE));
             $this->assertSame(0.7, $request['temperature']);

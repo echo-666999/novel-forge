@@ -29,7 +29,7 @@ final class SettingSchema
     /** 为 SDK 构造严格字段结构，不把仅能解析 JSON 等同于契约通过。
      * @return array<string, Type>
      */
-    public static function schema(JsonSchema $schema, bool $cards = false, bool $storyFoundation = false, bool $socialOrder = false): array
+    public static function schema(JsonSchema $schema, bool $cards = false, bool $storyFoundation = false, bool $socialOrder = false, bool $protagonistAdvantage = false): array
     {
         $character = self::strings($schema, self::CHARACTER_FIELDS);
         // 冻结了扩展人物卡的书：每张卡另有层级、欲望、恐惧、毛病、秘密、与主角关系、人物弧线、小习惯和代表台词。
@@ -60,6 +60,10 @@ final class SettingSchema
         if ($socialOrder) {
             $fields['social_order'] = SocialOrder::schema($schema);
         }
+        // 重生或穿越的新书：另列后文要逐次用掉的具体优势。旧书和普通题材不带这个字段。
+        if ($protagonistAdvantage) {
+            $fields['protagonist_advantages'] = ProtagonistAdvantage::schema($schema);
+        }
 
         return $fields;
     }
@@ -75,7 +79,7 @@ final class SettingSchema
             throw new InvalidArgumentException('设定响应不是完整有效的 JSON');
         }
         // 故事根基字段可选：有哪一项就校验哪一项，旧书没有这些字段。
-        $optional = is_array($data) ? array_values(array_intersect(['opening_brief', 'protagonist_situation', 'goal_ladder', 'social_order'], array_keys($data))) : [];
+        $optional = is_array($data) ? array_values(array_intersect(['opening_brief', 'protagonist_situation', 'goal_ladder', 'social_order', 'protagonist_advantages'], array_keys($data))) : [];
         self::keys($data, ['world', 'characters', 'tone', 'core_conflict', 'preserved_details', 'open_questions', ...$optional]);
         self::stringObject($data['world'], ['era', 'background'], ['rules']);
         self::stringList($data['world']['rules']);
@@ -124,6 +128,9 @@ final class SettingSchema
         }
         if (in_array('social_order', $optional, true)) {
             $data['social_order'] = SocialOrder::parse($data['social_order']);
+        }
+        if (in_array('protagonist_advantages', $optional, true)) {
+            $data['protagonist_advantages'] = ProtagonistAdvantage::parse($data['protagonist_advantages']);
         }
 
         return $data;

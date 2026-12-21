@@ -3,6 +3,7 @@
 namespace App\Services\Ai;
 
 use App\Services\Pipeline\OpeningBrief;
+use App\Services\Pipeline\ProtagonistAdvantage;
 use App\Services\Pipeline\SettingSchema;
 use App\Services\Pipeline\SocialOrder;
 use App\Services\Pipeline\StoryFoundation;
@@ -30,6 +31,7 @@ final class SettingDecisionAgent implements Agent, HasStructuredOutput
         return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
             .($this->options->characterCards ? SettingSchema::cardInstructions() : '')
             .($this->options->storyFoundation ? OpeningBrief::settingInstructions($this->options->openingChecklist).StoryFoundation::settingInstructions(decision: true) : '')
+            .($this->options->protagonistAdvantage ? ProtagonistAdvantage::settingInstructions(decision: true) : '')
             .($this->options->socialOrder ? SocialOrder::settingInstructions($this->options->socialReference) : '');
     }
 
@@ -44,7 +46,7 @@ final class SettingDecisionAgent implements Agent, HasStructuredOutput
      */
     public function schema(JsonSchema $schema): array
     {
-        return ['setting' => $schema->object(SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder))->withoutAdditionalProperties()->required(),
+        return ['setting' => $schema->object(SettingSchema::schema($schema, $this->options->characterCards, $this->options->storyFoundation, $this->options->socialOrder, $this->options->protagonistAdvantage))->withoutAdditionalProperties()->required(),
             'answers' => $schema->array()->items($schema->string())->required()];
     }
 
