@@ -134,19 +134,23 @@ class ProductionAssistantTest extends TestCase
         $this->assertSame(0, CostLog::query()->where('prompt_version', 'assistant-v1')->count());
     }
 
-    /** 整理稿取标记之间的原文；没有标记时用整段回复。 */
+    /** 最终稿取标记之间的原文。问答轮没有标记，不当成整理稿。 */
     public function test_premise_extract_uses_the_marked_draft(): void
     {
-        $this->assertStringContainsString('【原始创意】', (new PremiseAssistantAgent)->instructions());
+        $instructions = (new PremiseAssistantAgent)->instructions();
+        $this->assertStringContainsString('【原始创意】', $instructions);
+        $this->assertStringContainsString('这一轮不要输出原始创意全文', $instructions);
+        $this->assertStringContainsString('全部确认之后', $instructions);
         $this->assertSame('八十年代摆摊养活一家人。待定：结局。', PremiseAssistant::extract("说明。\n【原始创意】\n八十年代摆摊养活一家人。待定：结局。\n【原始创意结束】\n还可以改年代。"));
-        $this->assertSame('没有标记的全文', PremiseAssistant::extract('没有标记的全文'));
+        $this->assertSame('', PremiseAssistant::extract('年代是八十年代还是九十年代？'));
         $prompt = app(PremiseAssistant::class)->compose('改成九十年代', [
             ['role' => 'user', 'text' => '重生摆摊'],
-            ['role' => 'assistant', 'text' => "【原始创意】\n八十年代摆摊。\n【原始创意结束】"],
+            ['role' => 'assistant', 'text' => '年代是八十年代还是九十年代？'],
         ]);
         $this->assertStringContainsString('改成九十年代', $prompt);
         $this->assertStringContainsString('重生摆摊', $prompt);
-        $this->assertStringContainsString('八十年代摆摊', $prompt);
+        $this->assertStringContainsString('年代是八十年代还是九十年代？', $prompt);
+        $this->assertStringContainsString('不要输出原始创意全文', $prompt);
     }
 
     /** 整理创意的对话不挂在小说上；满意后创建页用这份整理稿，复制旧书时不用。 */
@@ -154,11 +158,18 @@ class ProductionAssistantTest extends TestCase
     {
         Queue::fake();
         $assistant = Livewire::test('production-assistant')->call('switchMode', 'premise')->set('draft', '重生摆摊卖卤味')->call('ask', '/admin/novels/create');
-        $assistant->assertSet('draft', '')->assertSee('重生摆摊卖卤味')->assertSee('A03 Fake Provider')->call('usePremise');
+        $assistant->assertSet('draft', '')->assertSee('重生摆摊卖卤味')->assertSee('A03 Fake Provider')->call('usePremise')->assertHasErrors(['draft']);
+        $this->assertNull(PremiseAssistant::storedDraft());
+        $final = "【原始创意】\n重生回八十年代，摆摊卖卤味养活一家人。\n【原始创意结束】";
+        $assistant->set('messages', [
+            ['role' => 'user', 'text' => '重生摆摊卖卤味'],
+            ['role' => 'assistant', 'text' => $final],
+            ['role' => 'user', 'text' => '结局呢'],
+            ['role' => 'assistant', 'text' => '结局你想停在开店，还是先保住一家人？'],
+        ])->call('usePremise')->assertHasNoErrors();
         $draft = PremiseAssistant::storedDraft();
-        $this->assertNotNull($draft);
-        $this->assertStringContainsString('A03 Fake Provider', $draft);
-        $log = CostLog::query()->where('prompt_version', 'premise-assistant-v1')->first();
+        $this->assertSame('重生回八十年代，摆摊卖卤味养活一家人。', $draft);
+        $log = CostLog::query()->where('prompt_version', 'premise-assistant-v2')->first();
         $this->assertNotNull($log);
         $this->assertNull($log->novel_id);
         $this->assertSame('premise-assistant', $log->request_parameters['purpose']);

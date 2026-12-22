@@ -35,16 +35,15 @@ final class PremiseAssistant
         return 'premise-draft.'.auth()->id();
     }
 
-    /** 从助手回复里取出标记之间的原文。没有标记时用整段回复。 */
+    /** 从助手回复里取出标记之间的最终稿。问答轮没有标记，不当成整理稿。 */
     public static function extract(string $message): string
     {
         $pattern = '/'.preg_quote(self::OPEN, '/').'\s*(.*?)\s*'.preg_quote(self::CLOSE, '/').'/su';
         if (preg_match_all($pattern, $message, $matches) === false || ($matches[1] ?? []) === []) {
-            return trim($message);
+            return '';
         }
-        $text = trim((string) $matches[1][array_key_last($matches[1])]);
 
-        return $text === '' ? trim($message) : $text;
+        return trim((string) $matches[1][array_key_last($matches[1])]);
     }
 
     /** 组装当次提示，供调用和测试核对同一份内容。
@@ -57,7 +56,7 @@ final class PremiseAssistant
             $lines[] = ($message['role'] === 'user' ? '作者：' : '助手：').$message['text'];
         }
         $lines[] = '作者：'.trim($idea);
-        $lines[] = '请按整理口径，给出改过之后的完整原始创意。';
+        $lines[] = '若还有没确认的问题，只列出这些问题，不要输出原始创意全文。全部确认后，才给出带标记的最终稿。';
 
         return implode("\n", $lines);
     }
@@ -71,7 +70,7 @@ final class PremiseAssistant
         if ($model === null) {
             throw new AiGenerationException('请先在「模型供应商」保存可用密钥。', 'missing_credentials');
         }
-        $log = $this->texts->generate($this->compose($idea, $history), App::runningUnitTests() ? 'fake' : 'real', $model, null, promptVersion: 'premise-assistant-v1', options: TextRequestOptions::premiseAssistant());
+        $log = $this->texts->generate($this->compose($idea, $history), App::runningUnitTests() ? 'fake' : 'real', $model, null, promptVersion: 'premise-assistant-v2', options: TextRequestOptions::premiseAssistant());
         $text = trim((string) $log->response_text);
         if ($text === '') {
             throw new AiGenerationException('助手没有返回内容。', 'empty_response');
@@ -80,14 +79,14 @@ final class PremiseAssistant
         return $text;
     }
 
-    /** 只保留最近几轮。助手上一份整理稿可以比作者的短句长。
+    /** 问答要留住前面的问题和回答。助手上一份最终稿可以比作者的短句长。
      * @param  list<array{role: string, text: string}>  $history
      * @return list<array{role: string, text: string}>
      */
     private function history(array $history): array
     {
         $messages = [];
-        foreach (array_slice($history, -8) as $message) {
+        foreach (array_slice($history, -24) as $message) {
             if (! is_array($message) || ! in_array($message['role'] ?? null, ['user', 'assistant'], true) || ! is_string($message['text'] ?? null)) {
                 continue;
             }

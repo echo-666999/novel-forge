@@ -86,9 +86,10 @@ new class extends Component
     public function usePremise(): void
     {
         abort_unless(auth()->check(), 403);
+        $this->resetErrorBag();
         $premise = $this->currentPremise();
         if ($premise === null) {
-            $this->addError('draft', '先让助手整理一版，再写入原始创意。');
+            $this->addError('draft', '问题还没确认完，还没有最终创意。');
 
             return;
         }
@@ -122,8 +123,9 @@ new class extends Component
                 continue;
             }
             $text = PremiseAssistant::extract($this->messages[$index]['text']);
-
-            return $text === '' ? null : $text;
+            if ($text !== '') {
+                return $text;
+            }
         }
 
         return null;
@@ -134,8 +136,8 @@ new class extends Component
     {
         if ($this->mode === 'premise') {
             return $this->currentPremise() === null
-                ? '先写一两句，助手整理成原始创意'
-                : '满意后写入创建页。创建时原始创意用这份整理稿，设定和大纲都按它走。';
+                ? '先写一两句。不确定的地方先问清楚，全部确认后再给出一份最终创意。'
+                : '这是确认后的最终创意。还要改就继续说；满意后写入创建页。';
         }
         if (trim($this->pageUrl) === '') {
             return '打开后会带上当前页面';
@@ -226,7 +228,7 @@ new class extends Component
         <p class="nf-assistant-empty">{{ $this->headline() }}</p>
 
         @if ($messages === [])
-            <p class="nf-assistant-empty">{{ $mode === 'premise' ? '一两句话就够，例如：重生回八十年代，摆摊卖卤味养活一家人。助手整理成能定方向的原文，你可以接着改，满意后再写入创建页。' : '直接问「这一步为什么停了」，或写下页面上看到的报错。' }}</p>
+            <p class="nf-assistant-empty">{{ $mode === 'premise' ? '一两句话就够，例如：重生回八十年代，摆摊卖卤味养活一家人。不确定的地方助手会先问，全部确认后才给出一份最终创意。' : '直接问「这一步为什么停了」，或写下页面上看到的报错。' }}</p>
         @else
             <div class="nf-assistant-log">
                 @foreach ($messages as $turn)
@@ -238,7 +240,7 @@ new class extends Component
         <x-slot name="footer">
             <form class="nf-assistant-form" x-on:submit.prevent="$wire.ask(window.location.pathname + window.location.search)">
                 <x-filament::input.wrapper>
-                    <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="{{ $mode === 'premise' ? '例如：重生回八十年代，摆摊卖卤味。把年代改成九十年代。' : '例如：这一步为什么停了？' }}" maxlength="2000"></textarea>
+                    <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="{{ $mode === 'premise' ? '例如：重生回八十年代，摆摊卖卤味。或直接回答上面的问题。' : '例如：这一步为什么停了？' }}" maxlength="2000"></textarea>
                 </x-filament::input.wrapper>
                 @error('draft')
                     <p class="nf-assistant-error">{{ $message }}</p>
