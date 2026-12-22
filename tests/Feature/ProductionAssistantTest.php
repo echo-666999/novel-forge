@@ -126,6 +126,15 @@ class ProductionAssistantTest extends TestCase
         Livewire::test('production-assistant')->assertSee('为什么停了')->assertSee('A03 Fake Provider');
     }
 
+    /** 请求被中途掐断时，侧栏留下可再试的说明，输入还在。 */
+    public function test_interrupted_ask_shows_a_retry_message(): void
+    {
+        $html = $this->get('/admin')->assertOk()->getContent();
+        $this->assertStringContainsString('这次没有得到回答，请再试一次。', $html);
+        $this->assertStringContainsString('.catch(() => failed = true)', $html);
+        $this->assertStringContainsString('set_time_limit(120)', file_get_contents(resource_path('views/components/⚡production-assistant.blade.php')));
+    }
+
     /** 空问题不调用模型。 */
     public function test_empty_question_is_rejected(): void
     {

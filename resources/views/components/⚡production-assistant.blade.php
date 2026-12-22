@@ -65,6 +65,7 @@ new class extends Component
             return;
         }
         RateLimiter::hit($this->rateKey(), 60);
+        $this->allowAssistantRequestTime();
         $history = $this->messages;
         $this->messages[] = ['role' => 'user', 'text' => $question];
         $this->draft = '';
@@ -192,6 +193,15 @@ new class extends Component
     {
         return 'production-assistant:'.auth()->id();
     }
+
+    /** 网页请求默认大约 30 秒就停。助手要等模型，把这次请求放到供应商超时之后。 */
+    private function allowAssistantRequestTime(): void
+    {
+        $limit = (int) ini_get('max_execution_time');
+        if ($limit > 0 && $limit < 120) {
+            set_time_limit(120);
+        }
+    }
 };
 ?>
 
@@ -238,13 +248,14 @@ new class extends Component
         @endif
 
         <x-slot name="footer">
-            <form class="nf-assistant-form" x-on:submit.prevent="$wire.ask(window.location.pathname + window.location.search)">
+            <form class="nf-assistant-form" x-data="{ failed: false }" x-on:submit.prevent="failed = false; $wire.ask(window.location.pathname + window.location.search).catch(() => failed = true)">
                 <x-filament::input.wrapper>
                     <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="{{ $mode === 'premise' ? '例如：重生回八十年代，摆摊卖卤味。或直接回答上面的问题。' : '例如：这一步为什么停了？' }}" maxlength="2000"></textarea>
                 </x-filament::input.wrapper>
                 @error('draft')
                     <p class="nf-assistant-error">{{ $message }}</p>
                 @enderror
+                <p class="nf-assistant-error" x-show="failed" x-cloak>这次没有得到回答，请再试一次。</p>
                 <div class="nf-assistant-actions">
                     <x-filament::button color="gray" type="button" wire:click="clear">新对话</x-filament::button>
                     <div class="nf-assistant-actions">
