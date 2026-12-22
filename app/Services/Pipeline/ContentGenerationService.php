@@ -643,8 +643,9 @@ final class ContentGenerationService
             if ($found['entry'] === null) {
                 throw new InvalidArgumentException('已保存的检查响应仍未通过当前校验：'.$found['error']);
             }
+            $version = ChapterVersion::where('chapter_id', $run->chapter_id)->findOrFail($run->chapter->current_candidate_version_id);
             $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
-            $entry = ['action' => 'revalidate_check', ...$found['entry'], 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
+            $entry = ['action' => 'revalidate_check', ...$found['entry'], 'body_hash' => $version->body_hash, 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
             if ($confirmed !== []) {
                 $entry['confirm_unknown'] = true;
                 $entry['confirmed_unknown_log_ids'] = $confirmed;
@@ -677,8 +678,9 @@ final class ContentGenerationService
             $this->assertIdle($novel, $confirmUnknown);
             $needed = $run->request_limit - $run->requests_used;
             $this->authorizeExecution($novel, $needed, $executionLimit, $run, $reason);
+            $version = ChapterVersion::where('chapter_id', $run->chapter_id)->findOrFail($run->chapter->current_candidate_version_id);
             $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
-            $entry = ['action' => 'recheck', 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
+            $entry = ['action' => 'recheck', 'body_hash' => $version->body_hash, 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
             if ($confirmed !== []) {
                 $entry['confirm_unknown'] = true;
                 $entry['confirmed_unknown_log_ids'] = $confirmed;

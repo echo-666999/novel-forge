@@ -239,6 +239,15 @@ class B04ExecutionTest extends TestCase
                 if ($this->scenario === 'evidence') {
                     $data['points'][0]['evidence_ids'] = ['p999'];
                 }
+                // 裸段号对上当前段就收下，重复和未知编号丢掉；还留着有效引用时检查继续。
+                if ($this->scenario === 'bare_evidence') {
+                    $data['points'][0]['evidence_ids'] = ['1', $id, $id, 'p999'];
+                    $data['hook']['evidence_ids'] = [1];
+                    foreach ($data['finding_reviews'] as &$review) {
+                        $review['evidence_ids'] = ['1', $id, '14'];
+                    }
+                    unset($review);
+                }
                 if ($this->scenario === 'missing_review') {
                     $data['finding_reviews'] = [];
                 }
@@ -823,6 +832,47 @@ class B04ExecutionTest extends TestCase
         $this->assertSame('check', CostLog::latest('id')->firstOrFail()->request_parameters['step']);
         $this->assertSame(1, ChapterVersion::count());
         $this->assertSame('pass', ChapterProgressionCheck::sole()->verdict);
+    }
+
+    /** 只重新推进检查若通过，即使开篇交代仍不足也不改当前正文。 */
+    public function test_recheck_pass_does_not_start_opening_revision(): void
+    {
+        $novel = B04ContentTest::readyNovel(true, 20);
+        $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
+        $confirmation = $novel->outlinePlans()->sole()->confirmation;
+        $setting = [...$confirmation->setting, 'opening_brief' => ['premise_hook' => '林澈重生回到灯塔失火前一年', 'items' => [
+            ['topic' => '前世的结局', 'content' => '前世灯塔失火，林澈被当成纵火者关了十年', 'technique' => '闻到煤油味触发回忆', 'chapter' => 1],
+            ['topic' => '重生的时间点', 'content' => '回到失火前一年的冬至', 'technique' => '看日历时的内心独白', 'chapter' => 1],
+        ]]];
+        DB::table('novel_setting_confirmations')->where('id', $confirmation->id)->update(['setting' => PlanningJson::encode($setting),
+            'content_hash' => PlanningJson::hash(['source_hash' => $confirmation->source_hash, 'setting' => $setting, 'decisions' => $confirmation->decisions])]);
+        $this->scenario = 'evidence';
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->drain();
+        $this->assertSame('invalid_schema', $run->fresh()->stop_reason);
+        $this->scenario = 'pass';
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->callAction('recheckProgress', ['reason' => '只重新检查当前候选', 'accept_request' => true])->assertHasNoActionErrors();
+        $this->drain();
+        $run = $run->fresh();
+        $this->assertSame('awaiting_review', $run->stop_reason);
+        $this->assertSame('pass', ChapterProgressionCheck::sole()->verdict);
+        $this->assertSame(1, ChapterVersion::count());
+        $this->assertSame(0, collect($run->control_history)->where('action', 'opening_revision')->count());
+        $this->assertSame(0, CostLog::where('request_parameters->step', 'revise')->count());
+    }
+
+    /** 裸段号、重复编号和未知编号不再让整次检查停住。 */
+    public function test_bare_and_duplicate_evidence_ids_still_pass(): void
+    {
+        $this->scenario = 'bare_evidence';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $check = ChapterProgressionCheck::sole();
+        $this->assertSame('pass', $check->verdict);
+        $this->assertNotSame([], $check->result['points'][0]['evidence']);
+        $this->assertSame(1, ChapterVersion::count());
     }
 
     /** 章纲带爽点节奏时，细纲与首稿指令写明本章兑现点、情绪最高点与钩子类型。 */

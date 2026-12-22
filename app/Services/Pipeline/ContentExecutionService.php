@@ -1483,21 +1483,23 @@ final class ContentExecutionService
                     $stop = match ($data['verdict']) {
                         'pass' => 'awaiting_review', 'blocked' => 'blocked', default => $this->canRevise($run) ? null : 'retry_limit',
                     };
+                    // 作者只重新检查或采用已保存检查时，通过只记下结论，不再改当前正文。
+                    $recoveryPass = $data['verdict'] === 'pass' && self::recoveryCheckOf($run, $source->body_hash);
                     // 检查通过但开篇交代不足：每个运行在修订额度内补写一次，补写后的复查只记录。
-                    if ($stop === 'awaiting_review' && ($run->config['opening_revision'] ?? null) === OpeningBrief::REVISION_VERSION
+                    if ($stop === 'awaiting_review' && ! $recoveryPass && ($run->config['opening_revision'] ?? null) === OpeningBrief::REVISION_VERSION
                         && OpeningBrief::revisionFindings($data['opening_review'] ?? [], []) !== [] && ! self::openingRevised($run) && $this->canRevise($run)) {
                         $run->control_history = [...$run->control_history, ['action' => 'opening_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
                         $stop = null;
                     }
                     // 检查通过但本章安排的优势没用上：每个运行补写一次。只提来历不算用上；消息失手则保留，不改回去。用上过的后面碰到还要再用。
-                    if ($stop === 'awaiting_review' && ($run->config['protagonist_advantage'] ?? null) === ProtagonistAdvantage::VERSION
+                    if ($stop === 'awaiting_review' && ! $recoveryPass && ($run->config['protagonist_advantage'] ?? null) === ProtagonistAdvantage::VERSION
                         && ProtagonistAdvantage::revisionFindings(is_array($data['advantage_review'] ?? null) ? $data['advantage_review'] : []) !== []
                         && ! self::advantageRevised($run) && $this->canRevise($run)) {
                         $run->control_history = [...$run->control_history, ['action' => 'advantage_revision', 'body_hash' => $source->body_hash, 'at' => now()->toIso8601String()]];
                         $stop = null;
                     }
                     // 检查已经通过：先补开篇，再按阅读分重写一次，最后按文风润色一次。同一轮只做一件，下一轮检查再做下一件。
-                    if ($stop === 'awaiting_review') {
+                    if ($stop === 'awaiting_review' && ! $recoveryPass) {
                         $continuation = $this->continuationAfterPass($run, $data, $source->body_hash);
                         if ($continuation !== null) {
                             $run->control_history = [...$run->control_history, $continuation];
@@ -1548,6 +1550,25 @@ final class ContentExecutionService
             $step === 'fine' && filled($run->config['fine_model'] ?? null) => $run->config['fine_model'],
             default => $run->config['model'],
         };
+    }
+
+    /** 这次通过来自作者对当前候选的恢复检查。恢复之后若已写出新正文，随后的通过仍按原规则继续。 */
+    private static function recoveryCheckOf(ChapterGenerationRun $run, string $bodyHash): bool
+    {
+        foreach (array_reverse($run->control_history ?? []) as $control) {
+            if (! in_array($control['action'] ?? null, ['recheck', 'revalidate_check'], true)) {
+                continue;
+            }
+            if (is_string($control['body_hash'] ?? null)) {
+                return $control['body_hash'] === $bodyHash;
+            }
+            $version = ChapterVersion::where('chapter_id', $run->chapter_id)->where('body_hash', $bodyHash)->first();
+
+            return $version !== null && $version->created_at !== null && isset($control['at'])
+                && $version->created_at->getTimestamp() <= strtotime((string) $control['at']);
+        }
+
+        return false;
     }
 
     /** 本运行是否已经为开篇交代送过修订。 */

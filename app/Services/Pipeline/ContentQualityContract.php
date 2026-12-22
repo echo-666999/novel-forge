@@ -416,22 +416,39 @@ final class ContentQualityContract
         return [$kept, $relocated];
     }
 
-    /** 引用只接受当前正文枚举ID，禁止猜测、重复或重抄模型引文。
+    /** 把检查引用收成当前正文锚点。裸段号对得上就收下，未知或重复的丢掉。
+     * @param  array<string, array{paragraph: int, text: string}>  $anchors
      * @return list<array{paragraph: int, quote: string}>
      */
-    private static function evidence(mixed $ids, array $anchors): array
+    public static function evidence(mixed $ids, array $anchors): array
     {
         ContentSchema::listing($ids);
         $seen = [];
         $result = [];
         foreach ($ids as $id) {
-            if (! is_string($id) || ! isset($anchors[$id]) || isset($seen[$id])) {
-                throw new InvalidArgumentException('检查使用未知或重复证据ID');
+            $anchor = self::anchorId($id, $anchors);
+            if ($anchor === null || isset($seen[$anchor])) {
+                continue;
             }
-            $seen[$id] = true;
-            $result[] = ['paragraph' => $anchors[$id]['paragraph'], 'quote' => $anchors[$id]['text']];
+            $seen[$anchor] = true;
+            $result[] = ['paragraph' => $anchors[$anchor]['paragraph'], 'quote' => $anchors[$anchor]['text']];
         }
 
         return $result;
+    }
+
+    /** 当前锚点ID，或能对上该锚点的裸段号。
+     * @param  array<string, mixed>  $anchors
+     */
+    private static function anchorId(mixed $id, array $anchors): ?string
+    {
+        if (is_int($id) || (is_string($id) && preg_match('/^[1-9][0-9]*$/', $id) === 1)) {
+            $id = 'p'.$id;
+        }
+        if (! is_string($id) || ! isset($anchors[$id])) {
+            return null;
+        }
+
+        return $id;
     }
 }

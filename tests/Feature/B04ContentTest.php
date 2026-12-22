@@ -9,6 +9,7 @@ use App\Models\Novel;
 use App\Models\NovelOutlineChapter;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
+use App\Services\Pipeline\ContentQualityContract;
 use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\PlanningJson;
 use App\Services\Pipeline\ProgressionChecker;
@@ -211,6 +212,30 @@ class B04ContentTest extends TestCase
         }
         $this->assertSame('字段缺失或包含额外字段：多了character_budget', ContentSchema::describeStoredFields('字段缺失或包含额外字段', 'revise', ['ranges' => [], 'character_budget' => ['current' => 1]]));
         $this->assertSame('修订范围过大', ContentSchema::describeStoredFields('修订范围过大', 'revise', ['ranges' => []]));
+    }
+
+    /** 裸段号对上当前锚点就收下；只剩未知编号时，肯定判断仍因缺少原文证据失败。 */
+    public function test_check_maps_bare_paragraph_numbers_and_drops_unknown_evidence(): void
+    {
+        $body = self::body();
+        $id = array_key_first(ContentSchema::anchors($body));
+        $payload = [
+            'points' => [['id' => 'chapter-1-point-1', 'met' => true, 'reason' => '比对完成', 'evidence_ids' => ['2', $id, $id, 'p999']]],
+            'hook' => ['met' => true, 'reason' => '钩子成立', 'evidence_ids' => [3]],
+            'setting_violations' => [],
+            'continuity_issues' => [],
+            'story_tensions' => [],
+        ];
+        $result = ContentQualityContract::check($payload, $body, ['chapter-1-point-1'], []);
+        $this->assertSame('pass', $result['verdict']);
+        $this->assertNotSame([], $result['points'][0]['evidence']);
+        $payload['points'][0]['evidence_ids'] = ['p999'];
+        try {
+            ContentQualityContract::check($payload, $body, ['chapter-1-point-1'], []);
+            $this->fail('肯定判断丢掉全部无效引用后仍须有原文证据');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('肯定判断缺少原文证据', $error->getMessage());
+        }
     }
 
     /** 旧格式证据及范围保护保留为纯契约回归。 */

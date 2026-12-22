@@ -53,19 +53,12 @@ final class ContentReadingContract
             }
             $seen[$review['id']] = true;
             ContentSchema::text($review['reason']);
-            ContentSchema::listing($review['evidence_ids']);
-            $evidence = [];
-            foreach ($review['evidence_ids'] as $id) {
-                if (! is_string($id) || ! isset($anchors[$id]) || isset($evidence[$id])) {
-                    throw new InvalidArgumentException('全文复核引用未知或重复证据ID');
-                }
-                $evidence[$id] = ['paragraph' => $anchors[$id]['paragraph'], 'quote' => $anchors[$id]['text']];
-            }
+            $evidence = ContentQualityContract::evidence($review['evidence_ids'], $anchors);
             if ($evidence === []) {
                 throw new InvalidArgumentException('全文复核缺少当前正文证据');
             }
             // 复用原定位器，否定结论也必须附带可定位证据。
-            $mapped = (new ProgressionChecker)->validate(['points' => [['id' => $review['id'], 'met' => true, 'reason' => $review['reason'], 'evidence' => array_values($evidence)]],
+            $mapped = (new ProgressionChecker)->validate(['points' => [['id' => $review['id'], 'met' => true, 'reason' => $review['reason'], 'evidence' => $evidence]],
                 'hook' => ['met' => false, 'reason' => '定位复用，不是钩子判断', 'evidence' => []], 'conflicts' => []], $body, [$review['id']]);
             $normalized[] = [...$review, 'evidence' => $mapped['points'][0]['evidence']];
             if (! $review['fixed'] && $result['verdict'] === 'pass') {
