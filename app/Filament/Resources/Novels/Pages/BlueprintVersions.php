@@ -2,6 +2,9 @@
 
 namespace App\Filament\Resources\Novels\Pages;
 
+use App\Enums\GenerationMode;
+use App\Enums\Stage;
+use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
 use App\Filament\Support\HelpHint;
@@ -29,7 +32,7 @@ use Illuminate\Contracts\View\View;
 use Livewire\Attributes\Locked;
 use UnitEnum;
 
-/** 设定版本：顶部展示最新确认版本的完整设定，底部是默认收起的历史版本列表（可查看、对照），所有批准沿用既有确认契约。 */
+/** 设定版本：顶部展示最新确认版本的完整设定；尚未确认时展示模型生成的设定候选，底部是默认收起的历史版本列表（可查看、对照），所有批准沿用既有确认契约。 */
 class BlueprintVersions extends Page implements HasTable
 {
     use InteractsWithRecord;
@@ -65,14 +68,18 @@ class BlueprintVersions extends Page implements HasTable
     public function content(Schema $schema): Schema
     {
         return $schema->components([
-            // 顶部直接展示最新确认版本的完整设定；历史版本列表收进底部默认收起的区块。
+            // 顶部直接展示最新确认版本；尚未确认时展示模型生成的候选，供审阅世界观、人物和待确认问题。
             Section::make('当前设定')->compact()
-                ->description(fn (): string => ($latest = $this->latest()) === null ? '尚无确认版本。' : '确认版本 #'.$latest->id.' · '.$latest->confirmed_at?->format('Y-m-d H:i').' · '.(User::find($latest->confirmed_by)?->name ?? '账号 #'.$latest->confirmed_by))
+                ->description(fn (): string => ($latest = $this->latest()) !== null
+                    ? '确认版本 #'.$latest->id.' · '.$latest->confirmed_at?->format('Y-m-d H:i').' · '.(User::find($latest->confirmed_by)?->name ?? '账号 #'.$latest->confirmed_by)
+                    : ($this->candidateSetting() !== null ? '设定候选尚未确认。' : '尚无确认版本。'))
                 ->headerActions([HelpHint::action('确认设定是规划来源，不是正式剧情。每次确认另存一版，大纲用生成时选定的版本；新增确认版本不会替换既有大纲及章节冻结来源，原始生成结果始终保留。')])
                 ->schema([
                     ViewComponent::make('filament.resources.novels.pages.setting-confirmation')->visible(fn (): bool => $this->latest() !== null)
                         ->viewData(fn (): array => $this->confirmationViewData($this->latest())),
-                    TextEntry::make('no_setting')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->latest() === null)
+                    ViewComponent::make('filament.resources.novels.pages.setting-confirmation')->visible(fn (): bool => $this->latest() === null && $this->candidateSetting() !== null)
+                        ->viewData(fn (): array => $this->candidateViewData()),
+                    TextEntry::make('no_setting')->hiddenLabel()->color('gray')->visible(fn (): bool => $this->latest() === null && $this->candidateSetting() === null)
                         ->state('先在概览页生成设定候选，审阅修订后点“确认设定”。'),
                 ]),
             Section::make(fn (): string => count($this->comparison) === 2 ? '版本对照：确认记录 #'.$this->comparison[0].' → #'.$this->comparison[1] : '版本对照')
@@ -106,9 +113,35 @@ class BlueprintVersions extends Page implements HasTable
     private function confirmationViewData(NovelSettingConfirmation $record): array
     {
         return [
-            'setting' => self::presentation($record),
+            'setting' => self::presentation($record->setting, $record->decisions ?? []),
             'confirmation' => $record,
             'plans' => $this->getRecord()->outlinePlans()->where('setting_confirmation_id', $record->id)->orderByDesc('id')->pluck('id')->all(),
+        ];
+    }
+
+    /** 尚未确认时的只读候选；没有可用候选时为空。
+     * @return array<string, mixed>|null
+     */
+    private function candidateSetting(): ?array
+    {
+        if ($this->getRecord()->generation_mode !== GenerationMode::SettingReal) {
+            return null;
+        }
+        $stage = $this->getRecord()->stages()->where('stage', Stage::Setting->value)->where('status', StageStatus::Completed->value)->latest('id')->first();
+        $setting = data_get($stage?->output, 'data.setting');
+
+        return is_array($setting) && $setting !== [] && data_get($stage?->output, 'simulation') === false ? $setting : null;
+    }
+
+    /** 未确认候选的完整设定视图，不伪造确认记录或摘要校验。
+     * @return array<string, mixed>
+     */
+    private function candidateViewData(): array
+    {
+        return [
+            'setting' => self::presentation($this->candidateSetting() ?? [], []),
+            'confirmation' => null,
+            'plans' => [],
         ];
     }
 
@@ -163,12 +196,13 @@ class BlueprintVersions extends Page implements HasTable
         ];
     }
 
-    /** “查看完整设定”的分区数据：重点内容单独列出，未识别的字段归入“其他”，不丢失任何内容。
-     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, social: ?array<string, mixed>, other: list<string>}
+    /** “查看完整设定”的分区数据：重点内容单独列出，未识别的字段归入“其他”，不丢失任何内容。确认版本与未确认候选共用。
+     * @param  array<string, mixed>  $setting
+     * @param  list<array<string, mixed>>  $decisions
+     * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, social: ?array<string, mixed>, advantages: list<array{edge: string, enables: ?string, cost: ?string}>, other: list<string>}
      */
-    private static function presentation(NovelSettingConfirmation $version): array
+    private static function presentation(array $setting, array $decisions): array
     {
-        $setting = $version->setting;
         $text = fn (mixed $value): ?string => is_scalar($value) && trim((string) $value) !== '' ? trim((string) $value) : null;
         $list = fn (mixed $value): array => is_array($value) ? array_values(array_filter(array_map(fn (mixed $item): ?string => is_scalar($item) ? $text($item) : implode('；', SettingVersionDiff::lines((array) $item)), $value))) : [];
         $question = fn (mixed $item): array => is_array($item)
@@ -195,7 +229,10 @@ class BlueprintVersions extends Page implements HasTable
                 $tone[] = ['label' => SettingVersionDiff::LABELS[$key], 'value' => $value];
             }
         }
-        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details', 'protagonist_situation', 'goal_ladder', 'opening_brief', 'social_order'];
+        $known = ['core_conflict', 'open_questions', 'characters', 'world', 'tone', 'preserved_details', 'protagonist_situation', 'goal_ladder', 'opening_brief', 'social_order', 'protagonist_advantages'];
+        $advantages = array_values(array_filter(array_map(fn (mixed $card): ?array => is_array($card) && $text($card['edge'] ?? null) !== null
+            ? ['edge' => $text($card['edge']), 'enables' => $text($card['enables'] ?? null), 'cost' => $text($card['cost'] ?? null)] : null,
+            is_array($setting['protagonist_advantages'] ?? null) ? $setting['protagonist_advantages'] : [])));
         // 社会秩序（新书才有）：时代常理、各机构与身份的职权、口语称谓与用词。
         $order = is_array($setting['social_order'] ?? null) ? $setting['social_order'] : null;
         $social = $order === null ? null : [
@@ -220,7 +257,7 @@ class BlueprintVersions extends Page implements HasTable
         return [
             'core_conflict' => $text($setting['core_conflict'] ?? null),
             'open_questions' => array_values(array_filter(array_map($question, is_array($setting['open_questions'] ?? null) ? $setting['open_questions'] : []), fn (array $item): bool => $item['question'] !== null)),
-            'decisions' => array_values(array_filter(array_map($question, $version->decisions), fn (array $item): bool => $item['answer'] !== null || $item['question'] !== null)),
+            'decisions' => array_values(array_filter(array_map($question, $decisions), fn (array $item): bool => $item['answer'] !== null || $item['question'] !== null)),
             'characters' => $characters,
             'world' => ['era' => $text($world['era'] ?? null), 'background' => $text($world['background'] ?? null), 'rules' => $list($world['rules'] ?? null)],
             'tone' => $tone,
@@ -230,6 +267,7 @@ class BlueprintVersions extends Page implements HasTable
             'premise_hook' => $text($setting['opening_brief']['premise_hook'] ?? null),
             'opening' => $opening,
             'social' => $social,
+            'advantages' => $advantages,
             'other' => $other,
         ];
     }

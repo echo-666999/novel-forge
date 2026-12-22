@@ -73,7 +73,7 @@ final class NovelProgressQuery
         if ($plan === null) {
             return $novel->settingConfirmations()->exists()
                 ? $this->result('outline', '可以生成大纲', '设定已确认。点击“生成大纲”，系统先生成全书总纲与分卷，再按卷生成章节大纲。', action: 'generateOutline')
-                : $this->result('setting', '等你确认设定', '审阅模型生成的世界观、人物和待确认问题，修改后保存为确认版本。', action: 'confirmSetting');
+                : $this->result('setting', '等你确认设定', '审阅模型生成的世界观、人物和待确认问题，修改后保存为确认版本。', action: 'confirmSetting', url: NovelResource::getUrl('blueprints', ['record' => $novel]));
         }
         if (in_array($plan->status, ['pending', 'running'], true)) {
             return $this->result('outline', '正在调用模型：'.$this->outlineRequest($novel, $plan), '请求已经提交，这一页会自动刷新，不必手动刷新。可以离开页面，回来时会看到结果或下一步。', url: NovelResource::getUrl('master', ['record' => $novel]), running: true);

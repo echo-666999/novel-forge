@@ -46,13 +46,18 @@
     </style>
 
     <div class="nf-setting-meta">
-        <span>确认于 {{ $confirmation->confirmed_at?->format('Y-m-d H:i') }}</span>
-        @if ($confirmation->hasValidHash())
-            <span class="nf-setting-badge nf-setting-badge-success">摘要校验有效</span>
+        @if ($confirmation)
+            <span>确认于 {{ $confirmation->confirmed_at?->format('Y-m-d H:i') }}</span>
+            @if ($confirmation->hasValidHash())
+                <span class="nf-setting-badge nf-setting-badge-success">摘要校验有效</span>
+            @else
+                <span class="nf-setting-badge nf-setting-badge-danger">来源损坏，禁止使用</span>
+            @endif
+            <span>{{ $plans === [] ? '尚无大纲引用此记录' : '被大纲 #'.implode('、#', $plans).' 引用' }}</span>
         @else
-            <span class="nf-setting-badge nf-setting-badge-danger">来源损坏，禁止使用</span>
+            <span>模型生成的设定候选，尚未确认</span>
+            <span class="nf-setting-badge nf-setting-badge-warning">待确认</span>
         @endif
-        <span>{{ $plans === [] ? '尚无大纲引用此记录' : '被大纲 #'.implode('、#', $plans).' 引用' }}</span>
     </div>
 
     <section class="nf-setting-focus" aria-label="重点关注">
@@ -60,7 +65,7 @@
         <p class="nf-setting-conflict">{{ $setting['core_conflict'] ?? '未填写核心矛盾' }}</p>
         @if ($setting['open_questions'] !== [])
             <div class="nf-setting-open">
-                <div class="nf-setting-focus-label">待决定问题（{{ count($setting['open_questions']) }}）</div>
+                <div class="nf-setting-focus-label">{{ $confirmation ? '待决定问题' : '待确认问题' }}（{{ count($setting['open_questions']) }}）</div>
                 <ul class="nf-setting-rules">
                     @foreach ($setting['open_questions'] as $item)
                         <li>
@@ -74,25 +79,27 @@
         @endif
     </section>
 
-    <section aria-label="作者决定">
-        <h3>作者决定（{{ count($setting['decisions']) }}）</h3>
-        @if ($setting['decisions'] === [])
-            <p class="nf-setting-empty">本次确认没有需要作者回答的问题。</p>
-        @else
-            <ol class="nf-setting-decisions">
-                @foreach ($setting['decisions'] as $item)
-                    <li class="nf-setting-decision">
-                        @if ($item['question'])<div class="nf-setting-question">{{ $item['question'] }}</div>@endif
-                        <div class="nf-setting-answer">
-                            {{ $item['answer'] ?? '未作答' }}
-                            @if ($item['blocking'])<span class="nf-setting-badge nf-setting-badge-warning">阻塞</span>@endif
-                        </div>
-                        @if ($item['impact'])<div class="nf-setting-impact">影响：{{ $item['impact'] }}</div>@endif
-                    </li>
-                @endforeach
-            </ol>
-        @endif
-    </section>
+    @if ($confirmation)
+        <section aria-label="作者决定">
+            <h3>作者决定（{{ count($setting['decisions']) }}）</h3>
+            @if ($setting['decisions'] === [])
+                <p class="nf-setting-empty">本次确认没有需要作者回答的问题。</p>
+            @else
+                <ol class="nf-setting-decisions">
+                    @foreach ($setting['decisions'] as $item)
+                        <li class="nf-setting-decision">
+                            @if ($item['question'])<div class="nf-setting-question">{{ $item['question'] }}</div>@endif
+                            <div class="nf-setting-answer">
+                                {{ $item['answer'] ?? '未作答' }}
+                                @if ($item['blocking'])<span class="nf-setting-badge nf-setting-badge-warning">阻塞</span>@endif
+                            </div>
+                            @if ($item['impact'])<div class="nf-setting-impact">影响：{{ $item['impact'] }}</div>@endif
+                        </li>
+                    @endforeach
+                </ol>
+            @endif
+        </section>
+    @endif
 
     @if (($setting['situation'] ?? null) !== null || ($setting['ladder'] ?? []) !== [])
         <section aria-label="主角处境与主线目标">
@@ -129,6 +136,21 @@
                         </div>
                         @if ($item['content'])<div>{{ $item['content'] }}</div>@endif
                         @if ($item['technique'])<div class="nf-setting-impact">写法：{{ $item['technique'] }}</div>@endif
+                    </div>
+                @endforeach
+            </div>
+        </section>
+    @endif
+
+    @if (($setting['advantages'] ?? []) !== [])
+        <section aria-label="主角优势">
+            <h3>主角优势（{{ count($setting['advantages']) }}）</h3>
+            <div class="nf-setting-grid">
+                @foreach ($setting['advantages'] as $card)
+                    <div class="nf-setting-card">
+                        <div class="nf-setting-card-title"><strong>{{ $card['edge'] }}</strong></div>
+                        @if ($card['enables'])<div class="nf-setting-impact">据此做出的有利选择：{{ $card['enables'] }}</div>@endif
+                        @if ($card['cost'])<div class="nf-setting-impact">代价或会失手的地方：{{ $card['cost'] }}</div>@endif
                     </div>
                 @endforeach
             </div>

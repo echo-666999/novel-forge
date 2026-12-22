@@ -131,10 +131,13 @@ class OpeningBriefTest extends TestCase
     {
         $setting = new SettingGenerationAgent(TextRequestOptions::setting(0.7, true)->withStoryFoundation(true, ['前世怎么走到结局']));
         $this->assertStringContainsString('本书题材要求的必备项：前世怎么走到结局。', $setting->instructions());
-        $this->assertStringContainsString('每个冲突列入open_questions', $setting->instructions());
+        $this->assertStringContainsString('不要再列入open_questions', $setting->instructions());
+        $this->assertStringContainsString('只有创意没有选定', $setting->instructions());
+        $this->assertStringNotContainsString('每个冲突列入open_questions', $setting->instructions());
         $decision = (new SettingDecisionAgent(TextRequestOptions::decision()->withStoryFoundation(true)))->instructions();
         $this->assertStringContainsString('不要新增待答问题', $decision);
-        $this->assertStringNotContainsString('每个冲突列入open_questions', $decision);
+        $this->assertStringContainsString('必须沿用', $decision);
+        $this->assertStringNotContainsString('不要再列入open_questions', $decision);
         $this->assertStringNotContainsString('开篇交代清单', (new SettingGenerationAgent(TextRequestOptions::setting(0.7, true)))->instructions());
         $outline = TextRequestOptions::outline(0.7, 1, 10, 100);
         $this->assertStringContainsString('confirmed_setting.opening_brief', (new OutlineGenerationAgent($outline->withStoryFoundation(true)))->instructions());

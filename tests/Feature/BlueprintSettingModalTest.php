@@ -2,9 +2,18 @@
 
 namespace Tests\Feature;
 
+use App\Enums\GenerationMode;
+use App\Enums\NovelStatus;
+use App\Enums\Stage;
+use App\Enums\StageStatus;
+use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Pages\BlueprintVersions;
+use App\Filament\Resources\Novels\Pages\ViewNovel;
+use App\Models\Novel;
 use App\Models\NovelSettingConfirmation;
+use App\Models\NovelStage;
 use App\Models\User;
+use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\SettingVersionDiff;
 use App\Services\Pipeline\SocialOrder;
 use Database\Factories\NovelSettingConfirmationFactory;
@@ -109,6 +118,45 @@ class BlueprintSettingModalTest extends TestCase
         $same = SettingVersionDiff::compare($old, $decisions, $old, $decisions);
         $this->assertTrue($same['identical']);
         $this->assertSame(0, $same['counts']['modified'] + $same['counts']['added'] + $same['counts']['removed']);
+    }
+
+    /** 设定已生成、尚未确认时，概览给出查看入口，设定版本页展示世界观、人物和待确认问题。 */
+    public function test_unconfirmed_candidate_is_visible_before_confirmation(): void
+    {
+        $setting = [...NovelSettingConfirmationFactory::setting(),
+            'open_questions' => [['question' => '师父失踪当晚是否有目击者？', 'impact' => '决定第一条线索来源', 'blocking' => true]]];
+        $novel = Novel::factory()->create(['generation_mode' => GenerationMode::SettingReal, 'status' => NovelStatus::Paused, 'current_stage' => Stage::Outline, 'execution_count' => 1]);
+        NovelStage::factory()->create(['novel_id' => $novel->id, 'stage' => Stage::Setting, 'status' => StageStatus::Completed, 'execution_count' => 1,
+            'input' => ['simulation' => false], 'output' => ['simulation' => false, 'stage' => 'setting', 'data' => ['setting' => $setting, 'fixture' => true]]]);
+
+        $url = NovelResource::getUrl('blueprints', ['record' => $novel]);
+        $progress = app(NovelProgressQuery::class)->for($novel);
+        $this->assertSame('等你确认设定', $progress['headline']);
+        $this->assertSame('confirmSetting', $progress['action']);
+        $this->assertSame($url, $progress['url']);
+
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->assertSee('等你确认设定')
+            ->assertSee('查看世界观、人物和待确认问题')
+            ->assertSee($url);
+
+        Livewire::test(BlueprintVersions::class, ['record' => $novel->id])
+            ->assertSee('设定候选尚未确认')
+            ->assertSee('模型生成的设定候选，尚未确认')
+            ->assertSee('守灯人调查失踪旧案。')
+            ->assertSee('来信只提供线索，调查必须由人物完成。')
+            ->assertSee('林澈')
+            ->assertSee('待确认问题（1）')
+            ->assertSee('师父失踪当晚是否有目击者？')
+            ->assertDontSee('尚无确认版本。')
+            ->assertDontSee('摘要校验有效')
+            ->assertActionVisible('confirm');
+
+        $empty = Novel::factory()->create(['generation_mode' => GenerationMode::SettingReal, 'status' => NovelStatus::Paused]);
+        Livewire::test(BlueprintVersions::class, ['record' => $empty->id])
+            ->assertSee('尚无确认版本。')
+            ->assertSee('先在概览页生成设定候选，审阅修订后点“确认设定”。')
+            ->assertDontSee('模型生成的设定候选，尚未确认');
     }
 
     /** 只有一个确认版本时不提供对照；对照选项排除当前版本，结果按编号先后显示旧版到新版。 */

@@ -68,7 +68,8 @@ class NovelInfolist
                         TextEntry::make('progress_headline')->hiddenLabel()->weight('bold')->size('lg')->color('primary')->state(fn (Novel $record): string => app(NovelProgressQuery::class)->for($record)['headline']),
                         TextEntry::make('progress_detail')->hiddenLabel()->state(fn (Novel $record): string => app(NovelProgressQuery::class)->for($record)['detail']),
                         TextEntry::make('progress_link')->hiddenLabel()->visible(fn (Novel $record): bool => app(NovelProgressQuery::class)->for($record)['url'] !== null)
-                            ->state('打开处理页面 →')->weight('bold')->color('primary')->url(fn (Novel $record): ?string => app(NovelProgressQuery::class)->for($record)['url']),
+                            ->state(fn (Novel $record): string => app(NovelProgressQuery::class)->for($record)['action'] === 'confirmSetting' ? '查看世界观、人物和待确认问题 →' : '打开处理页面 →')
+                            ->weight('bold')->color('primary')->url(fn (Novel $record): ?string => app(NovelProgressQuery::class)->for($record)['url']),
                         // 步骤条与最近活动合为一行弱化显示；阶段名已由步骤条表达，模拟流程才附百分比。
                         TextEntry::make('progress_steps')->hiddenLabel()->color('gray')->size('sm')
                             ->state(fn (Novel $record): string => app(NovelProgressQuery::class)->stepBar(app(NovelProgressQuery::class)->for($record)['step'])

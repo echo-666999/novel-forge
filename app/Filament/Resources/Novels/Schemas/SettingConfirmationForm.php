@@ -53,7 +53,7 @@ final class SettingConfirmationForm
                 Repeater::make('setting.preserved_details')->label('必须保留的创意细节')->simple(Textarea::make('detail')->label('具体细节')->required()->rows(2))->minItems(1),
             ]),
             // 冻结了故事根基的书才有以下两节；旧设定没有这些字段，不显示也不保存。
-            Section::make('主角处境与主线目标')->description('主角开篇时的身份、营生和日常安排，以及主线按先后要做成的几件事。大纲会让每一级目标有明确的达成或放弃章节；创意里互相打架的目标列在下方“待确认问题”里，请选定取舍。')
+            Section::make('主角处境与主线目标')->description('主角开篇时的身份、营生和日常安排，以及主线按先后要做成的几件事。大纲会让每一级目标有明确的达成或放弃章节。创意里已经写明的选择按创意保留；只有创意没选定的缺口才在下方“待确认问题”里取舍。')
                 ->visible(fn (Get $get): bool => filled($get('setting.protagonist_situation')))->schema([
                     Textarea::make('setting.protagonist_situation')->label('主角当前处境')->required()->rows(3),
                     Repeater::make('setting.goal_ladder')->label('主线目标阶梯（按先后，'.StoryFoundation::MIN_GOALS.'–'.StoryFoundation::MAX_GOALS.'级）')->schema([
@@ -101,7 +101,7 @@ final class SettingConfirmationForm
             Repeater::make('answers')->label('来源待确认问题')->addable(false)->deletable(false)->reorderable(false)->schema([
                 Textarea::make('question')->label('问题')->disabled()->dehydrated(false)->rows(2),
                 Textarea::make('impact')->label('影响')->disabled()->dehydrated(false)->rows(2),
-                Textarea::make('answer')->label('作者决定')->helperText('阻塞问题必须回答；请同步修订上方设定，使其与决定一致。')->rows(3),
+                Textarea::make('answer')->label('作者决定')->helperText('阻塞问题必须回答。创意里已经写明的选择按创意作答，并同步修订上方设定。')->rows(3),
             ]),
             Checkbox::make('acknowledged')->label('我已审阅修订内容与问题答案，并确认此版本可用于大纲规划。')->accepted(),
         ];
