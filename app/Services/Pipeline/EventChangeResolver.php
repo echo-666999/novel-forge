@@ -22,13 +22,14 @@ final class EventChangeResolver
             if (count($event['state_changes']) > SubmissionContract::MAX_EVENT_STATE_CHANGES) {
                 throw new InvalidArgumentException('EVENT_CHANGES_TOO_MANY');
             }
-            foreach ($event['state_changes'] as $change) {
+            foreach ($event['state_changes'] as &$change) {
                 ContentSchema::keys($change, ['entity_ref', 'property', 'value_ref', 'value_text', 'fact_category']);
                 if (! in_array($change['property'], ['location', 'item_owner', 'life_status'], true)) {
                     throw new InvalidArgumentException('EVENT_CHANGE_UNSUPPORTED');
                 }
                 $patches[] = [...$change, 'before_ref' => '', 'source_event_key' => $event['key']];
             }
+            unset($change);
             unset($event['state_changes']);
         }
         unset($event);

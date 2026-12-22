@@ -53,7 +53,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
-use InvalidArgumentException;
 use Livewire\Livewire;
 use LogicException;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -1076,11 +1075,12 @@ class B03OutlineTest extends TestCase
         $this->assertArrayNotHasKey('roadmap', OutlineSchema::parse(json_encode($later), 11, 20, 20));
     }
 
-    /** 冻结前的旧计划不带节奏：请求结构不变，带节奏字段的响应按多余字段拒绝。 */
+    /** 冻结前的旧计划不带节奏：请求结构不变，响应里多出的节奏字段丢掉。 */
     public function test_plans_without_frozen_rhythm_keep_old_schema(): void
     {
         $this->assertArrayNotHasKey('rhythm', OutlineSchema::schema(new JsonSchemaTypeFactory, 1, 10, 10)['chapters']->toArray()['items']['properties']);
-        $this->expectException(InvalidArgumentException::class);
-        OutlineSchema::parse(json_encode(self::batch()), 1, 10, 10);
+        $parsed = OutlineSchema::parse(json_encode(self::batch()), 1, 10, 10);
+        $this->assertArrayNotHasKey('rhythm', $parsed['chapters'][0]);
+        $this->assertSame('档案室的第1份证据', $parsed['chapters'][0]['title']);
     }
 }

@@ -84,7 +84,7 @@ final class SettingSchema
         self::stringObject($data['world'], ['era', 'background'], ['rules']);
         self::stringList($data['world']['rules']);
         self::list($data['characters'], 1);
-        foreach ($data['characters'] as $character) {
+        foreach ($data['characters'] as &$character) {
             // 带层级的是扩展人物卡，字段必须完整；其余按原七项校验，作者确认时两种卡都能保存。
             if (is_array($character) && array_key_exists('tier', $character)) {
                 self::stringObject($character, [...self::CHARACTER_FIELDS, ...self::CARD_TEXT_FIELDS], ['tier', ...self::CARD_LIST_FIELDS]);
@@ -102,6 +102,7 @@ final class SettingSchema
             }
             self::stringObject($character, self::CHARACTER_FIELDS);
         }
+        unset($character);
         self::stringObject($data['tone'], ['narrative_style', 'pov', 'pacing']);
         self::text($data['core_conflict']);
         self::stringList($data['preserved_details']);
@@ -179,21 +180,22 @@ final class SettingSchema
         return $fields;
     }
 
-    /** 字段必须完全匹配，禁止遗漏、未知字段及数组冒充对象。
+    /** 约定字段必须齐全；多出的字段丢掉，数组不能冒充对象。
      * @param  list<string>  $names
      */
-    private static function keys(mixed $value, array $names): void
+    private static function keys(mixed &$value, array $names): void
     {
-        if (! is_array($value) || array_is_list($value) || count($value) !== count($names) || array_diff($names, array_keys($value)) !== []) {
+        if (! is_array($value) || array_is_list($value) || array_diff($names, array_keys($value)) !== []) {
             throw new InvalidArgumentException('设定字段不符合约定结构');
         }
+        $value = array_intersect_key($value, array_flip($names));
     }
 
     /** 校验对象中的非空白文本字段。
      * @param  list<string>  $names
      * @param  list<string>  $extra
      */
-    private static function stringObject(mixed $value, array $names, array $extra = []): void
+    private static function stringObject(mixed &$value, array $names, array $extra = []): void
     {
         self::keys($value, [...$names, ...$extra]);
         foreach ($names as $name) {

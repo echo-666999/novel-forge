@@ -199,21 +199,18 @@ final class ContentSchema
         return $data;
     }
 
-    /** 确认对象恰好包含约定字段。
+    /** 确认对象包含全部约定字段；多出的字段丢掉，缺少的字段仍然拒绝。
      * @param  list<string>  $keys
      */
-    public static function keys(mixed $data, array $keys): void
+    public static function keys(mixed &$data, array $keys): void
     {
         if (! is_array($data) || array_is_list($data)) {
             throw new InvalidArgumentException('对象结构不合法');
         }
-        $actual = array_keys($data);
-        $expected = $keys;
-        sort($actual);
-        sort($keys);
-        if ($actual !== $keys) {
-            throw new InvalidArgumentException(self::fieldMismatch($data, $expected));
+        if (array_diff($keys, array_keys($data)) !== []) {
+            throw new InvalidArgumentException(self::fieldMismatch($data, $keys));
         }
+        $data = array_intersect_key($data, array_flip($keys));
     }
 
     /** 已保存的笼统字段错误，能对照本次返回时补上缺少和多出的字段名。
@@ -272,7 +269,7 @@ final class ContentSchema
     /** 场景结束状态：至少一名在场人物；每个物件写明名称与持有人或所在位置。
      * @param  array<string, mixed>  $scene
      */
-    private static function sceneState(array $scene): void
+    private static function sceneState(array &$scene): void
     {
         self::listing($scene['present']);
         self::listing($scene['props']);
@@ -282,11 +279,12 @@ final class ContentSchema
         foreach ($scene['present'] as $name) {
             self::text($name);
         }
-        foreach ($scene['props'] as $prop) {
+        foreach ($scene['props'] as &$prop) {
             self::keys($prop, ['item', 'holder']);
             self::text($prop['item']);
             self::text($prop['holder']);
         }
+        unset($prop);
     }
 
     /** 细纲必须完整映射原推进点，不能新增或替换作者契约。
@@ -314,7 +312,7 @@ final class ContentSchema
             throw new InvalidArgumentException('首章应包含'.$minScenes.'至5个场景');
         }
         $covered = [];
-        foreach ($data['scenes'] as $scene) {
+        foreach ($data['scenes'] as &$scene) {
             // v15场景额外携带写戏字段；v14细纲只有基础字段，复用时仍可核验。
             $fields = ['time', 'place', 'action', 'change'];
             if (is_array($scene) && array_key_exists('goal', $scene)) {
@@ -341,6 +339,7 @@ final class ContentSchema
                 $covered[] = $id;
             }
         }
+        unset($scene);
         foreach ($data['adjustments'] as $adjustment) {
             self::text($adjustment);
         }

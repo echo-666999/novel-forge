@@ -262,17 +262,27 @@ class B02SettingTest extends TestCase
         $emptyCharacters['characters'] = [];
         $wrongBoolean = self::setting();
         $wrongBoolean['open_questions'][0]['blocking'] = 1;
-        $extra = self::setting();
-        $extra['invented'] = '未知字段';
         $blank = self::setting();
         $blank['tone']['pov'] = '　';
 
         return [
             'broken json' => ['{"world":'], 'markdown wrapper' => ["```json\n".json_encode(self::setting())."\n```"],
             'missing fields' => ['{}'], 'empty characters' => [json_encode($emptyCharacters)],
-            'integer boolean' => [json_encode($wrongBoolean)], 'unknown field' => [json_encode($extra)],
+            'integer boolean' => [json_encode($wrongBoolean)],
             'unicode blank' => [json_encode($blank)],
         ];
+    }
+
+    /** 设定响应多出的字段丢掉，约定字段齐全时照常接纳。 */
+    public function test_unknown_setting_fields_are_dropped(): void
+    {
+        $setting = self::setting();
+        $setting['invented'] = '未知字段';
+        $setting['world']['note'] = '多余';
+        $parsed = SettingSchema::parse(json_encode($setting, JSON_UNESCAPED_UNICODE));
+        $this->assertArrayNotHasKey('invented', $parsed);
+        $this->assertArrayNotHasKey('note', $parsed['world']);
+        $this->assertSame($setting['core_conflict'], $parsed['core_conflict']);
     }
 
     /** 结构错误保留原始响应和已知用量，失败阶段不推进、不自动修复。 */

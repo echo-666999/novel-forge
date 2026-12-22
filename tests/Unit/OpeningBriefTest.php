@@ -44,7 +44,8 @@ class OpeningBriefTest extends TestCase
         $setting = json_decode($this->setting(null), true);
         $parsed = SettingSchema::parse(json_encode([...$setting, 'protagonist_situation' => '罐头厂临时工，住继母家', 'goal_ladder' => $ladder], JSON_UNESCAPED_UNICODE));
         $this->assertSame($ladder, $parsed['goal_ladder']);
-        foreach ([[$ladder[0]], [[...$ladder[0], 'extra' => 'x'], $ladder[1]], [[...$ladder[0], 'goal' => ' '], $ladder[1]]] as $bad) {
+        $this->assertSame($ladder, SettingSchema::parse(json_encode([...$setting, 'goal_ladder' => [[...$ladder[0], 'extra' => 'x'], $ladder[1]]], JSON_UNESCAPED_UNICODE))['goal_ladder']);
+        foreach ([[$ladder[0]], [[...$ladder[0], 'goal' => ' '], $ladder[1]]] as $bad) {
             try {
                 SettingSchema::parse(json_encode([...$setting, 'goal_ladder' => $bad], JSON_UNESCAPED_UNICODE));
                 $this->fail('不合格目标阶梯应被拒绝');
@@ -80,7 +81,7 @@ class OpeningBriefTest extends TestCase
     /** 章号越界、第1章没有交代项、项数不足或字段缺失都不通过。 */
     public function test_parse_rejects_invalid_briefs(): void
     {
-        foreach ([$this->brief([1, 2, 4]), $this->brief([2, 2, 3]), $this->brief([1, 1]), ['premise_hook' => ' ', 'items' => $this->brief()['items']], [...$this->brief(), 'extra' => 1]] as $brief) {
+        foreach ([$this->brief([1, 2, 4]), $this->brief([2, 2, 3]), $this->brief([1, 1]), ['premise_hook' => ' ', 'items' => $this->brief()['items']]] as $brief) {
             try {
                 OpeningBrief::parse($brief);
                 $this->fail('不合格清单应被拒绝');
@@ -88,6 +89,7 @@ class OpeningBriefTest extends TestCase
                 $this->addToAssertionCount(1);
             }
         }
+        $this->assertSame(OpeningBrief::parse($this->brief()), OpeningBrief::parse([...$this->brief(), 'extra' => 1]));
     }
 
     /** 前三章各取本章的项，第4章起为空；没有清单的设定为空。 */

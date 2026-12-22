@@ -242,6 +242,13 @@ class B04ExecutionTest extends TestCase
                 if ($this->scenario === 'missing_review') {
                     $data['finding_reviews'] = [];
                 }
+                // 模型在约定字段之外另写阅读说明：空字符串也不能让整次检查作废。
+                if ($this->scenario === 'extra_note') {
+                    $data['reading_quality_note'] = '';
+                }
+                if ($this->scenario === 'extra_point_field') {
+                    $data['points'][0]['note'] = '多余';
+                }
             }
             $response = B02SettingTest::response(PlanningJson::encode($data));
             $response['model'] = $this->scenario === 'model' ? 'wrong-model' : $request['model'].'-2025-04-14';
@@ -744,6 +751,58 @@ class B04ExecutionTest extends TestCase
         $this->assertSame('pass', $checks[1]->verdict);
         $this->assertNotNull(NovelStage::where('input->run_id', $run->id)->where('input->reused_check->cost_log_id', $log->id)->first());
         $this->assertSame(2, ChapterVersion::count());
+    }
+
+    /** 检查响应多出的说明字段丢掉后照常记下结论，推进点里多出的字段同样丢掉。 */
+    public function test_unknown_top_level_check_fields_are_dropped(): void
+    {
+        $this->scenario = 'extra_note';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
+        $this->assertSame('pass', ChapterProgressionCheck::sole()->verdict);
+        $this->assertSame(['payoff' => 2, 'emotion' => 4, 'voice' => 3, 'pacing' => 3, 'style_fit' => 4], ChapterProgressionCheck::sole()->result['reading_quality']['scores']);
+        $this->assertArrayNotHasKey('reading_quality_note', ChapterProgressionCheck::sole()->result);
+
+        $this->scenario = 'extra_point_field';
+        $passed = $this->start();
+        $this->drain();
+        $this->assertSame('awaiting_review', $passed->fresh()->stop_reason);
+        $this->assertSame('pass', ChapterProgressionCheck::where('chapter_id', $passed->chapter_id)->sole()->verdict);
+        $this->assertArrayNotHasKey('note', ChapterProgressionCheck::where('chapter_id', $passed->chapter_id)->sole()->result['points'][0]);
+    }
+
+    /** 已保存检查只因多出顶层字段停住时，按当前规则采用该响应，不重发检查。 */
+    public function test_saved_check_with_unknown_top_level_field_can_be_adopted(): void
+    {
+        $this->scenario = 'evidence';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('invalid_schema', $run->fresh()->stop_reason);
+        $version = ChapterVersion::sole();
+        $anchor = array_key_first(ContentSchema::anchors($version->body));
+        $log = CostLog::where('request_parameters->step', 'check')->sole();
+        $response = json_decode($log->response_text, true);
+        $response['points'][0]['evidence_ids'] = [$anchor];
+        $response['hook']['evidence_ids'] = [$anchor];
+        foreach ($response['finding_reviews'] as &$review) {
+            $review['evidence_ids'] = [$anchor];
+            $review['disposition'] = 'resolved';
+        }
+        unset($review);
+        $response['reading_quality_note'] = '';
+        DB::table('cost_logs')->where('id', $log->id)->update(['response_text' => json_encode($response, JSON_UNESCAPED_UNICODE)]);
+        $requests = CostLog::count();
+        $used = $run->fresh()->requests_used;
+        app(ContentGenerationService::class)->revalidateCheck($run->id, User::firstOrFail(), '丢掉多余说明字段后采用已保存检查');
+        $this->drain();
+        $run = $run->fresh();
+        $this->assertSame('awaiting_review', $run->stop_reason);
+        $this->assertSame('pass', ChapterProgressionCheck::sole()->verdict);
+        $this->assertSame($requests, CostLog::count());
+        $this->assertSame($used, $run->requests_used);
+        $this->assertNotNull(NovelStage::where('input->run_id', $run->id)->where('input->reused_check->cost_log_id', $log->id)->first());
+        $this->assertSame(1, ChapterVersion::count());
     }
 
     /** 只重新推进检查不新写正文。 */

@@ -196,14 +196,18 @@ class B04ContentTest extends TestCase
         $this->assertSame(2, ContentSchema::count("甲\n乙"));
     }
 
-    /** 字段不一致时写明缺少和多出的名字，已保存的笼统错误也能按步骤补上。 */
+    /** 多出的字段丢掉；缺少的字段仍写明名字。已保存的笼统错误也能按步骤补上。 */
     public function test_key_mismatch_names_missing_and_extra_fields(): void
     {
+        $payload = ['ranges' => [], 'character_budget' => ['current' => 1]];
+        ContentSchema::keys($payload, ['ranges']);
+        $this->assertSame(['ranges' => []], $payload);
         try {
-            ContentSchema::keys(['ranges' => [], 'character_budget' => ['current' => 1]], ['ranges']);
-            $this->fail('多出的字段必须拒绝');
+            $missing = ['character_budget' => ['current' => 1]];
+            ContentSchema::keys($missing, ['ranges']);
+            $this->fail('缺少的字段必须拒绝');
         } catch (InvalidArgumentException $error) {
-            $this->assertSame('字段缺失或包含额外字段：多了character_budget', $error->getMessage());
+            $this->assertSame('字段缺失或包含额外字段：缺少ranges；多了character_budget', $error->getMessage());
         }
         $this->assertSame('字段缺失或包含额外字段：多了character_budget', ContentSchema::describeStoredFields('字段缺失或包含额外字段', 'revise', ['ranges' => [], 'character_budget' => ['current' => 1]]));
         $this->assertSame('修订范围过大', ContentSchema::describeStoredFields('修订范围过大', 'revise', ['ranges' => []]));

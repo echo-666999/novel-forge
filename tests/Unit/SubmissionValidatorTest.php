@@ -176,13 +176,12 @@ class SubmissionValidatorTest extends TestCase
         }
     }
 
-    /** 评审顶层抄入输出格式类型时忽略该回显；其他多余字段仍拒绝。 */
+    /** 评审顶层多出的字段丢掉，约定结论仍按原文证据校验。 */
     public function test_review_ignores_echoed_format_type_only(): void
     {
         $review = ['verdict' => 'pass', 'summary' => '隔离评审', 'evidence_ids' => ['p1'], 'findings' => []];
         $this->assertSame('pass', SubmissionContract::review(['review' => $review, 'type' => 'json_object'], '林舟走进旧塔。')['verdict']);
-        $this->expectException(InvalidArgumentException::class);
-        SubmissionContract::review(['review' => $review, 'note' => '多余'], '林舟走进旧塔。');
+        $this->assertSame('pass', SubmissionContract::review(['review' => $review, 'note' => '多余'], '林舟走进旧塔。')['verdict']);
     }
 
     /** 补丁类错误翻成实体名称与类型，并按属性给出改法；不属于补丁编号的错误不加说明。 */

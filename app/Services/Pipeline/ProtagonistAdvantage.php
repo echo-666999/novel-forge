@@ -155,7 +155,7 @@ final class ProtagonistAdvantage
         $result = [];
         $seen = [];
         foreach ($cards as $card) {
-            if (! is_array($card) || array_is_list($card) || count($card) !== 3 || array_diff(['edge', 'enables', 'cost'], array_keys($card)) !== []) {
+            if (! is_array($card) || array_is_list($card) || array_diff(['edge', 'enables', 'cost'], array_keys($card)) !== []) {
                 throw new InvalidArgumentException('主角优势卡片结构不正确');
             }
             foreach (['edge', 'enables', 'cost'] as $field) {

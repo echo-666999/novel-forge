@@ -158,7 +158,7 @@ final class SubmissionValidator
             $event['evidence'] = SubmissionContract::collectEvidence($event['evidence_ids'], $body, $event['key'], $problems);
         }
         unset($event);
-        foreach ($data['patch'] as $patch) {
+        foreach ($data['patch'] as &$patch) {
             ContentSchema::keys($patch, ['entity_ref', 'property', 'value_ref', 'value_text', 'before_ref', 'fact_category', 'source_event_key']);
             foreach ($patch as $value) {
                 if (! is_string($value)) {
@@ -169,6 +169,7 @@ final class SubmissionValidator
                 throw new InvalidArgumentException('PATCH_UNSUPPORTED');
             }
         }
+        unset($patch);
         if ($foreshadows !== null) {
             ContentSchema::listing($foreshadows);
             if (count($foreshadows) > 10) {

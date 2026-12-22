@@ -19,19 +19,21 @@ final class InlineEntityResolver
         ContentSchema::listing($data['patch']);
         $proposals = [];
         $names = [];
-        foreach ($data['events'] as $event) {
+        foreach ($data['events'] as &$event) {
             ContentSchema::keys($event, ['key', 'event_type', 'narrative_order', 'actor_ref', 'target_refs', 'time_scope', 'fact_category', 'summary', 'evidence_ids']);
             ContentSchema::listing($event['target_refs']);
             foreach ([$event['actor_ref'], ...$event['target_refs']] as $reference) {
                 $this->define($reference, $proposals, $names);
             }
         }
-        foreach ($data['patch'] as $patch) {
+        unset($event);
+        foreach ($data['patch'] as &$patch) {
             ContentSchema::keys($patch, ['entity_ref', 'property', 'value_ref', 'value_text', 'before_ref', 'fact_category', 'source_event_key']);
             foreach (['entity_ref', 'value_ref', 'before_ref'] as $field) {
                 $this->define($patch[$field], $proposals, $names);
             }
         }
+        unset($patch);
         // 一次列出全部无法解析的引用和改法，失败原因随重跑回填给模型，避免只看到停止代码而重复同一错误。
         $invalid = [];
         foreach ($data['events'] as $event) {

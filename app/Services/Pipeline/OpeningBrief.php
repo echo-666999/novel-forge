@@ -49,7 +49,7 @@ final class OpeningBrief
      */
     public static function parse(mixed $brief): array
     {
-        if (! is_array($brief) || array_is_list($brief) || count($brief) !== 2 || ! array_key_exists('premise_hook', $brief) || ! array_key_exists('items', $brief)) {
+        if (! is_array($brief) || array_is_list($brief) || ! array_key_exists('premise_hook', $brief) || ! array_key_exists('items', $brief)) {
             throw new InvalidArgumentException('开篇交代清单结构不正确');
         }
         self::text($brief['premise_hook']);
@@ -58,7 +58,7 @@ final class OpeningBrief
         }
         $items = [];
         foreach ($brief['items'] as $item) {
-            if (! is_array($item) || array_is_list($item) || count($item) !== 4 || array_diff(['topic', 'content', 'technique', 'chapter'], array_keys($item)) !== []) {
+            if (! is_array($item) || array_is_list($item) || array_diff(['topic', 'content', 'technique', 'chapter'], array_keys($item)) !== []) {
                 throw new InvalidArgumentException('开篇交代项结构不正确');
             }
             foreach (['topic', 'content', 'technique'] as $field) {

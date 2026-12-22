@@ -255,7 +255,7 @@ final class OutlineRhythm
      */
     public static function parseReview(mixed $value, array $anchors): array
     {
-        if (! is_array($value) || array_diff(array_keys($value), ['delivery', 'reason', 'evidence_ids']) !== [] || ! array_key_exists($value['delivery'] ?? '', self::DELIVERY)
+        if (! is_array($value) || ! array_key_exists($value['delivery'] ?? '', self::DELIVERY)
             || ! is_string($value['reason'] ?? null) || ! is_array($value['evidence_ids'] ?? null)) {
             throw new InvalidArgumentException('payoff_review字段不完整或取值不在允许范围内');
         }

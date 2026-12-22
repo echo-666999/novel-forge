@@ -157,12 +157,13 @@ final class OutlineSchema
             if ($data['roadmap']['major_turning_points'] === []) {
                 throw new InvalidArgumentException('全书走向缺少主要转折');
             }
-            foreach ($data['roadmap']['major_turning_points'] as $turn) {
+            foreach ($data['roadmap']['major_turning_points'] as &$turn) {
                 self::stringObject($turn, ['change'], ['chapter_number']);
                 if (! is_int($turn['chapter_number']) || $turn['chapter_number'] < 1 || $turn['chapter_number'] > $total) {
                     throw new InvalidArgumentException('全书转折章序越界');
                 }
             }
+            unset($turn);
         }
         if ($threadList !== null && $withRoadmap) {
             $data['roadmap']['threads'] = $threadList;
@@ -189,21 +190,22 @@ final class OutlineSchema
         return $result;
     }
 
-    /** 只接受约定对象字段。
+    /** 约定字段必须齐全；多出的字段丢掉。
      * @param  list<string>  $names
      */
-    private static function keys(mixed $value, array $names): void
+    private static function keys(mixed &$value, array $names): void
     {
-        if (! is_array($value) || array_is_list($value) || count($value) !== count($names) || array_diff($names, array_keys($value)) !== []) {
+        if (! is_array($value) || array_is_list($value) || array_diff($names, array_keys($value)) !== []) {
             throw new InvalidArgumentException('大纲字段结构不正确');
         }
+        $value = array_intersect_key($value, array_flip($names));
     }
 
     /** 校验非空白文本字段。
      * @param  list<string>  $names
      * @param  list<string>  $extra
      */
-    private static function stringObject(mixed $value, array $names, array $extra = []): void
+    private static function stringObject(mixed &$value, array $names, array $extra = []): void
     {
         self::keys($value, [...$names, ...$extra]);
         foreach ($names as $name) {

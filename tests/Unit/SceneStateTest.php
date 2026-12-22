@@ -36,7 +36,7 @@ class SceneStateTest extends TestCase
     public static function invalidStates(): array
     {
         return ['empty_present' => [['present' => []]], 'blank_name' => [['present' => [' ']]],
-            'prop_missing_holder' => [['props' => [['item' => '来信']]]], 'prop_extra_key' => [['props' => [['item' => '来信', 'holder' => '林澈', 'note' => '多余']]]],
+            'prop_missing_holder' => [['props' => [['item' => '来信']]]],
             'only_present' => [['props' => null]]];
     }
 
@@ -51,6 +51,15 @@ class SceneStateTest extends TestCase
         }
         $this->expectException(InvalidArgumentException::class);
         ContentExecutionContract::fine($fine, ['chapter-1-point-1'], self::POLICY, true);
+    }
+
+    /** 物件上多出的说明字段丢掉，名称和持有人仍保留。 */
+    public function test_extra_prop_fields_are_dropped(): void
+    {
+        $fine = B04ContentTest::fine();
+        $fine['scenes'][0]['props'][0]['note'] = '多余';
+        $parsed = ContentExecutionContract::fine($fine, ['chapter-1-point-1'], self::POLICY, true);
+        $this->assertSame(['item', 'holder'], array_keys($parsed['scenes'][0]['props'][0]));
     }
 
     /** Schema与指令只对冻结场景状态的运行追加，正文首稿附带三项自检。 */

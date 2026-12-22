@@ -44,7 +44,7 @@ final class StoryFoundation
         }
         $result = [];
         foreach ($ladder as $step) {
-            if (! is_array($step) || array_is_list($step) || count($step) !== 3) {
+            if (! is_array($step) || array_is_list($step) || array_diff(['goal', 'done_when', 'tradeoff'], array_keys($step)) !== []) {
                 throw new InvalidArgumentException('主线目标阶梯结构不正确');
             }
             foreach (['goal', 'done_when', 'tradeoff'] as $field) {
