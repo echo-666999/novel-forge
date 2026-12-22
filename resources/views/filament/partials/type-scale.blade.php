@@ -46,13 +46,13 @@
         flex: 0 0 13rem;
     }
 
-    /* 应用侧栏和书页导航之间的竖线。窄屏改成下拉菜单，不画这根线。 */
+    /* 应用侧栏右侧的竖线。后台每一页都画；登录页没有应用侧栏，窄屏侧栏收起时也不画。 */
     @media (min-width: 48rem) {
-        .fi-main:has(.fi-page-has-sub-navigation-start) {
+        .fi-main {
             border-inline-start: 1px solid #c5ced9;
         }
 
-        .dark .fi-main:has(.fi-page-has-sub-navigation-start) {
+        .dark .fi-main {
             border-inline-start-color: #3b4252;
         }
     }
