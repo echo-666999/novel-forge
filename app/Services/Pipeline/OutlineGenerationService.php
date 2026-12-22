@@ -277,6 +277,8 @@ final class OutlineGenerationService
         }
         // 作者在继续或生成下一卷时改了章节大纲模型：本批按变更后的模型请求，冻结进本批尝试。
         $attemptConfig['model'] = self::outlineModel($plan);
+        // 旧计划冻结的章纲上限仍是8192；本批按当前上限请求。已完成的全书大纲和卷与单元不重跑，计划冻结配置本身不改。
+        $attemptConfig['max_output_tokens'] = TextRequestOptions::outline((float) $attemptConfig['temperature'], $start, $end, (int) $plan->target_chapters, (int) ($attemptConfig['timeout_seconds'] ?? 60))->maxOutputTokens;
         $stage = $novel->stages()->create([
             'stage' => Stage::Outline, 'status' => StageStatus::Running,
             'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,

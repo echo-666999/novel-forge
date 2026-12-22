@@ -34,7 +34,10 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
     /** 固定文本取自冻结发布版本；输出结构和业务校验仍由程序控制。 */
     public function instructions(): string
     {
-        return ($this->options->builtinInstructions ?? $this->contractInstructions()).$this->options->templateInstructions
+        return ($this->options->builtinInstructions ?? $this->contractInstructions())
+            // 冻结提示词可能仍写着旧上限；本批以当前请求上限为准，必须完整返回。
+            .($this->options->outlineRange === null ? '' : '本批输出上限为'.$this->options->maxOutputTokens.'，必须完整返回约定JSON。')
+            .$this->options->templateInstructions
             .($this->options->outlineRhythm === null ? '' : OutlineRhythm::instructions($this->options->outlineRhythm))
             // 第一批章纲（只在新计划里出现）：第一章的兑现与钩子要求。
             .($this->options->outlineRhythm !== null && $this->options->outlineRange['start'] === 1 ? ChapterCoherence::outlineInstructions() : '')
@@ -57,7 +60,7 @@ final class OutlineGenerationAgent implements Agent, HasStructuredOutput
             .'只生成请求章序范围内的章节，每章必须有具体章名、目标、冲突、钩子及1至3条必须完成的推进点。'
             .'推进点必须是人物行动导致的信息、决定、关系、资源、位置或风险变化；before与after必须实质不同，verification描述正文中可检查的完成证据。禁止仅写氛围、情绪加深或重复上一章。'
             .'首批还须为全部目标章数提出连贯的全书走向和主要转折；后续批次严格承接冻结的走向、前批内容与延续摘要。'
-            .'handoff只描述候选规划的衔接、未闭合线索和后续责任，不把计划事件宣称为已发生的正式事实。描述应简洁具体，以便本批在8192输出Token内完整返回。';
+            .'handoff只描述候选规划的衔接、未闭合线索和后续责任，不把计划事件宣称为已发生的正式事实。描述应简洁具体，以便本批在16384输出Token内完整返回。';
     }
 
     /** 结构化输出随本批章数约束，后续批次不输出可覆盖全书走向的字段。

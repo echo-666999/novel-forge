@@ -165,7 +165,7 @@ class B03OutlineTest extends TestCase
             $range = $log->request_parameters['range'];
             $this->assertSame(0, DB::transactionLevel());
             $this->assertSame('pending', $log->status);
-            $this->assertSame(8192, $request['max_output_tokens']);
+            $this->assertSame(16384, $request['max_output_tokens']);
             $this->assertTrue($request['text']['format']['strict']);
             $this->assertSame($range['start'], $request['text']['format']['schema']['properties']['chapters']['items']['properties']['chapter_number']['minimum']);
 
@@ -193,6 +193,7 @@ class B03OutlineTest extends TestCase
         $novel = $confirmation->novel;
         $this->assertTrue($confirmation->hasValidHash());
         $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $this->assertSame(16384, $plan->config['max_output_tokens']);
         $oldJob = new RunSettingJob($novel->id, $novel->generation_config['invocation_id']);
         $oldJob->handle(app(SettingExecutor::class));
         $oldJob->failed(new RuntimeException('迟到设定回调'));
@@ -950,6 +951,52 @@ class B03OutlineTest extends TestCase
         $this->assertSame([2, 41], [$detail->input['volume_detail']['volume_number'], $detail->input['range']['start']]);
         $this->assertSame(40, collect($detail->input['previous_chapters'])->last()['chapter_number']);
         $this->assertSame([[41, 60], [61, 80]], array_map(fn (array $item): array => [$item['start'], $item['end']], StoryStructureVersion::where('novel_id', $novel->id)->where('status', 'frozen')->latest('id')->firstOrFail()->structure[1]['arcs']));
+    }
+
+    /** 旧计划仍冻结8192时，继续只重跑失败的章纲批次，并改用16384；已完成的全书大纲和细卷纲不重跑。截断仍整批失败。 */
+    public function test_paused_legacy_outline_cap_continues_at_16384_without_rerunning_master_or_volume_detail(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 40, 'max_execution_count' => 20, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION, 'volume_detail' => MasterOutline::DETAIL_VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $master = [...self::masterOutline(40), 'volumes' => [['title' => '灯塔卷', 'start' => 1, 'end' => 40, 'goal' => '找到师父', 'opponent' => '篡改者', 'climax' => '对质', 'ending_state' => '拿到原档', 'threads_in_play' => ['A']]]];
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 40);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')
+            ->push(B02SettingTest::response(json_encode($master)))
+            ->push(B02SettingTest::response(json_encode(self::volumeDetail(1, 40))))
+            ->push(B02SettingTest::response('{"chapters":['))
+            ->push(B02SettingTest::response($batch(1, 10)))->push(B02SettingTest::response($batch(11, 20)))
+            ->push(B02SettingTest::response($batch(21, 30)))->push(B02SettingTest::response($batch(31, 40)));
+        $this->drain();
+        $this->assertSame(['paused', 'master_ready'], [$plan->fresh()->status, $plan->fresh()->stop_reason]);
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['error', 'batch_failed', 1], [$plan->status, $plan->stop_reason, $plan->next_chapter]);
+        $this->assertSame(0, $plan->chapters()->count());
+        $this->assertSame('invalid_outline_schema', $novel->stages()->where('stage', 'outline')->latest('id')->firstOrFail()->output['data']['error_category']);
+        DB::table('novel_outline_plans')->where('id', $plan->id)->update(['config' => json_encode([...$plan->config, 'max_output_tokens' => 8192])]);
+        $this->assertSame(8192, $plan->fresh()->config['max_output_tokens']);
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(8192, $plan->config['max_output_tokens']);
+        $this->assertSame(['completed', 41], [$plan->status, $plan->next_chapter]);
+        $this->assertSame(40, $plan->chapters()->count());
+        $this->assertSame(1, $novel->stages()->where('stage', 'outline')->where('input->mode', 'master')->count());
+        $this->assertSame(1, $novel->stages()->where('stage', 'outline')->where('input->mode', 'volume_detail')->count());
+        $retry = $novel->stages()->where('stage', 'outline')->where('input->range->start', 1)->where('status', 'completed')->latest('id')->firstOrFail();
+        $this->assertSame(16384, $retry->input['generation_config']['max_output_tokens']);
+        $this->assertSame(16384, CostLog::query()->where('novel_stage_id', $retry->id)->sole()->request_parameters['max_output_tokens']);
+        Http::assertSent(fn (Request $request): bool => ($request['max_output_tokens'] ?? null) === 16384
+            && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '本批输出上限为16384'));
     }
 
     /** 全书页在请求期间自己刷新，并写明正在调用的那一步；细卷纲连接失败时书保持暂停，说明失败的那一次，继续前必须确认未知结果。 */

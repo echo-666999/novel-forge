@@ -131,6 +131,9 @@ final readonly class TextRequestOptions
     /** 冻结了社会秩序的书：设定与设定决策的输出上限。 */
     public const SETTING_LONG_OUTPUT = 16384;
 
+    /** 章节大纲单批输出上限。十章带推进点、节奏和多线时，8192 会被截断。 */
+    public const OUTLINE_OUTPUT = 16384;
+
     /** 独立提交准备用途，不与B04步骤或额度混用。 */
     public static function submission(string $purpose, array $context): self
     {
@@ -274,7 +277,7 @@ final readonly class TextRequestOptions
             throw new InvalidArgumentException('大纲批次范围不合法');
         }
 
-        return new self(8192, $timeoutSeconds, $temperature, false, ['start' => $start, 'end' => $end, 'total' => $total]);
+        return new self(self::OUTLINE_OUTPUT, $timeoutSeconds, $temperature, false, ['start' => $start, 'end' => $end, 'total' => $total]);
     }
 
     /** 区分结构化文本与原有短文本，不改变 B02 的布尔兼容属性。 */

@@ -478,7 +478,7 @@ class ViewNovel extends ViewRecord
         /** @var Novel $novel */
         $novel = $this->getRecord();
 
-        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多8192输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
+        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多16384输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
     }
 
     /** 当前按段滚动的大纲计划的段落名称（单元或卷）。 */
