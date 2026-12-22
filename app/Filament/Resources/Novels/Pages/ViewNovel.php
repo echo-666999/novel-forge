@@ -9,7 +9,6 @@ use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Schemas\NovelForm;
-use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
 use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\ProductionRun;
@@ -19,7 +18,6 @@ use App\Services\Ai\CostForecast;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\BookAuthorship;
 use App\Services\Pipeline\CanonicalBaselines;
-use App\Services\Pipeline\ConfirmSettingService;
 use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\FormalChapterExport;
 use App\Services\Pipeline\MasterOutline;
@@ -261,19 +259,8 @@ class ViewNovel extends ViewRecord
             Action::make('viewContent')->label('查看首章候选')->url(fn (): string => NovelResource::getUrl('content', ['record' => $this->getRecord()]))
                 ->visible(fn (): bool => $this->getRecord()->chapters()->exists()),
             Action::make('refreshStatus')->label('刷新状态')->action(fn () => $this->getRecord()->refresh()),
-            Action::make('confirmSetting')->label('确认设定')->modalHeading('修订并确认设定版本')->modalSubmitActionLabel('保存确认版本')
-                ->visible(fn (): bool => $this->canConfirmSetting())
-                ->fillForm(fn (): array => app(ConfirmSettingService::class)->draft($this->getRecord()))
-                ->schema(SettingConfirmationForm::components())
-                ->action(function (array $data): void {
-                    try {
-                        $confirmation = app(ConfirmSettingService::class)->confirm($this->getRecord(), Filament::auth()->user(), $data);
-                    } catch (InvalidArgumentException) {
-                        throw ValidationException::withMessages(['setting' => '设定结构或必填内容不完整，请检查后再确认。']);
-                    }
-                    Notification::make()->success()->title('设定版本已确认')->body('确认编号：'.$confirmation->id.'。尚未调用模型，请另行点击“生成大纲”。')->send();
-                    $this->getRecord()->refresh();
-                }),
+            Action::make('confirmSetting')->label('确认设定')->visible(fn (): bool => $this->canConfirmSetting())
+                ->url(fn (): string => NovelResource::getUrl('confirmSetting', ['record' => $this->getRecord()])),
             Action::make('generateOutline')->label('生成大纲')->modalHeading('启动真实大纲生成')
                 ->visible(fn (): bool => $this->canStartOutline())
                 ->modalDescription(fn (): HtmlString => $this->briefing(MasterOutline::frozen($this->getRecord()->generation_config)

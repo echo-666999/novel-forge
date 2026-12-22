@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\Stage;
+use App\Filament\Resources\Novels\Pages\ConfirmSettingVersion;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Filament\Resources\Novels\Pages\FormalRevisions;
 use App\Filament\Resources\Novels\Pages\ManageBaselines;
@@ -600,7 +601,9 @@ class C01SequenceTest extends TestCase
         $this->runQueuedJobs();
         $this->assertSame('等你确认设定', $this->progressHeadline($novel));
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertSee('● 设定确认')
-            ->callAction('confirmSetting', ['answers' => [['answer' => '来信不能改变已经发生的过去。']], 'acknowledged' => true])->assertHasNoActionErrors();
+            ->assertActionHasUrl('confirmSetting', ConfirmSettingVersion::getUrl(['record' => $novel->id]));
+        Livewire::test(ConfirmSettingVersion::class, ['record' => $novel->id])
+            ->fillForm(['answers' => [['answer' => '来信不能改变已经发生的过去。']], 'acknowledged' => true])->call('save')->assertHasNoFormErrors();
         $this->assertSame('可以生成大纲', $this->progressHeadline($novel));
         Livewire::test(ViewNovel::class, ['record' => $novel->id])
             ->callAction('generateOutline', ['confirmation_id' => $novel->settingConfirmations()->max('id'), 'accept_request' => true])->assertHasNoActionErrors();

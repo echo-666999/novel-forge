@@ -6,18 +6,13 @@ use App\Enums\GenerationMode;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
-use App\Filament\Resources\Novels\Schemas\SettingConfirmationForm;
 use App\Filament\Support\HelpHint;
 use App\Models\NovelSettingConfirmation;
-use App\Models\RequirementVersion;
 use App\Models\User;
-use App\Services\Pipeline\ConfirmSettingService;
 use App\Services\Pipeline\SettingVersionDiff;
 use Filament\Actions\Action;
-use Filament\Facades\Filament;
 use Filament\Forms\Components\Select;
 use Filament\Infolists\Components\TextEntry;
-use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
 use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
@@ -178,19 +173,7 @@ class BlueprintVersions extends Page implements HasTable
                 // 大纲一旦建立就绑定当时的确认记录，新确认版本既不能重启大纲，也不会进入正文，因此不再显示入口。
                 ->visible(fn (): bool => $this->getRecord()->generation_mode->value === 'setting_real' && ! $this->getRecord()->outlinePlans()->exists()
                     && $this->getRecord()->stages()->where('stage', 'setting')->where('status', 'completed')->exists())
-                ->fillForm(fn (): array => app(ConfirmSettingService::class)->draft($this->getRecord()))
-                ->schema([
-                    TextEntry::make('coverage')->label('要求覆盖待办')->state(function (): string {
-                        $latest = RequirementVersion::where('novel_id', $this->getRecord()->id)->whereIn('id', RequirementVersion::selectRaw('MAX(id)')->where('novel_id', $this->getRecord()->id)->groupBy('requirement_key'))->get();
-
-                        return $latest->isEmpty() ? '尚未登记覆盖矩阵，不能据此认定无缺失。' : $latest->whereIn('status', ['unresolved', 'conflict'])->map(fn ($r): string => '#'.$r->id.' '.$r->description)->implode("\n");
-                    }),
-                    TextEntry::make('impact')->label('已有大纲（不会自动替换）')->state(fn (): string => $this->getRecord()->outlinePlans()->pluck('id')->implode('、') ?: '尚无'),
-                    ...SettingConfirmationForm::components(),
-                ])->action(function (array $data): void {
-                    app(ConfirmSettingService::class)->confirm($this->getRecord(), Filament::auth()->user(), $data);
-                    Notification::make()->success()->title('确认版本已保存，既有运行来源保持不变')->send();
-                }),
+                ->url(fn (): string => NovelResource::getUrl('confirmSetting', ['record' => $this->getRecord()])),
             // 覆盖待办只服务于确认版本；大纲建立后确认入口已禁用，矩阵改从左侧导航“原始要求与覆盖”进入。
             Action::make('requirements')->label('覆盖矩阵')->visible(fn (): bool => ! $this->getRecord()->outlinePlans()->exists())->url(fn (): string => NovelResource::getUrl('requirements', ['record' => $this->getRecord()])),
         ];

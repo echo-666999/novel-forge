@@ -150,7 +150,8 @@ class BlueprintSettingModalTest extends TestCase
             ->assertSee('师父失踪当晚是否有目击者？')
             ->assertDontSee('尚无确认版本。')
             ->assertDontSee('摘要校验有效')
-            ->assertActionVisible('confirm');
+            ->assertActionVisible('confirm')
+            ->assertActionHasUrl('confirm', NovelResource::getUrl('confirmSetting', ['record' => $novel->id]));
 
         $empty = Novel::factory()->create(['generation_mode' => GenerationMode::SettingReal, 'status' => NovelStatus::Paused]);
         Livewire::test(BlueprintVersions::class, ['record' => $empty->id])

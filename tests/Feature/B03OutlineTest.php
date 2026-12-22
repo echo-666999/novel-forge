@@ -7,6 +7,7 @@ use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\Pages\BlueprintVersions;
+use App\Filament\Resources\Novels\Pages\ConfirmSettingVersion;
 use App\Filament\Resources\Novels\Pages\StoryStructurePlan;
 use App\Filament\Resources\Novels\Pages\ViewForeshadows;
 use App\Filament\Resources\Novels\Pages\ViewMasterOutline;
@@ -414,7 +415,7 @@ class B03OutlineTest extends TestCase
         ]], 'protagonist_situation' => '灯塔见习守塔人，住塔下小屋', 'goal_ladder' => [['goal' => '保住灯塔', 'done_when' => '失火当夜无人伤亡', 'tradeoff' => '得罪工头'], ['goal' => '找出纵火者', 'done_when' => '当众揭穿', 'tradeoff' => '离开港口']]];
         $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id(), 'setting' => $setting]);
         $novel = $confirmation->novel;
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('confirmSetting', ['setting.opening_brief.premise_hook' => '林澈重生回到失火前一年的冬至', 'setting.protagonist_situation' => '灯塔见习守塔人，夜里值班', 'acknowledged' => true])->assertHasNoActionErrors()->assertNotified('设定版本已确认');
+        Livewire::test(ConfirmSettingVersion::class, ['record' => $novel->id])->fillForm(['setting.opening_brief.premise_hook' => '林澈重生回到失火前一年的冬至', 'setting.protagonist_situation' => '灯塔见习守塔人，夜里值班', 'acknowledged' => true])->call('save')->assertHasNoFormErrors()->assertNotified('设定版本已确认');
         // 清单字段只有可见时才会提交，改动被保存说明这一节对带清单的设定可见。
         $latest = $novel->settingConfirmations()->latest('id')->firstOrFail();
         $this->assertSame('林澈重生回到失火前一年的冬至', $latest->setting['opening_brief']['premise_hook']);
@@ -432,7 +433,7 @@ class B03OutlineTest extends TestCase
         $draft = app(ConfirmSettingService::class)->draft($novel);
         $draft['setting']['world']['background'] = '作者修订后的灯塔背景';
         $draft['acknowledged'] = true;
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('confirmSetting', ['setting.world.background' => '作者修订后的灯塔背景', 'acknowledged' => true])->assertHasNoActionErrors()->assertNotified('设定版本已确认');
+        Livewire::test(ConfirmSettingVersion::class, ['record' => $novel->id])->fillForm(['setting.world.background' => '作者修订后的灯塔背景', 'acknowledged' => true])->call('save')->assertHasNoFormErrors()->assertNotified('设定版本已确认');
         Queue::assertNothingPushed();
         Http::assertNothingSent();
         $latest = $novel->settingConfirmations()->latest('id')->firstOrFail();
@@ -556,7 +557,7 @@ class B03OutlineTest extends TestCase
         $setting = NovelSettingConfirmationFactory::setting();
         $setting['open_questions'] = [['question' => '师父是否存活？', 'impact' => '影响结局', 'blocking' => true]];
         NovelStage::factory()->create(['novel_id' => $novel->id, 'stage' => Stage::Setting, 'status' => StageStatus::Completed, 'output' => ['simulation' => false, 'data' => ['setting' => $setting]]]);
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('confirmSetting', ['answers' => [['answer' => '师父存活并在结局重逢。']], 'acknowledged' => true])->assertHasNoActionErrors()->assertNotified('设定版本已确认');
+        Livewire::test(ConfirmSettingVersion::class, ['record' => $novel->id])->fillForm(['answers' => [['answer' => '师父存活并在结局重逢。']], 'acknowledged' => true])->call('save')->assertHasNoFormErrors()->assertNotified('设定版本已确认');
         $confirmation = $novel->settingConfirmations()->sole();
         $this->assertSame('师父是否存活？', $confirmation->decisions[0]['question']);
         $this->assertSame('师父存活并在结局重逢。', $confirmation->decisions[0]['answer']);
