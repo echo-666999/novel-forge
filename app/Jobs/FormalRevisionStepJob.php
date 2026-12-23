@@ -36,7 +36,7 @@ class FormalRevisionStepJob implements ShouldQueue
                 default => throw new InvalidArgumentException('未知正式稿修订步骤'),
             };
         } catch (InvalidArgumentException $exception) {
-            // 额度用尽等拒绝发生在占用请求之前，章节状态不会变；把原因写回本章，页面才能看见。
+            // 拒绝发生在占用请求之前时，章节状态不会变；把原因写回本章，页面才能看见。
             FormalRevisionChapter::whereKey($this->chapterId)->update(['error' => $exception->getMessage()]);
 
             throw $exception;

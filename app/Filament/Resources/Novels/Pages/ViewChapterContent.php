@@ -1788,14 +1788,14 @@ class ViewChapterContent extends Page implements HasTable
     {
         return Action::make('reduceAiFlavorCommitted')->label('再去AI味')->visible(fn (): bool => $this->canPolishCommittedChapter())
             ->modalHeading('对这一章正式稿再去AI味')
-            ->modalDescription('发起本章的正式稿修订，只改表达，不改事实。本次最多 2 次请求（建议 1 次、核对 1 次）。当前正式稿不会马上改；到正式稿修订页生成建议并取舍。')
+            ->modalDescription('发起本章的正式稿修订，只改表达，不改事实。当前正式稿不会马上改；到正式稿修订页生成建议并取舍。')
             ->schema([
                 Textarea::make('intent')->label('修订意图')->rows(6)->required()
                     ->default(fn (): string => StoryProfile::polishIntent($this->getRecord()->story_profile ?? [])),
                 Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
             ])->action(function (array $data): void {
                 $this->performContentAction(function () use ($data): void {
-                    app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent'], 2);
+                    app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent']);
                     Notification::make()->success()->title('已发起本章正式稿修订')->body('还没有发送模型请求。请打开正式稿修订页生成建议并取舍。当前正式稿还没改。')->send();
                 });
                 $this->resolvedRun = null;

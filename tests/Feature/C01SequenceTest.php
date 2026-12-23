@@ -1328,7 +1328,7 @@ class C01SequenceTest extends TestCase
         $this->assertSame(4, count($baselines->chain($baselines->current($novel))));
     }
 
-    /** 正式稿修订：建议逐条校验，只替换接受项；事实核对不通过不能提交；通过后进入候选基线，切换后正文更新、旧基线可读，请求上限生效。 */
+    /** 正式稿修订：建议逐条校验，只替换接受项；事实核对不通过不能提交；通过后进入候选基线，切换后正文更新、旧基线可读。 */
     /** 事件全部成立时，核对列出的新增事实或约束变化可由作者确认为有意修改；没有可确认的变化或理由为空不能确认。 */
     public function test_author_confirms_intended_new_facts_in_formal_revision(): void
     {
@@ -1423,13 +1423,13 @@ class C01SequenceTest extends TestCase
         app(ForeshadowLedger::class)->context($novel, 5);
         $this->assertTrue(app(CanonicalBaselines::class)->writable($novel, 5));
 
-        // 第二次修订只授权一次请求：第二章建议之后再请求在发送前拒绝。
+        // 第二次修订即使记下的请求次数已经达到旧上限，仍可继续为下一章生成建议。
         $second = $service->start($novel, $author, 1, 2, '再润色一次', 1);
         [$one, $twoAgain] = $second->chapters()->get()->all();
         $this->assertSame('suggested', $service->suggest($one->id, $ai)->status);
-        $requests = CostLog::count();
-        $this->assertThrows(fn () => $service->suggest($twoAgain->id, $ai), InvalidArgumentException::class, '已用完本次修订授权的1次请求');
-        $this->assertSame($requests, CostLog::count());
+        $this->assertSame(1, $second->refresh()->requests_used);
+        $this->assertSame('suggested', $service->suggest($twoAgain->id, $ai)->status);
+        $this->assertSame(2, $second->refresh()->requests_used);
         $service->abandon($second, '测试放弃');
         $this->assertTrue(app(CanonicalBaselines::class)->writable($novel->refresh(), 5));
     }
@@ -1442,13 +1442,13 @@ class C01SequenceTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actingAs($author);
         $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertSuccessful()->assertSee('尚未发起');
-        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->assertActionDataSet(['from' => 1, 'to' => 4, 'request_limit' => 16])
-            ->setActionData(['to' => 1])->assertActionDataSet(['request_limit' => 4]);
-        $page->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'request_limit' => 4, 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->assertActionDataSet(['from' => 1, 'to' => 4])
+            ->assertDontSee('本次最多请求次数');
+        $page->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
         $revision = FormalRevision::sole();
         $first = $revision->chapters()->firstOrFail();
         $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertActionHidden('start')
-            ->assertSee('第1～2章')->assertSee('已用请求 0 / 4 次')->assertDontSee('最近错误')
+            ->assertSee('第1～2章')->assertSee('已用请求 0 次')->assertDontSee('最近错误')
             ->callTableAction('suggest', $first)->assertNotified('已排队生成建议');
         Queue::assertPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->chapterId === $first->id && $job->step === 'suggest');
         (new FormalRevisionStepJob($first->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
@@ -1458,8 +1458,8 @@ class C01SequenceTest extends TestCase
         $this->assertSame('decided', $first->status);
     }
 
-    /** 请求额度用完后，事实核对当场拒绝，页面留下原因，不把失败藏进队列。 */
-    public function test_formal_revision_verify_stops_when_request_limit_is_exhausted(): void
+    /** 已用请求达到旧上限后，事实核对仍会排队并完成。 */
+    public function test_formal_revision_verify_continues_after_recorded_request_limit(): void
     {
         $author = User::factory()->create();
         $novel = $this->committedFour($author);
@@ -1472,21 +1472,16 @@ class C01SequenceTest extends TestCase
         app(FormalRevisionService::class)->decide($chapter->id, $author, collect($chapter->suggestions)->mapWithKeys(fn (array $suggestion): array => [$suggestion['id'] => $suggestion['valid'] ? 'accept' : 'reject'])->all());
         $this->assertSame('decided', $chapter->refresh()->status);
         $this->assertSame(1, $revision->refresh()->requests_used);
+        $this->formalVerdict = 'equivalent';
         Livewire::test(FormalRevisions::class, ['record' => $novel->id])
-            ->assertSee('已用请求 1 / 1 次')
-            ->assertSee('本次修订已用完授权的1次请求')
+            ->assertSee('已用请求 1 次')
+            ->assertDontSee('已用完授权')
             ->callTableAction('verify', $chapter->refresh())
-            ->assertNotified('已用完本次修订授权的1次请求');
-        Queue::assertNotPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->step === 'verify');
-        $this->assertSame('decided', $chapter->refresh()->status);
-        try {
-            (new FormalRevisionStepJob($chapter->id, 'verify'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
-            $this->fail('额度用完后核对任务必须拒绝');
-        } catch (InvalidArgumentException $exception) {
-            $this->assertSame('已用完本次修订授权的1次请求', $exception->getMessage());
-        }
-        $this->assertSame('已用完本次修订授权的1次请求', $chapter->refresh()->error);
-        $this->assertSame(1, $revision->refresh()->requests_used);
+            ->assertNotified('已排队事实核对');
+        Queue::assertPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->chapterId === $chapter->id && $job->step === 'verify');
+        (new FormalRevisionStepJob($chapter->id, 'verify'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
+        $this->assertSame('verified', $chapter->refresh()->status, (string) $chapter->error);
+        $this->assertSame(2, $revision->refresh()->requests_used);
     }
 
     /** 建议条数不设上限：返回多少条就逐条校验多少条。 */
@@ -1512,7 +1507,7 @@ class C01SequenceTest extends TestCase
         $this->actingAs($author);
         Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->setActionData(['style_polish' => true])
             ->assertActionDataSet(fn (array $data): bool => str_contains($data['intent'], '按本书文风「生活口语 · 泼辣」润色') && str_contains($data['intent'], '不改事实'))
-            ->setActionData(['from' => 1, 'to' => 1, 'request_limit' => 4, 'accept' => true])->callMountedAction()->assertHasNoActionErrors();
+            ->setActionData(['from' => 1, 'to' => 1, 'accept' => true])->callMountedAction()->assertHasNoActionErrors();
         $first = FormalRevision::sole()->chapters()->firstOrFail();
         (new FormalRevisionStepJob($first->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
         Livewire::test(FormalRevisions::class, ['record' => $novel->id])->callTableAction('acceptAll', $first->refresh())->assertNotified('已采纳本章全部有效建议');
@@ -1538,7 +1533,7 @@ class C01SequenceTest extends TestCase
             ->assertSee('打开正式稿修订')
             ->assertActionVisible('openFormalRevision');
         $revision = FormalRevision::sole();
-        $this->assertSame([$novel->chapters_done, $novel->chapters_done, 2], [$revision->from_chapter, $revision->to_chapter, $revision->request_limit]);
+        $this->assertSame([$novel->chapters_done, $novel->chapters_done], [$revision->from_chapter, $revision->to_chapter]);
         $this->assertSame($intent, $revision->intent);
         $this->assertSame(0, $revision->requests_used);
         $this->assertSame('pending', $revision->chapters()->sole()->status);

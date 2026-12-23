@@ -28,13 +28,12 @@ use Throwable;
 /** 正式稿修订：在候选基线中只改文字、事实不变。规则信号 → 模型逐条建议 → 作者取舍 → 程序替换 → 事实等价核对 → 提交候选基线 → 作者切换。 */
 final class FormalRevisionService
 {
-    /** 发起修订：校验范围与请求上限，建立候选基线，逐章计算规则信号（不发请求）。 */
-    public function start(Novel $novel, User $actor, int $from, int $to, string $intent, int $requestLimit, ?string $model = null): FormalRevision
+    /** 发起修订：校验范围与意图，建立候选基线，逐章计算规则信号（不发请求）。请求次数只记账，不设上限。 */
+    public function start(Novel $novel, User $actor, int $from, int $to, string $intent, int $requestLimit = 0, ?string $model = null): FormalRevision
     {
         $novel->refresh();
-        $chapters = $to - $from + 1;
-        if ($from < 1 || $to < $from || $to > $novel->chapters_done || trim($intent) === '' || $requestLimit < 1 || $requestLimit > $chapters * 4) {
-            throw new InvalidArgumentException('修订范围须在已提交章节内，填写修订意图，请求上限为1至'.max(4, $chapters * 4).'次');
+        if ($from < 1 || $to < $from || $to > $novel->chapters_done || trim($intent) === '') {
+            throw new InvalidArgumentException('修订范围须在已提交章节内，并填写修订意图');
         }
         $model = trim($model ?? ($novel->generation_config['model'] ?? app(GeneralSettings::class)->default_model));
 
@@ -43,7 +42,7 @@ final class FormalRevisionService
             $active = $baselines->current($novel) ?? throw new InvalidArgumentException('尚无正式提交');
             $candidate = $baselines->createCandidate($novel, $from, 'formal_revision', '正式稿修订第'.$from.'～'.$to.'章：'.$intent, $actor);
             $revision = FormalRevision::create(['novel_id' => $novel->id, 'baseline_id' => $candidate->id, 'from_chapter' => $from, 'to_chapter' => $to, 'intent' => $intent,
-                'status' => 'open', 'model' => $model, 'request_limit' => $requestLimit, 'requests_used' => 0, 'created_by' => $actor->id]);
+                'status' => 'open', 'model' => $model, 'request_limit' => max(0, $requestLimit), 'requests_used' => 0, 'created_by' => $actor->id]);
             foreach (range($from, $to) as $number) {
                 $commit = $baselines->commitFor($active, $number);
                 FormalRevisionChapter::create(['formal_revision_id' => $revision->id, 'chapter_number' => $number, 'source_commit_id' => $commit->id, 'source_version_id' => $commit->version_id,
@@ -54,7 +53,7 @@ final class FormalRevisionService
         });
     }
 
-    /** 为指定章节排队生成建议或事实核对，每章一个任务、一次请求。额度不够或章节状态不对时当场拒绝，不把失败留到队列里。
+    /** 为指定章节排队生成建议或事实核对，每章一个任务、一次请求。章节状态不对时当场拒绝，不把失败留到队列里。
      * @param  list<int>  $chapterIds
      */
     public function dispatch(array $chapterIds, string $step): void
@@ -84,9 +83,6 @@ final class FormalRevisionService
             if ($step === 'verify' && $record->candidate_version_id === null) {
                 throw new InvalidArgumentException('本章没有候选正文');
             }
-        }
-        if ($revision->requests_used + count($chapterIds) > $revision->request_limit) {
-            throw new InvalidArgumentException('已用完本次修订授权的'.$revision->request_limit.'次请求');
         }
         foreach ($chapterIds as $id) {
             Bus::dispatch(new FormalRevisionStepJob($id, $step));
@@ -298,7 +294,7 @@ final class FormalRevisionService
         $revision->update(['status' => 'abandoned']);
     }
 
-    /** 小说锁内占用一次请求额度并建立运行中的阶段记录；超过上限在请求前拒绝。
+    /** 小说锁内记下一次请求并建立运行中的阶段记录。
      * @param  list<string>  $allowed
      * @return array{0: FormalRevisionChapter, 1: NovelStage}
      */
@@ -309,9 +305,6 @@ final class FormalRevisionService
             $revision = FormalRevision::lockForUpdate()->findOrFail($record->formal_revision_id);
             if ($revision->status !== 'open' || ! in_array($record->status, $allowed, true)) {
                 throw new InvalidArgumentException('本章当前不能执行该步骤');
-            }
-            if ($revision->requests_used >= $revision->request_limit) {
-                throw new InvalidArgumentException('已用完本次修订授权的'.$revision->request_limit.'次请求');
             }
             $revision->update(['requests_used' => $revision->requests_used + 1]);
             $stage = NovelStage::create(['novel_id' => $revision->novel_id, 'stage' => Stage::Content, 'status' => StageStatus::Running,

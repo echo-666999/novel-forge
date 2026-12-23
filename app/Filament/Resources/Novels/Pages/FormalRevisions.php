@@ -24,7 +24,6 @@ use Filament\Resources\Pages\Page;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Flex;
 use Filament\Schemas\Components\Section;
-use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Components\View as ViewComponent;
 use Filament\Schemas\Schema;
@@ -93,19 +92,16 @@ class FormalRevisions extends Page implements HasTable
                         TextEntry::make('baseline')->hiddenLabel()->color('gray')->size('sm')->visible(fn (): bool => $this->revision() !== null)
                             ->state(fn (): string => '任务 #'.$this->revision()?->id.' · 候选基线 #'.$this->revision()?->baseline_id),
                         TextEntry::make('requests_badge')->hiddenLabel()->badge()->grow(false)->color('gray')->visible(fn (): bool => $this->revision() !== null)
-                            ->state(fn (): string => '已用请求 '.$this->revision()?->requests_used.' / '.$this->revision()?->request_limit.' 次'),
+                            ->state(fn (): string => '已用请求 '.$this->revision()?->requests_used.' 次'),
                     ])->verticallyAlignCenter()->extraAttributes(['style' => 'flex-wrap: wrap']),
-                    TextEntry::make('request_exhausted')->hiddenLabel()->color('danger')->visible(fn (): bool => $this->revision()?->status === 'open'
-                        && $this->revision()->requests_used >= $this->revision()->request_limit)
-                        ->state(fn (): string => '本次修订已用完授权的'.$this->revision()?->request_limit.'次请求，不能再生成建议或核对事实。'),
                     TextEntry::make('intent')->label('修订意图')->inlineLabel()->state(fn (): ?string => $this->revision()?->intent)->visible(fn (): bool => filled($this->revision()?->intent)),
                 ]),
             EmbeddedTable::make(),
             Section::make('请求与费用记录')->collapsible()->collapsed()->compact()->visible(fn (): bool => $this->revision() !== null)
-                ->description(fn (): string => '已用请求 '.$this->revision()?->requests_used.' / '.$this->revision()?->request_limit.' 次')
+                ->description(fn (): string => '已用请求 '.$this->revision()?->requests_used.' 次')
                 ->schema([
-                    TextEntry::make('requests')->label('已用 / 上限')->state(fn (): string => $this->revision()?->requests_used.' / '.$this->revision()?->request_limit),
-                    TextEntry::make('request_rule')->hiddenLabel()->color('gray')->size('sm')->state('每章约2次请求：建议1次、核对1次；不同意某章时可重新核对，会多用请求。'),
+                    TextEntry::make('requests')->label('已用请求')->state(fn (): string => (string) $this->revision()?->requests_used),
+                    TextEntry::make('request_rule')->hiddenLabel()->color('gray')->size('sm')->state('每章通常建议1次、核对1次；重新生成建议或重新核对会再发请求。'),
                 ]),
         ]);
     }
@@ -171,20 +167,15 @@ class FormalRevisions extends Page implements HasTable
         return [
             Action::make('start')->label('发起正式稿修订')->visible(fn (): bool => ! in_array($this->revision()?->status, ['open', 'ready'], true) && $this->getRecord()->chapters_done > 0)
                 ->schema([
-                    TextInput::make('from')->label('起始章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(1)->required()->live()
-                        ->afterStateUpdated(fn (Get $get, Set $set) => $set('request_limit', $this->formalRevisionRequestCap($get))),
-                    TextInput::make('to')->label('结束章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(fn (): int => min(10, $this->getRecord()->chapters_done))->required()->live()
-                        ->afterStateUpdated(fn (Get $get, Set $set) => $set('request_limit', $this->formalRevisionRequestCap($get))),
+                    TextInput::make('from')->label('起始章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(1)->required(),
+                    TextInput::make('to')->label('结束章')->integer()->minValue(1)->maxValue(fn (): int => $this->getRecord()->chapters_done)->default(fn (): int => min(10, $this->getRecord()->chapters_done))->required(),
                     // 风格化润色：按本书冻结的文风预设填好修订意图，只改表达；事实由修订后的事实核对把关。
                     Checkbox::make('style_polish')->label('再去AI味')->live()
                         ->afterStateUpdated(fn (bool $state, Set $set) => $state ? $set('intent', $this->polishIntent()) : null)
-                        ->helperText('自动填写修订意图：按本书文风改表达、去套话，不改事实；每章约2次请求。'),
+                        ->helperText('自动填写修订意图：按本书文风改表达、去套话，不改事实。'),
                     Textarea::make('intent')->label('修订意图')->placeholder('例如：去掉反复出现的“按双人流程请小林到场”和清场倒计时式结尾')->required(),
-                    TextInput::make('request_limit')->label('本次最多请求次数')->integer()->minValue(1)->maxValue(fn (Get $get): int => $this->formalRevisionRequestCap($get))
-                        ->helperText('每章约2次（建议1次、核对1次）；不同意某章时可重新核对，会多用请求。')->required()
-                        ->default(fn (): int => max(1, min(10, $this->getRecord()->chapters_done)) * 4),
                     Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
-                ])->action(fn (array $data) => $this->perform(fn () => app(FormalRevisionService::class)->start($this->getRecord(), auth()->user(), (int) $data['from'], (int) $data['to'], $data['intent'], (int) $data['request_limit']), '已发起正式稿修订')),
+                ])->action(fn (array $data) => $this->perform(fn () => app(FormalRevisionService::class)->start($this->getRecord(), auth()->user(), (int) $data['from'], (int) $data['to'], $data['intent']), '已发起正式稿修订')),
             Action::make('suggestAll')->label('为待建议章节生成建议')->visible(fn (): bool => $this->open())->requiresConfirmation()
                 ->modalDescription(fn (): string => '将为 '.$this->pending('pending').' 章各发送1次请求。')
                 ->action(fn () => $this->perform(fn () => app(FormalRevisionService::class)->dispatch($this->ids(['pending']), 'suggest'), '已排队')),
@@ -228,15 +219,6 @@ class FormalRevisions extends Page implements HasTable
     private function open(): bool
     {
         return $this->revision()?->status === 'open';
-    }
-
-    /** 所选章节范围允许的请求上限：每章最多4次。 */
-    private function formalRevisionRequestCap(Get $get): int
-    {
-        $from = max(1, (int) $get('from'));
-        $to = max($from, (int) $get('to'));
-
-        return ($to - $from + 1) * 4;
     }
 
     /** 这次修订是否还有生成建议或事实核对正在跑。 */
