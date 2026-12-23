@@ -276,11 +276,20 @@ final class ContentGenerationService
                 if ($memory !== null) {
                     $snapshot['long_term_memory'] = $memory;
                 }
-                // 整章重写重新冻结上一章未完场面；定点修订沿用父运行快照。
-                unset($snapshot['unfinished_opening']);
+                // 整章重写重新冻结上一章交接与未完场面；定点修订沿用父运行快照。
+                unset($snapshot['previous_handoff'], $snapshot['unfinished_opening']);
+                $handoff = ChapterHandoff::previous($novel, $parent->chapter->number);
+                if ($handoff !== null) {
+                    $snapshot['previous_handoff'] = $handoff;
+                }
                 $opening = ChapterHandoff::unfinishedOpening($novel, $parent->chapter->number);
                 if ($opening !== null) {
                     $snapshot['unfinished_opening'] = $opening;
+                    // 旧细纲第一场若不在上一章结束地点，丢弃旧细纲并按当前未完场面重新规划。
+                    if ($fine && is_array($plan) && ! ChapterHandoff::openingSceneAligned($plan, $opening)) {
+                        $plan = null;
+                        $fineStageId = null;
+                    }
                 }
             }
             if (! $fine) {

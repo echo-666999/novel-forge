@@ -15,7 +15,7 @@ use InvalidArgumentException;
  * 章末交接与故事时钟：独立检查顺带记下本章结束时的故事时间、人物所在和新留下的约定（只记录）；
  * 下一章细纲与首稿先接住上一章到期的约定，章末只按章纲钩子收束、不另起新约定。
  * 上一章停在半截场面时，下一章第一场必须在原地把上一问演完，不能用时间说明跳过。
- * 新运行冻结 config.chapter_handoff；上一章的交接在运行建立时从其正式版本的检查结果冻结进快照。
+ * 新运行冻结 config.chapter_handoff；上一章的交接在新运行和整章重写时从其正式版本的检查结果冻结进快照。
  */
 final class ChapterHandoff
 {
@@ -280,6 +280,22 @@ final class ChapterHandoff
         }
         if (mb_strlen(trim((string) ($scene['action'] ?? ''))) < self::OPENING_ACTION_MIN) {
             throw new InvalidArgumentException(self::BRIDGE_ERROR.'：第一场action必须写出上一问的当场结果，不能只在time里交代');
+        }
+    }
+
+    /** 已保存细纲第一场是否仍在上一章结束地点，且 action 写出了当场结果。
+     * @param  array<string, mixed>|null  $plan
+     * @param  array<string, mixed>  $opening
+     */
+    public static function openingSceneAligned(?array $plan, array $opening): bool
+    {
+        $scene = is_array($plan['scenes'][0] ?? null) ? $plan['scenes'][0] : [];
+        try {
+            self::assertOpeningScene($scene, $opening);
+
+            return true;
+        } catch (InvalidArgumentException) {
+            return false;
         }
     }
 

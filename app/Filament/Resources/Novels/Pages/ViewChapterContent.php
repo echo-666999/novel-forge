@@ -26,6 +26,7 @@ use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\CanonicalBaselines;
 use App\Services\Pipeline\CanonicalCommitService;
 use App\Services\Pipeline\ChapterCoherence;
+use App\Services\Pipeline\ChapterHandoff;
 use App\Services\Pipeline\ChapterSubmissionService;
 use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\ContentExecutionService;
@@ -1360,7 +1361,24 @@ class ViewChapterContent extends Page implements HasTable
             return 3;
         }
 
-        return (($this->run()?->config['enable_fine_outline'] ?? false) && $this->run()?->plan_data === null ? 3 : 2) + (app(GeneralSettings::class)->auto_revise_on_check_failure ? 2 : 0) + 1;
+        $needsFine = $rewrite ? $this->rewriteNeedsFine() : (($this->run()?->config['enable_fine_outline'] ?? false) && $this->run()?->plan_data === null);
+
+        return ($needsFine ? 3 : 2) + (app(GeneralSettings::class)->auto_revise_on_check_failure ? 2 : 0) + 1;
+    }
+
+    /** 整章重写若要重做细纲：尚无细纲，或第一场已经对不上上一章未完场面。 */
+    private function rewriteNeedsFine(): bool
+    {
+        $run = $this->run();
+        if ($run === null || ($run->config['enable_fine_outline'] ?? false) !== true) {
+            return false;
+        }
+        if ($run->plan_data === null) {
+            return true;
+        }
+        $opening = ChapterHandoff::unfinishedOpening($this->getRecord(), $this->chapterNumber);
+
+        return is_array($opening) && ! ChapterHandoff::openingSceneAligned($run->plan_data, $opening);
     }
 
     /** 提交评审驳回且尚未按这份评审建修订运行时，当前候选可按评审意见修订；修订运行失败后改用“追加额度继续生成”；自动生产覆盖的章节由恢复台处理。 */
@@ -1930,10 +1948,10 @@ class ViewChapterContent extends Page implements HasTable
                     $this->getRecord()->refresh();
                 }), $this->commitChapterAction('commitChapter'), Action::make('recoverContent')->label('追加额度继续生成')->modalHeading('追加额度，继续生成本章')
                 ->visible(fn (): bool => $this->canRecoverContent())
-                ->modalDescription('新建一个有限运行，从停下的地方继续：缺细纲先补细纲；已有候选正文时在其上定点修订；还没有候选时继续写正文，复用已合格的场景，只修复未通过的部分。勾选整章重写时按冻结细纲重新生成整章候选。旧版本与费用全部保留；本次请求不超过下方上限，未知结果须明确确认。')
+                ->modalDescription('新建一个有限运行，从停下的地方继续：缺细纲先补细纲；已有候选正文时在其上定点修订；还没有候选时继续写正文，复用已合格的场景，只修复未通过的部分。勾选整章重写时按冻结细纲重新生成整章候选；若细纲第一场对不上上一章未完场面，会重新生成细纲。旧版本与费用全部保留；本次请求不超过下方上限，未知结果须明确确认。')
                 ->schema([
                     // 整章重写需要为运行内修复留出额度，勾选后请求上限默认值随之调整，仍可手动修改。
-                    Checkbox::make('rewrite')->label('整章重写：不复用现有正文，按冻结细纲重新生成整章候选')->live()
+                    Checkbox::make('rewrite')->label('整章重写：不复用现有正文，按冻结细纲重新生成整章候选；第一场对不上上一章未完场面时会重做细纲')->live()
                         ->afterStateUpdated(function (?bool $state, Set $set): void {
                             $set('request_limit', $this->recoveryCap((bool) $state));
                         }),
@@ -1953,7 +1971,7 @@ class ViewChapterContent extends Page implements HasTable
             // 工作台定点修订解决不了跨段的结构问题时，可按冻结计划重新生成整章，新候选另行检查，旧版本全部保留。
             Action::make('rewriteChapter')->label('整章重写')->modalHeading('按冻结计划重新生成整章候选')
                 ->visible(fn (): bool => $this->canRewriteChapter())
-                ->modalDescription('定点修订每次只能替换问题附近的几段，跨越多段的重复或时序问题容易越修越乱。整章重写按本章冻结的细纲和最新前文重新生成完整正文，再做独立推进检查；不合格时在本运行额度内修复。旧版本与费用全部保留，不占用修订轮次。')
+                ->modalDescription('定点修订每次只能替换问题附近的几段，跨越多段的重复或时序问题容易越修越乱。整章重写按本章冻结的细纲和最新前文重新生成完整正文，再做独立推进检查；细纲第一场对不上上一章未完场面时，会重新生成细纲。不合格时在本运行额度内修复。旧版本与费用全部保留，不占用修订轮次。')
                 ->schema([
                     $this->modelChoice('仅本次重写使用的模型'),
                     TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap(true))->required(),

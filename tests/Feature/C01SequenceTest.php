@@ -20,6 +20,7 @@ use App\Models\CanonicalCommit;
 use App\Models\Chapter;
 use App\Models\ChapterEventExtraction;
 use App\Models\ChapterGenerationRun;
+use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterSubmissionValidation;
 use App\Models\ChapterVersion;
@@ -40,6 +41,7 @@ use App\Models\User;
 use App\Services\Ai\AiTextGenerationService;
 use App\Services\Pipeline\CanonicalBaselines;
 use App\Services\Pipeline\CanonicalChapterContext;
+use App\Services\Pipeline\ChapterHandoff;
 use App\Services\Pipeline\ChapterSubmissionService;
 use App\Services\Pipeline\ContentExecutionService;
 use App\Services\Pipeline\ContentGenerationService;
@@ -295,6 +297,7 @@ class C01SequenceTest extends TestCase
                 $response = B04ContentTest::validResponse($request);
                 if (($log->request_parameters['step'] ?? null) === 'fine') {
                     $data = B04ContentTest::fine();
+                    $data['scenes'][0]['action'] = '读取来信并当场核对可验证信息，确认守夜没有外人闯入';
                     $ids = array_column($payload['progression_points'], 'id');
                     foreach ($data['scenes'] as &$scene) {
                         $scene['point_ids'] = $ids;
@@ -1561,5 +1564,53 @@ class C01SequenceTest extends TestCase
             'event_checks' => array_map(fn (array $event): array => ['event_key' => $event['event_key'], 'holds' => $this->formalVerdict !== 'not_equivalent', 'reason' => '隔离核对'], $payload['events']),
             'new_facts' => $this->formalVerdict === 'new_facts' ? ['新增了雨停的天气事实'] : [], 'lost_constraints' => $this->formalVerdict === 'lost' ? ['原有的阴雨背景被改变'] : [], 'literary_issues' => [],
             'relocations' => array_map(fn (array $item): array => ['ref' => $item['ref'], 'paragraph' => $changed['paragraph'], 'quote' => mb_substr($changed['after'], 0, 6)], $payload['unresolved'])];
+    }
+
+    /** 整章重写重新冻结上一章交接；细纲第一场对不上未完场面时丢弃旧细纲并重新规划。 */
+    public function test_rewrite_refreezes_handoff_and_replans_mismatched_opening_scene(): void
+    {
+        $author = User::factory()->create();
+        $run = $this->drain(app(ProductionRunService::class)->start([...B02SettingTest::input(), 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 1));
+        $this->assertSame('completed', $run->status, $run->error ?? '');
+        $novel = Novel::findOrFail($run->novel_id);
+        $first = Chapter::where('novel_id', $novel->id)->where('number', 1)->firstOrFail();
+        $check = ChapterProgressionCheck::where('chapter_id', $first->id)->latest('id')->firstOrFail();
+        $result = $check->result;
+        $result['handoff'] = ['story_time' => '夜里', 'location' => '灯塔', 'open_promises' => []];
+        DB::table('chapter_progression_checks')->where('id', $check->id)->update(['result' => PlanningJson::encode($result)]);
+        $handoff = ChapterHandoff::previous($novel->fresh(), 2);
+        $opening = ChapterHandoff::unfinishedOpening($novel->fresh(), 2);
+        $this->assertNotNull($handoff);
+        $this->assertNotNull($opening);
+        $parent = app(ContentGenerationService::class)->start($novel->fresh(), $author, reason: '手动第2章', chapterNumber: 2);
+        $this->assertSame($handoff, $parent->snapshot['previous_handoff']);
+        for ($i = 0; $i < 10 && $parent->status === 'pending'; $i++) {
+            app(ContentExecutionService::class)->runStep($parent->id, $parent->invocation_id, app(AiTextGenerationService::class));
+            $parent->refresh();
+        }
+        $this->assertNotNull($parent->plan_data);
+        $this->assertSame('灯塔', $parent->plan_data['scenes'][0]['place']);
+        $snapshot = $parent->snapshot;
+        unset($snapshot['previous_handoff'], $snapshot['unfinished_opening']);
+        $plan = $parent->plan_data;
+        $plan['scenes'][0]['place'] = '与上一章结束地点不同的灶间';
+        $fine = NovelStage::findOrFail($parent->fine_stage_id);
+        $output = $fine->output;
+        $output['data']['result'] = $plan;
+        DB::table('novel_stages')->where('id', $fine->id)->update(['output' => PlanningJson::encode($output)]);
+        DB::table('chapter_generation_runs')->where('id', $parent->id)->update([
+            'snapshot' => PlanningJson::encode($snapshot),
+            'plan_data' => PlanningJson::encode($plan),
+            'input_hash' => PlanningJson::hash([$snapshot, $parent->config]),
+        ]);
+        $parent->refresh();
+        $this->assertArrayNotHasKey('previous_handoff', $parent->snapshot);
+        $child = app(ContentGenerationService::class)->recover($parent->id, $author, '整章重写并接回上一章交接', rewrite: true);
+        $this->assertSame($handoff, $child->snapshot['previous_handoff']);
+        $this->assertSame($opening['location'], $child->snapshot['unfinished_opening']['location']);
+        $this->assertSame('fine', $child->next_step);
+        $this->assertNull($child->plan_data);
+        $this->assertNull($child->fine_stage_id);
+        $this->assertSame('与上一章结束地点不同的灶间', $parent->fresh()->plan_data['scenes'][0]['place']);
     }
 }

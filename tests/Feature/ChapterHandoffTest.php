@@ -229,6 +229,17 @@ class ChapterHandoffTest extends TestCase
         ChapterHandoff::assertOpeningScene(['place' => '周小麦床边', 'action' => '她回屋了'], $opening);
     }
 
+    /** 已保存细纲第一场对不上未完场面时，整章重写要能识别出来。 */
+    public function test_opening_scene_alignment_detects_a_mismatched_first_place(): void
+    {
+        $opening = ['location' => '周小麦床边', 'question' => '卤方能不能护住？'];
+        $aligned = ['scenes' => [['place' => '周小麦床边', 'action' => str_repeat('演', ChapterHandoff::OPENING_ACTION_MIN)]]];
+        $elsewhere = ['scenes' => [['place' => '灶间', 'action' => str_repeat('演', ChapterHandoff::OPENING_ACTION_MIN)]]];
+        $this->assertTrue(ChapterHandoff::openingSceneAligned($aligned, $opening));
+        $this->assertFalse(ChapterHandoff::openingSceneAligned($elsewhere, $opening));
+        $this->assertFalse(ChapterHandoff::openingSceneAligned(null, $opening));
+    }
+
     /** 检查只有在前八段给出当场结果才算接住；细纲、首稿和检查指令带上地点与上一问，检查结构只在冻结后出现。 */
     public function test_bridge_issue_requires_the_opening_on_the_page(): void
     {
