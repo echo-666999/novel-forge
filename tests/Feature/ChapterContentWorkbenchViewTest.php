@@ -396,15 +396,38 @@ class ChapterContentWorkbenchViewTest extends TestCase
 
         $detail = app(NovelProgressQuery::class)->forChapter($run->chapter->novel, $run->chapter->fresh())['detail'];
         $this->assertStringContainsString('模型返回的结构或证据引用无效。字段缺失或包含额外字段：多了character_budget', $detail);
-        $this->assertStringContainsString('可在正文工作台恢复', $detail);
+        $this->assertStringContainsString('可到正文工作台，按页面右上角当前显示的按钮处理。', $detail);
 
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
             ->assertSee('模型返回的结构或证据引用无效。字段缺失或包含额外字段：多了character_budget')
-            ->assertSee('可在本页右上角恢复')
+            ->assertSee('可点本页右上角「追加额度继续生成」')
+            ->assertDontSee('可在本页右上角恢复')
             ->assertDontSee('右上角右上角')
             ->assertSee('响应结构或引用证据无效，原始响应已保留。字段缺失或包含额外字段：多了character_budget')
             ->mountAction('recoverContent')
             ->assertSet('mountedActions.0.data.reason', '字段缺失或包含额外字段：多了character_budget');
+    }
+
+    /** 推进修订次数用完时，结论点名当前真正显示的按钮，不指向不存在的“恢复”。 */
+    public function test_retry_limit_verdict_names_the_visible_recovery_button(): void
+    {
+        $run = $this->createRun();
+        $version = $this->createVersion($run, '周小麦把卤方按在胸口。');
+        $run->chapter->update(['current_candidate_version_id' => $version->id, 'status' => 'revision_required']);
+        $run->update(['status' => 'paused', 'stop_reason' => 'retry_limit', 'next_step' => 'revise', 'requests_used' => 2]);
+        $run->chapter->novel->update(['status' => 'paused']);
+
+        $detail = app(NovelProgressQuery::class)->forChapter($run->chapter->novel, $run->chapter->fresh())['detail'];
+        $this->assertStringContainsString('推进修订次数已用完', $detail);
+        $this->assertStringContainsString('可到正文工作台，按页面右上角当前显示的按钮处理。', $detail);
+        $this->assertStringNotContainsString('可在正文工作台恢复', $detail);
+
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->assertSee('推进修订次数已用完')
+            ->assertSee('可点本页右上角「追加额度继续生成」')
+            ->assertSee('追加额度继续生成')
+            ->assertDontSee('可在本页右上角恢复')
+            ->assertActionVisible('recoverContent');
     }
 
     /** 恢复运行带来的本地段落级问题只适用于产生它的正文；正文换版后丢弃，作者与评审问题仍保留。 */

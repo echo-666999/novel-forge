@@ -164,7 +164,7 @@ final class NovelProgressQuery
             return $detail.'。可在正文工作台采用已保存的检查，或只重新推进检查。';
         }
 
-        return $detail.'。可在正文工作台恢复。';
+        return $detail.'。可到正文工作台，按页面右上角当前显示的按钮处理。';
     }
 
     /** 本运行最近一次失败请求的具体校验原因；笼统的字段错误会对照已保存的返回补上字段名。 */

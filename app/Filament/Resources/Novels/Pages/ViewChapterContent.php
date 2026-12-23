@@ -166,12 +166,125 @@ class ViewChapterContent extends Page implements HasTable
             return ['headline' => '✅ 已正式提交', 'detail' => '正式稿只读；需要修改时请走历史修订流程。可以在阅读器中阅读本章。', 'running' => false];
         }
         $state = app(NovelProgressQuery::class)->forChapter($this->getRecord(), $chapter);
-        // 卡片标题已是本章章名，去掉总览用的“第N章：”前缀；说明指向本页按钮而不是“正文工作台”。
+        // 卡片标题已是本章章名，去掉总览用的“第N章：”前缀；说明只点名本页当前真正显示的按钮。
         $detail = $this->run()?->stop_reason === 'awaiting_review' && $state['step'] === 'production'
             ? '读完正文后点右上角「记录全文核对」，勾选已阅读全文并写下结论；通过后右上角会出现「一键正式提交」。'
-            : str_replace('在正文工作台', '在本页右上角', $state['detail']);
+            : $this->workbenchDetail($state['detail']);
 
         return ['headline' => preg_replace('/^第\d+章：/u', '', $state['headline']), 'detail' => $detail, 'running' => $state['running']];
+    }
+
+    /** 把总览里的“正文工作台”说明改成本页当前真正能点的按钮，避免指向不存在的“恢复”。 */
+    private function workbenchDetail(string $detail): string
+    {
+        if (str_contains($detail, '可在正文工作台采用已保存的检查，或只重新推进检查。')) {
+            return str_replace('可在正文工作台采用已保存的检查，或只重新推进检查。', $this->checkRecoveryHint(), $detail);
+        }
+        if (str_contains($detail, '可到正文工作台，按页面右上角当前显示的按钮处理。')) {
+            return str_replace('可到正文工作台，按页面右上角当前显示的按钮处理。', $this->stoppedActionHint(), $detail);
+        }
+
+        return str_replace('在正文工作台', '在本页右上角', $detail);
+    }
+
+    /** 推进检查停住时，只点名此刻露出的检查恢复按钮。 */
+    private function checkRecoveryHint(): string
+    {
+        $buttons = [];
+        if ($this->canRecoverCheck()) {
+            $buttons[] = '采用已保存的检查';
+            if ($this->run()->requests_used < $this->run()->request_limit) {
+                $buttons[] = '只重新推进检查';
+            }
+        }
+
+        return $this->buttonHint($buttons);
+    }
+
+    /** 正文停住时，只点名此刻右上角真正显示的处理按钮。 */
+    private function stoppedActionHint(): string
+    {
+        if (ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null) {
+            return '可点本页右上角「自动生成进度 / 恢复」。';
+        }
+        $buttons = [];
+        if ($this->canContinueContent()) {
+            $buttons[] = '在原额度内继续';
+        }
+        if ($this->canRecoverContent()) {
+            $buttons[] = '追加额度继续生成';
+        }
+        if ($this->canRewriteChapter()) {
+            $buttons[] = '整章重写';
+        }
+        if ($this->canStartWorkbench() && $this->pendingIssues() !== []) {
+            $buttons[] = '处置问题清单';
+        }
+        if ($this->canStartWorkbench()) {
+            $buttons[] = '针对指定问题修订';
+        }
+        if ($this->canRaiseRoundLimit()) {
+            $buttons[] = '放宽本章 AI 修订上限';
+        }
+        if ($this->canManualEdit()) {
+            $buttons[] = '人工编辑正文';
+        }
+
+        return $this->buttonHint($buttons);
+    }
+
+    /** 把可见按钮收成一句下一步；一个都没有时只让作者看右上角现有按钮。
+     * @param  list<string>  $buttons
+     */
+    private function buttonHint(array $buttons): string
+    {
+        return $buttons === [] ? '请按本页右上角当前显示的按钮处理。' : '可点本页右上角「'.implode('」「', $buttons).'」。';
+    }
+
+    /** 原额度内继续：暂停且停止原因允许沿用本运行剩余请求。 */
+    private function canContinueContent(): bool
+    {
+        return ($this->run()?->config['version'] ?? null) === ContentExecutionContract::VERSION
+            && $this->run()?->status === 'paused'
+            && in_array($this->run()?->stop_reason, ['execution_limit', 'dispatch_failed', 'reading_failed', 'user_paused'], true);
+    }
+
+    /** 追加额度继续生成：非工作台修订运行，且还没有后继运行。 */
+    private function canRecoverContent(): bool
+    {
+        $run = $this->run();
+
+        return $run !== null && data_get($run->config, 'workbench') === null
+            && in_array($run->status, ['paused', 'error', 'completed'], true)
+            && $run->stop_reason !== 'b04_accepted'
+            && ! ChapterGenerationRun::where('parent_run_id', $run->id)->exists();
+    }
+
+    /** 工作台定点修订解决不了时，才露出整章重写。 */
+    private function canRewriteChapter(): bool
+    {
+        $run = $this->run();
+
+        return $run !== null && data_get($run->config, 'workbench') !== null
+            && in_array($run->status, ['paused', 'error', 'completed'], true)
+            && $run->chapter->formal_version_id === null
+            && ! ChapterGenerationRun::where('parent_run_id', $run->id)->exists();
+    }
+
+    /** 人工编辑：有候选、尚未正式提交、当前没有在途生成。 */
+    private function canManualEdit(): bool
+    {
+        return $this->candidate() !== null && $this->run()?->chapter->formal_version_id === null && ! $this->runActive();
+    }
+
+    /** 本章 AI 修订轮次已到当前上限，且还能再放宽。 */
+    private function canRaiseRoundLimit(): bool
+    {
+        $run = $this->run();
+
+        return $run !== null && $run->chapter->formal_version_id === null && ! $this->runActive()
+            && app(RevisionWorkbench::class)->rounds($run->chapter_id) >= RevisionWorkbench::ROUND_LIMIT
+            && app(RevisionWorkbench::class)->hardLimit($run->chapter_id) < RevisionWorkbench::MAX_ROUND_LIMIT;
     }
 
     /** 同一请求缓存读取，刷新动作明确失效缓存。 */
@@ -1722,9 +1835,7 @@ class ViewChapterContent extends Page implements HasTable
         }
 
         return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), $this->reduceAiFlavorAction(), $this->reduceAiFlavorCommittedAction(), $this->openFormalRevisionAction(), Action::make('reviseIssues')->label('针对指定问题修订')
-            ->visible(fn (): bool => $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
-                && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
-                && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id))
+            ->visible(fn (): bool => $this->canStartWorkbench())
             ->modalHeading('指定问题并授权一轮定点修订')
             ->modalDescription(fn (): string => '每章默认'.RevisionWorkbench::ROUND_LIMIT.'轮，超出须逐轮确认，最多'.app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id).'轮（本章已用'.app(RevisionWorkbench::class)->rounds($this->run()->chapter_id).'轮）；本轮最多三次真实请求：范围修订、格式不合格时补发一次、独立复评。旧正文与费用保留，其他失败不自动重发。')
             ->schema([
@@ -1754,9 +1865,7 @@ class ViewChapterContent extends Page implements HasTable
             }),
             // 本章 AI 修订轮次用完（或即将用完）时，作者可放宽本章上限；只能调高，最多 10 轮，留档于本章最新运行。
             Action::make('raiseRoundLimit')->label('放宽本章 AI 修订上限')->color('gray')->icon('heroicon-o-adjustments-horizontal')
-                ->visible(fn (): bool => $this->run() !== null && $this->run()->chapter->formal_version_id === null && ! $this->runActive()
-                    && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) >= RevisionWorkbench::ROUND_LIMIT
-                    && app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id) < RevisionWorkbench::MAX_ROUND_LIMIT)
+                ->visible(fn (): bool => $this->canRaiseRoundLimit())
                 ->modalHeading('放宽本章 AI 修订轮次上限')
                 ->modalDescription(fn (): string => '本章已用 AI 修订 '.app(RevisionWorkbench::class)->rounds($this->run()->chapter_id).' 轮，当前上限 '.app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id)
                     .' 轮。放宽后，超过默认 '.RevisionWorkbench::ROUND_LIMIT.' 轮的每一轮仍需逐轮确认，每轮最多 3 次请求。只影响本章，最多 '.RevisionWorkbench::MAX_ROUND_LIMIT.' 轮。')
@@ -1786,7 +1895,7 @@ class ViewChapterContent extends Page implements HasTable
                 }),
             // 模型修订轮次用完或作者想直接改稿时，进入人工编辑；人工候选会另行做一次独立推进检查。
             Action::make('manualEdit')->label('人工编辑正文')->icon('heroicon-o-pencil-square')->color('gray')
-                ->visible(fn (): bool => $this->candidate() !== null && $this->run()?->chapter->formal_version_id === null && ! $this->runActive())
+                ->visible(fn (): bool => $this->canManualEdit())
                 ->url(fn (): string => NovelResource::getUrl('editor', ['record' => $this->getRecord(), 'chapter' => $this->chapterNumber])), Action::make('retrySubmission')->label('重跑失败评审 / 提取')
                 ->visible(fn (): bool => $this->submission()?->status === 'failed')
                 ->modalDescription(fn (): string => ($this->submissionFailureReason() ?? '准备失败').'。保留旧正文、评审、提取和费用，新建后继准备；最多'.$this->submissionRequestCount().'次请求（'.$this->submissionStepsLabel().'），未知费用不冲销。'.$this->submissionLimitNote())
@@ -1820,7 +1929,7 @@ class ViewChapterContent extends Page implements HasTable
                         autoCommit: ($data['auto_commit'] ?? false) ? ['reason' => $reason] : null));
                     $this->getRecord()->refresh();
                 }), $this->commitChapterAction('commitChapter'), Action::make('recoverContent')->label('追加额度继续生成')->modalHeading('追加额度，继续生成本章')
-                ->visible(fn (): bool => data_get($this->run()?->config, 'workbench') === null && in_array($this->run()?->status, ['paused', 'error', 'completed'], true) && $this->run()?->stop_reason !== 'b04_accepted' && ! ChapterGenerationRun::where('parent_run_id', $this->run()?->id)->exists())
+                ->visible(fn (): bool => $this->canRecoverContent())
                 ->modalDescription('新建一个有限运行，从停下的地方继续：缺细纲先补细纲；已有候选正文时在其上定点修订；还没有候选时继续写正文，复用已合格的场景，只修复未通过的部分。勾选整章重写时按冻结细纲重新生成整章候选。旧版本与费用全部保留；本次请求不超过下方上限，未知结果须明确确认。')
                 ->schema([
                     // 整章重写需要为运行内修复留出额度，勾选后请求上限默认值随之调整，仍可手动修改。
@@ -1843,8 +1952,7 @@ class ViewChapterContent extends Page implements HasTable
                 }),
             // 工作台定点修订解决不了跨段的结构问题时，可按冻结计划重新生成整章，新候选另行检查，旧版本全部保留。
             Action::make('rewriteChapter')->label('整章重写')->modalHeading('按冻结计划重新生成整章候选')
-                ->visible(fn (): bool => data_get($this->run()?->config, 'workbench') !== null && in_array($this->run()?->status, ['paused', 'error', 'completed'], true)
-                    && $this->run()?->chapter->formal_version_id === null && ! ChapterGenerationRun::where('parent_run_id', $this->run()?->id)->exists())
+                ->visible(fn (): bool => $this->canRewriteChapter())
                 ->modalDescription('定点修订每次只能替换问题附近的几段，跨越多段的重复或时序问题容易越修越乱。整章重写按本章冻结的细纲和最新前文重新生成完整正文，再做独立推进检查；不合格时在本运行额度内修复。旧版本与费用全部保留，不占用修订轮次。')
                 ->schema([
                     $this->modelChoice('仅本次重写使用的模型'),
@@ -1874,7 +1982,7 @@ class ViewChapterContent extends Page implements HasTable
                     $this->resolvedFormalVersion = null;
                     $this->getRecord()->refresh();
                 }), Action::make('continueContent')->label('在原额度内继续')->modalHeading('继续未执行步骤')
-                ->visible(fn (): bool => ($this->run()?->config['version'] ?? null) === ContentExecutionContract::VERSION && $this->run()?->status === 'paused' && in_array($this->run()?->stop_reason, ['execution_limit', 'dispatch_failed', 'reading_failed', 'user_paused'], true))
+                ->visible(fn (): bool => $this->canContinueContent())
                 ->schema([Textarea::make('reason')->label('继续原因')->required()])
                 ->action(function (array $data): void {
                     $this->performContentAction(fn () => app(ContentGenerationService::class)->continue($this->run()->id, reason: $data['reason'], authorId: Filament::auth()->id()));
