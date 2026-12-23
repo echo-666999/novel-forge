@@ -72,6 +72,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use Livewire\Livewire;
 use Tests\TestCase;
 
@@ -409,7 +410,7 @@ class C01SequenceTest extends TestCase
         $snapshot = $body->snapshot;
         $snapshot['prior_context']['chapters'][0]['events'][0]['summary'] = '伪造前文';
         $body->snapshot = $snapshot;
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         app(LegacyContentSources::class)->assertPlanningSources($body);
 
     }
@@ -465,7 +466,7 @@ class C01SequenceTest extends TestCase
             try {
                 $service->extend($run->novel_id, $author, $count, $model, '越界测试', false);
                 $this->fail('续写范围'.$count.'应被拒绝');
-            } catch (\InvalidArgumentException) {
+            } catch (InvalidArgumentException) {
                 $this->assertSame(1, ProductionRun::where('novel_id', $run->novel_id)->count());
             }
         }
@@ -476,7 +477,7 @@ class C01SequenceTest extends TestCase
         try {
             $service->extend($run->novel_id, $author, 2, null, '超过设置的单次上限', false);
             $this->fail('超过设置的单次章数应被拒绝');
-        } catch (\InvalidArgumentException $exception) {
+        } catch (InvalidArgumentException $exception) {
             $this->assertSame('单次续写授权为1至1章', $exception->getMessage());
         }
         $settings->continuation_max_chapters = 10;
@@ -486,7 +487,7 @@ class C01SequenceTest extends TestCase
         $next = $service->extend($run->novel_id, $author, 2, 'gpt-6.1-terra', '续写最后两章', false);
         $this->assertSame('gpt-6.1-terra', $next->frozenModel());
         $this->assertGreaterThanOrEqual($used + 100, Novel::findOrFail($run->novel_id)->max_execution_count);
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $service->extend($run->novel_id, $author, 1, null, '在途运行不能重复授权', false);
     }
 
@@ -971,7 +972,7 @@ class C01SequenceTest extends TestCase
         $tampered = new ChapterGenerationRun;
         $tampered->setRawAttributes($rewrite->refresh()->getAttributes());
         $tampered->snapshot = [...$rewrite->snapshot, 'outline_revision' => ['id' => $revision->id, 'content_hash' => str_repeat('0', 64)]];
-        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($tampered), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($tampered), InvalidArgumentException::class);
         // 之后整章重写的章节不能再修订。
         $this->assertThrows(fn () => $revisions->revise($novel->id, $fifth->id, $author, [...$data, 'hook' => '提交后修订'], '冲突', $revision->id), ValidationException::class);
     }
@@ -1050,7 +1051,7 @@ class C01SequenceTest extends TestCase
         // 声称窗口版本却携带完整引文的快照与按版本重建结果不符，拒绝。
         $legacyRun->snapshot = [...$snapshot, 'prior_context' => [...$snapshot['prior_context'], 'version' => CanonicalChapterContext::VERSION]];
         $legacyRun->input_hash = PlanningJson::hash([$legacyRun->snapshot, $twelfth->config]);
-        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($legacyRun), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($legacyRun), InvalidArgumentException::class);
 
         // 跨章文风信号按近章正式正文冻结，只进入写作请求，篡改后来源核对拒绝。
         $this->assertSame(PlanningJson::hash(app(StyleSignals::class)->context($novel, 12)), PlanningJson::hash($twelfth->snapshot['style_signals']));
@@ -1067,7 +1068,7 @@ class C01SequenceTest extends TestCase
         $forged['style_signals']['recent_endings'][0]['text'] = '伪造结尾';
         $tampered->snapshot = $forged;
         $tampered->input_hash = PlanningJson::hash([$forged, $twelfth->config]);
-        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($tampered), \InvalidArgumentException::class, '文风信号与正式来源');
+        $this->assertThrows(fn () => app(LegacyContentSources::class)->assertPlanningSources($tampered), InvalidArgumentException::class, '文风信号与正式来源');
     }
 
     /** 章纲页面为未提交章节提供修订入口，已提交章节不显示。 */
@@ -1187,7 +1188,7 @@ class C01SequenceTest extends TestCase
         $newUnknown = CostLog::factory()->create(['novel_id' => $run->novel_id, 'mode' => 'real', 'status' => 'unknown']);
         $this->assertNotContains($newUnknown->id, $successor->acknowledgedUnknownLogIds());
         $run->update(['status' => 'failed']);
-        $this->expectException(\InvalidArgumentException::class);
+        $this->expectException(InvalidArgumentException::class);
         $service->retry($run->id, $author);
     }
 
@@ -1297,7 +1298,7 @@ class C01SequenceTest extends TestCase
         $novel = $this->committedFour($author);
         $baselines = app(CanonicalBaselines::class);
         $candidate = $baselines->createCandidate($novel, 3, 'formal_revision', '测试', $author);
-        $this->assertThrows(fn () => $baselines->createCandidate($novel->refresh(), 2, 'formal_revision', '第二个候选', $author), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $baselines->createCandidate($novel->refresh(), 2, 'formal_revision', '第二个候选', $author), InvalidArgumentException::class);
         $source = $baselines->commitFor($baselines->current($novel), 3);
         $old = ChapterVersion::findOrFail($source->version_id);
         $body = '换了开头。'.$old->body;
@@ -1307,7 +1308,7 @@ class C01SequenceTest extends TestCase
         // 证据未随正文偏移，引文与新位置不符，拒绝。
         $events = StoryEvent::where('commit_id', $source->id)->get()->mapWithKeys(fn (StoryEvent $event): array => [$event->event_key => $event->evidence])->all();
         $foreshadows = ForeshadowEvidence::where('commit_id', $source->id)->where('baseline_id', $candidate->parent_id)->get()->mapWithKeys(fn (ForeshadowEvidence $entry): array => [$entry->id => $entry->evidence])->all();
-        $this->assertThrows(fn () => $baselines->commitRevision($candidate, 3, $version, $events, $foreshadows, $author, '错误定位'), \InvalidArgumentException::class, '证据引文与修订正文位置不一致');
+        $this->assertThrows(fn () => $baselines->commitRevision($candidate, 3, $version, $events, $foreshadows, $author, '错误定位'), InvalidArgumentException::class, '证据引文与修订正文位置不一致');
 
         $this->reviseCommitted($candidate, 3, '夜深了。', $author);
         $baselines->rebase($candidate, $author);
@@ -1316,7 +1317,7 @@ class C01SequenceTest extends TestCase
         $evidence = $copy->evidence;
         $evidence[0]['quote'] = '伪造引文';
         DB::table('story_events')->where('id', $copy->id)->update(['evidence' => json_encode($evidence, JSON_UNESCAPED_UNICODE)]);
-        $this->assertThrows(fn () => $baselines->switchTo($candidate, $author, '尝试切换'), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $baselines->switchTo($candidate, $author, '尝试切换'), InvalidArgumentException::class);
         $this->assertSame('candidate', $candidate->refresh()->status);
 
         $baselines->abandon($candidate, '放弃测试');
@@ -1341,14 +1342,14 @@ class C01SequenceTest extends TestCase
         // 不等价的核对结果不能由作者确认放行。
         $this->formalVerdict = 'not_equivalent';
         $two = $service->verify($two->id, $ai);
-        $this->assertThrows(fn () => $service->confirmFactChanges($two->id, $author, '有意修改'), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->confirmFactChanges($two->id, $author, '有意修改'), InvalidArgumentException::class);
 
         // 只有新增事实时保留平移后的证据，作者确认后视为通过，确认记录留档并可提交、切换。
         $this->formalVerdict = 'new_facts';
         $two = $service->verify($two->id, $ai);
         $this->assertSame('failed', $two->status);
         $this->assertIsArray($two->equivalence['event_evidence']);
-        $this->assertThrows(fn () => $service->confirmFactChanges($two->id, $author, ' '), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->confirmFactChanges($two->id, $author, ' '), InvalidArgumentException::class);
         // 改变的约束同样可确认；早于本功能、未保留证据的核对在证据可确定性平移时由程序补算。
         $this->formalVerdict = 'lost';
         $two = $service->verify($two->id, $ai);
@@ -1372,7 +1373,7 @@ class C01SequenceTest extends TestCase
         $initial = app(CanonicalBaselines::class)->current($novel);
         $service = app(FormalRevisionService::class);
         $ai = app(AiTextGenerationService::class);
-        $this->assertThrows(fn () => $service->start($novel, $author, 2, 5, '越界', 8), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->start($novel, $author, 2, 5, '越界', 8), InvalidArgumentException::class);
         $revision = $service->start($novel, $author, 2, 3, '去掉重复开头', 8);
         $this->assertFalse(app(CanonicalBaselines::class)->writable($novel->refresh(), 5));
         [$two, $three] = $revision->chapters()->get()->all();
@@ -1384,7 +1385,7 @@ class C01SequenceTest extends TestCase
         $this->assertSame('suggested', $two->status);
         $this->assertSame([true, false], array_column($two->suggestions, 'valid'));
         $this->assertSame('原句不在该段或在该段出现多次', $two->suggestions[1]['invalid_reason']);
-        $this->assertThrows(fn () => $service->decide($two->id, $author, ['s2' => 'accept']), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->decide($two->id, $author, ['s2' => 'accept']), InvalidArgumentException::class);
         $two = $service->decide($two->id, $author, ['s1' => 'accept', 's2' => 'reject']);
         $three = $service->decide($three->id, $author, ['s1' => 'exception']);
         $this->assertSame('decided', $two->status);
@@ -1400,7 +1401,7 @@ class C01SequenceTest extends TestCase
         $two = $service->verify($two->id, $ai);
         $this->assertSame('failed', $two->status);
         $this->assertSame(['新增了雨停的天气事实'], $two->equivalence['new_facts']);
-        $this->assertThrows(fn () => $service->commitCandidate($revision, $author), \InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->commitCandidate($revision, $author), InvalidArgumentException::class);
         $this->formalVerdict = 'equivalent';
         $two = $service->verify($two->id, $ai);
         $this->assertSame('verified', $two->status, (string) $two->error);
@@ -1424,7 +1425,7 @@ class C01SequenceTest extends TestCase
         [$one, $twoAgain] = $second->chapters()->get()->all();
         $this->assertSame('suggested', $service->suggest($one->id, $ai)->status);
         $requests = CostLog::count();
-        $this->assertThrows(fn () => $service->suggest($twoAgain->id, $ai), \InvalidArgumentException::class, '已用完本次修订授权的1次请求');
+        $this->assertThrows(fn () => $service->suggest($twoAgain->id, $ai), InvalidArgumentException::class, '已用完本次修订授权的1次请求');
         $this->assertSame($requests, CostLog::count());
         $service->abandon($second, '测试放弃');
         $this->assertTrue(app(CanonicalBaselines::class)->writable($novel->refresh(), 5));
@@ -1437,8 +1438,10 @@ class C01SequenceTest extends TestCase
         $novel = $this->committedFour($author);
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actingAs($author);
-        $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertSuccessful()->assertSee('尚未发起')
-            ->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'request_limit' => 4, 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
+        $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertSuccessful()->assertSee('尚未发起');
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->assertActionDataSet(['from' => 1, 'to' => 4, 'request_limit' => 16])
+            ->setActionData(['to' => 1])->assertActionDataSet(['request_limit' => 4]);
+        $page->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'request_limit' => 4, 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
         $revision = FormalRevision::sole();
         $first = $revision->chapters()->firstOrFail();
         $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertActionHidden('start')
@@ -1450,6 +1453,50 @@ class C01SequenceTest extends TestCase
             ->callTableAction('decide', $first->refresh(), ['s1' => 'accept', 's2' => 'reject'])->assertHasNoTableActionErrors()->assertNotified('已保存取舍')
             ->assertTableActionVisible('diff', $first->refresh())->assertTableActionVisible('verify', $first);
         $this->assertSame('decided', $first->status);
+    }
+
+    /** 请求额度用完后，事实核对当场拒绝，页面留下原因，不把失败藏进队列。 */
+    public function test_formal_revision_verify_stops_when_request_limit_is_exhausted(): void
+    {
+        $author = User::factory()->create();
+        $novel = $this->committedFour($author);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        $revision = app(FormalRevisionService::class)->start($novel, $author, 1, 1, '只改表达', 1);
+        $chapter = $revision->chapters()->sole();
+        (new FormalRevisionStepJob($chapter->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
+        $chapter->refresh();
+        app(FormalRevisionService::class)->decide($chapter->id, $author, collect($chapter->suggestions)->mapWithKeys(fn (array $suggestion): array => [$suggestion['id'] => $suggestion['valid'] ? 'accept' : 'reject'])->all());
+        $this->assertSame('decided', $chapter->refresh()->status);
+        $this->assertSame(1, $revision->refresh()->requests_used);
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])
+            ->assertSee('已用请求 1 / 1 次')
+            ->assertSee('本次修订已用完授权的1次请求')
+            ->callTableAction('verify', $chapter->refresh())
+            ->assertNotified('已用完本次修订授权的1次请求');
+        Queue::assertNotPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->step === 'verify');
+        $this->assertSame('decided', $chapter->refresh()->status);
+        try {
+            (new FormalRevisionStepJob($chapter->id, 'verify'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
+            $this->fail('额度用完后核对任务必须拒绝');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('已用完本次修订授权的1次请求', $exception->getMessage());
+        }
+        $this->assertSame('已用完本次修订授权的1次请求', $chapter->refresh()->error);
+        $this->assertSame(1, $revision->refresh()->requests_used);
+    }
+
+    /** 建议条数不设上限：返回多少条就逐条校验多少条。 */
+    public function test_formal_revision_keeps_every_returned_suggestion(): void
+    {
+        $items = [];
+        for ($index = 1; $index <= 13; $index++) {
+            $items[] = ['paragraph' => 1, 'quote' => '雨停了。', 'replacement' => '雨停了'.$index.'。', 'problem' => '润色'];
+        }
+        $result = FormalRevisionContract::suggestions(['suggestions' => $items], "雨停了。\n她出门。");
+        $this->assertCount(13, $result);
+        $this->assertSame('s13', $result[12]['id']);
+        $this->assertStringNotContainsString('最多12条', FormalRevisionContract::instructions('suggest'));
     }
 
     /** 风格化润色：勾选后按本书文风填好修订意图；“全部采纳”只采纳能定位的建议。 */
@@ -1482,13 +1529,18 @@ class C01SequenceTest extends TestCase
             ->assertActionVisible('reduceAiFlavorCommitted')
             ->callAction('reduceAiFlavorCommitted', ['intent' => $intent, 'accept' => true])
             ->assertHasNoActionErrors()
-            ->assertNotified('已发起本章正式稿修订');
+            ->assertNotified('已发起本章正式稿修订')
+            ->assertSee('正式稿修订已发起')
+            ->assertSee('还没有发送模型请求')
+            ->assertSee('打开正式稿修订')
+            ->assertActionVisible('openFormalRevision');
         $revision = FormalRevision::sole();
         $this->assertSame([$novel->chapters_done, $novel->chapters_done, 2], [$revision->from_chapter, $revision->to_chapter, $revision->request_limit]);
         $this->assertSame($intent, $revision->intent);
         $this->assertSame(0, $revision->requests_used);
         $this->assertSame('pending', $revision->chapters()->sole()->status);
-        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionHidden('reduceAiFlavorCommitted');
+        Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionHidden('reduceAiFlavorCommitted')
+            ->assertSee('正式稿修订已发起')->assertActionVisible('openFormalRevision');
     }
 
     /** 正式稿修订的假供应商：建议把第1段整段加上开头语，并附一条引文不存在的建议；核对按设定给出结论并重新定位待定位证据。

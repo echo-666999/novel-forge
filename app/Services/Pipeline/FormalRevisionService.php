@@ -54,11 +54,40 @@ final class FormalRevisionService
         });
     }
 
-    /** 为指定章节排队生成建议或事实核对，每章一个任务、一次请求。
+    /** 为指定章节排队生成建议或事实核对，每章一个任务、一次请求。额度不够或章节状态不对时当场拒绝，不把失败留到队列里。
      * @param  list<int>  $chapterIds
      */
     public function dispatch(array $chapterIds, string $step): void
     {
+        if (! in_array($step, ['suggest', 'verify'], true)) {
+            throw new InvalidArgumentException('未知正式稿修订步骤');
+        }
+        if ($chapterIds === []) {
+            throw new InvalidArgumentException($step === 'verify' ? '没有待核对的章节' : '没有待生成建议的章节');
+        }
+        $allowed = $step === 'verify' ? ['decided', 'failed'] : ['pending', 'suggested', 'unchanged'];
+        $records = FormalRevisionChapter::query()->whereIn('id', $chapterIds)->get();
+        if ($records->count() !== count(array_unique($chapterIds))) {
+            throw new InvalidArgumentException('修订章节不存在');
+        }
+        if ($records->pluck('formal_revision_id')->unique()->count() !== 1) {
+            throw new InvalidArgumentException('一次只能排队同一次修订的章节');
+        }
+        $revision = FormalRevision::query()->findOrFail($records->first()->formal_revision_id);
+        if ($revision->status !== 'open') {
+            throw new InvalidArgumentException('该修订已结束');
+        }
+        foreach ($records as $record) {
+            if (! in_array($record->status, $allowed, true)) {
+                throw new InvalidArgumentException('本章当前不能执行该步骤');
+            }
+            if ($step === 'verify' && $record->candidate_version_id === null) {
+                throw new InvalidArgumentException('本章没有候选正文');
+            }
+        }
+        if ($revision->requests_used + count($chapterIds) > $revision->request_limit) {
+            throw new InvalidArgumentException('已用完本次修订授权的'.$revision->request_limit.'次请求');
+        }
         foreach ($chapterIds as $id) {
             Bus::dispatch(new FormalRevisionStepJob($id, $step));
         }

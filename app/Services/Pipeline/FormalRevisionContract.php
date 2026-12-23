@@ -8,11 +8,8 @@ use InvalidArgumentException;
 /** 正式稿修订协议：只改文字、事实不变。建议逐条由作者取舍，程序只替换被接受的原文片段；事实等价与证据重新定位逐条核对。 */
 final class FormalRevisionContract
 {
-    /** v2：事实核对只问证据落在改动段落的事件，未改动段落的事件由程序判定成立；近义措辞替换不算事实改变。v3：事件摘要可能含提取时的推断，只以 before 原文为准。v4：事件不再附摘要，改附原文证据。 */
-    public const VERSION = 'f01-formal-revision-v4';
-
-    /** 每章最多给出的建议条数。 */
-    public const SUGGESTION_LIMIT = 12;
+    /** v2：事实核对只问证据落在改动段落的事件，未改动段落的事件由程序判定成立；近义措辞替换不算事实改变。v3：事件摘要可能含提取时的推断，只以 before 原文为准。v4：事件不再附摘要，改附原文证据。v5：建议条数不设上限，返回多少处理多少。 */
+    public const VERSION = 'f01-formal-revision-v5';
 
     /** 单条替换后文字相对原片段允许的最大长度倍数。 */
     private const GROWTH_LIMIT = 2;
@@ -24,7 +21,7 @@ final class FormalRevisionContract
             'suggest' => '你是中文长篇小说的文字编辑，只做措辞润色：去掉模板化句式、跨章重复的表达和生硬重复，让语句自然。只返回约定JSON，不重写整章。'
                 .'严禁改变任何事实：人物、时间、地点、动作及其结果、数字、物证与文件名称、谁知道什么、因果顺序、限制条件和线索都必须保持不变；不新增情节、对白内容或人物心理结论。'
                 .'每条建议只改一个连续原文片段：paragraph 是段号，quote 必须逐字摘自该段且在该段只出现一次，不跨段、不含换行；replacement 是替换后的文字，信息量与原片段相同，不使用Markdown。'
-                .'优先处理输入 signals 中标出的跨章重复短语、章内重复和与相邻章雷同的开头结尾；没有值得改的地方就少给或不给，不要为改而改。最多'.self::SUGGESTION_LIMIT.'条，按价值从高到低排列。problem 用一句话说明问题。',
+                .'优先处理输入 signals 中标出的跨章重复短语、章内重复和与相邻章雷同的开头结尾；没有值得改的地方就少给或不给，不要为改而改。按价值从高到低排列。problem 用一句话说明问题。',
             'equivalence' => '你是事实核对员。输入只包含同一章润色前后发生改动的段落（before/after），未改动的段落逐字不变、故意不提供，不要因为看不到而判定事件不成立或认为内容缺失。events 只列出证据落在改动段落的事件。只返回约定JSON，不改写正文。'
                 .'每个事件附有 before 中支持它的原文证据（evidence_before）。逐个事件比较 before 与 after，判断 after 是否仍然完整保留 evidence_before 写出的事实（holds）；只以原文实际写出的内容为准，原文没写的内容 after 没有也不算丢失。近义措辞替换不算事实改变，例如“没有/没”“写下/记下”“把/将”、语序调整、删去不改变意思的虚词；只有动作、对象、时间、地点、数量、结果、人物态度强弱、对白内容或知情范围的实质变化才算不成立。'
                 .'new_facts 只列出 after 相对 before 新增的事实或暗示；lost_constraints 只列出 after 相对 before 删去或改变的关键限制、线索、因果步骤、人物知情范围；只比较改动段落，不要引用输入里不存在的句子。literary_issues 列出断句、语病、口吻不一致等文字问题。没有就给空列表。'
@@ -42,7 +39,7 @@ final class FormalRevisionContract
     {
         $paragraph = fn () => $schema->integer()->min(1)->max($context['paragraph_count'])->required();
         if ($purpose === 'suggest') {
-            return ['suggestions' => $schema->array()->max(self::SUGGESTION_LIMIT)->items($schema->object([
+            return ['suggestions' => $schema->array()->items($schema->object([
                 'paragraph' => $paragraph(), 'quote' => $schema->string()->required(), 'replacement' => $schema->string()->required(), 'problem' => $schema->string()->required(),
             ])->withoutAdditionalProperties())->required()];
         }
@@ -65,7 +62,7 @@ final class FormalRevisionContract
     public static function suggestions(array $response, string $body): array
     {
         $items = $response['suggestions'] ?? null;
-        if (! is_array($items) || ! array_is_list($items) || count($items) > self::SUGGESTION_LIMIT) {
+        if (! is_array($items) || ! array_is_list($items)) {
             throw new InvalidArgumentException('润色建议格式无效');
         }
         $paragraphs = explode("\n", $body);

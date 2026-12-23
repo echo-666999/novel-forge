@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Novels\Pages;
 
+use App\Enums\StageStatus;
 use App\Filament\Resources\Novels\NovelResource;
 use App\Models\CanonicalCommit;
 use App\Models\Chapter;
@@ -16,6 +17,7 @@ use App\Models\ChapterVersion;
 use App\Models\CostLog;
 use App\Models\Foreshadow;
 use App\Models\FormalRevision;
+use App\Models\FormalRevisionChapter;
 use App\Models\IssueDisposition;
 use App\Models\NovelStage;
 use App\Models\ProductionRun;
@@ -156,6 +158,11 @@ class ViewChapterContent extends Page implements HasTable
             return ['headline' => '本章尚未生成', 'detail' => '回到工作台按进度提示生成本章。', 'running' => false];
         }
         if ($chapter->formal_version_id !== null) {
+            $revision = $this->coveringFormalRevision();
+            if ($revision !== null) {
+                return $this->formalRevisionVerdict($revision);
+            }
+
             return ['headline' => '✅ 已正式提交', 'detail' => '正式稿只读；需要修改时请走历史修订流程。可以在阅读器中阅读本章。', 'running' => false];
         }
         $state = app(NovelProgressQuery::class)->forChapter($this->getRecord(), $chapter);
@@ -459,7 +466,11 @@ class ViewChapterContent extends Page implements HasTable
     private function acceptedNextStep(bool $readingAccepted): string
     {
         if ($this->run()?->chapter->formal_version_id !== null) {
-            return '本章已正式提交，正式稿只读；需要修改时走历史修订流程。';
+            $revision = $this->coveringFormalRevision();
+
+            return $revision === null
+                ? '本章已正式提交，正式稿只读；需要修改时走历史修订流程。'
+                : $this->formalRevisionVerdict($revision)['detail'];
         }
         if (! $readingAccepted) {
             return '推进检查已通过。下一步：读完正文后点右上角「记录全文核对」，通过后即可「一键正式提交」。';
@@ -1567,6 +1578,61 @@ class ViewChapterContent extends Page implements HasTable
             && FormalRevision::query()->where('novel_id', $this->getRecord()->id)->whereIn('status', ['open', 'ready'])->doesntExist();
     }
 
+    /** 覆盖本章、尚未结束的正式稿修订。 */
+    private function coveringFormalRevision(): ?FormalRevision
+    {
+        return FormalRevision::query()->where('novel_id', $this->getRecord()->id)->whereIn('status', ['open', 'ready'])
+            ->where('from_chapter', '<=', $this->chapterNumber)->where('to_chapter', '>=', $this->chapterNumber)->latest('id')->first();
+    }
+
+    /** 本章正式稿修订正在进行的模型步骤；没有在途请求时为空。 */
+    private function formalRevisionRunningStep(?FormalRevision $revision): ?string
+    {
+        if ($revision === null) {
+            return null;
+        }
+        $stage = NovelStage::query()->where('novel_id', $this->getRecord()->id)->where('status', StageStatus::Running)
+            ->where('input->formal_revision_id', $revision->id)->where('input->chapter_number', $this->chapterNumber)->latest('id')->first();
+
+        return is_array($stage?->input) ? ($stage->input['step'] ?? null) : null;
+    }
+
+    /** 已提交章节若正在正式稿修订，结论写明当前步骤和下一步。
+     * @return array{headline: string, detail: string, running: bool}
+     */
+    private function formalRevisionVerdict(FormalRevision $revision): array
+    {
+        $record = FormalRevisionChapter::query()->where('formal_revision_id', $revision->id)->where('chapter_number', $this->chapterNumber)->first();
+        $step = $this->formalRevisionRunningStep($revision);
+        if ($revision->status === 'ready') {
+            return ['headline' => '正式稿修订待切换', 'detail' => '候选基线已验证。下一步：点右上角「打开正式稿修订」，查看改动后切换为正式稿。切换前当前正式稿不变。', 'running' => false];
+        }
+        if ($step === 'formal_suggest') {
+            return ['headline' => '正在生成去AI味建议', 'detail' => '模型正在为本章生成润色建议。完成后到「正式稿修订」逐条取舍。当前正式稿未改。', 'running' => true];
+        }
+        if ($step === 'formal_equivalence') {
+            return ['headline' => '正在核对润色后的事实', 'detail' => '模型正在核对本轮润色是否改动事实。完成后到「正式稿修订」查看结论。当前正式稿未改。', 'running' => true];
+        }
+
+        return match ($record?->status) {
+            'pending' => ['headline' => '正式稿修订已发起', 'detail' => '本章修订任务已建立，还没有发送模型请求。下一步：点右上角「打开正式稿修订」，再点「生成建议」。当前正式稿未改。', 'running' => false],
+            'suggested' => ['headline' => '去AI味建议待取舍', 'detail' => '建议已生成。下一步：点右上角「打开正式稿修订」，逐条接受或拒绝。当前正式稿未改。', 'running' => false],
+            'decided' => ['headline' => '润色稿待事实核对', 'detail' => '取舍已保存。下一步：点右上角「打开正式稿修订」，再点「事实核对」。当前正式稿未改。', 'running' => false],
+            'unchanged' => ['headline' => '本章修订无改动', 'detail' => '本章没有接受任何建议。下一步：点右上角「打开正式稿修订」，处理其余章节或放弃这次修订。当前正式稿未改。', 'running' => false],
+            'verified' => ['headline' => '本章修订已核对', 'detail' => '事实核对已通过。下一步：点右上角「打开正式稿修订」，提交候选基线。切换前当前正式稿不变。', 'running' => false],
+            'failed' => ['headline' => '正式稿修订未通过', 'detail' => (filled($record?->error) ? $record->error.'。' : '核对未通过。').'下一步：点右上角「打开正式稿修订」，调整取舍或重新核对。当前正式稿未改。', 'running' => false],
+            'committed' => ['headline' => '本章已写入候选基线', 'detail' => '本章修订已进入候选基线。下一步：点右上角「打开正式稿修订」，等其余章节完成后验证并切换。当前正式稿未改。', 'running' => false],
+            default => ['headline' => '正式稿修订进行中', 'detail' => '本章正式稿修订尚未结束。下一步：点右上角「打开正式稿修订」查看进度。当前正式稿未改。', 'running' => false],
+        };
+    }
+
+    /** 已提交章节有进行中的正式稿修订时，从本页进入修订页。 */
+    private function openFormalRevisionAction(): Action
+    {
+        return Action::make('openFormalRevision')->label('打开正式稿修订')->visible(fn (): bool => $this->coveringFormalRevision() !== null)
+            ->url(fn (): string => NovelResource::getUrl('formalRevisions', ['record' => $this->getRecord()]));
+    }
+
     /** 已提交章节走正式稿修订：只建任务，建议仍到正式稿修订页生成。 */
     private function reduceAiFlavorCommittedAction(): Action
     {
@@ -1580,8 +1646,11 @@ class ViewChapterContent extends Page implements HasTable
             ])->action(function (array $data): void {
                 $this->performContentAction(function () use ($data): void {
                     app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent'], 2);
-                    Notification::make()->success()->title('已发起本章正式稿修订')->body('到正式稿修订页生成建议并取舍。当前正式稿还没改。')->send();
+                    Notification::make()->success()->title('已发起本章正式稿修订')->body('还没有发送模型请求。请打开正式稿修订页生成建议并取舍。当前正式稿还没改。')->send();
                 });
+                $this->resolvedRun = null;
+                $this->resolvedFormalVersion = null;
+                $this->getRecord()->refresh();
             });
     }
 
@@ -1644,6 +1713,7 @@ class ViewChapterContent extends Page implements HasTable
                 ...$this->checkRecoveryActions(),
                 // 自动流程已经写完并提交的章，不再和生成抢同一章；只发起正式稿修订，不在这里发请求。
                 $this->reduceAiFlavorCommittedAction(),
+                $this->openFormalRevisionAction(),
                 Action::make('refresh')->label('刷新状态')->action(function (): void {
                     $this->resolvedRun = null;
                     $this->resolvedFormalVersion = null;
@@ -1651,7 +1721,7 @@ class ViewChapterContent extends Page implements HasTable
                 }), Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
         }
 
-        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), $this->reduceAiFlavorAction(), $this->reduceAiFlavorCommittedAction(), Action::make('reviseIssues')->label('针对指定问题修订')
+        return [$this->selectChapterAction(), $this->reviewRevisionAction('reviseFromReview'), $this->handleIssuesAction(), $this->annotateRewriteAction(), $this->reduceAiFlavorAction(), $this->reduceAiFlavorCommittedAction(), $this->openFormalRevisionAction(), Action::make('reviseIssues')->label('针对指定问题修订')
             ->visible(fn (): bool => $this->run() !== null && $this->candidate() !== null && $this->run()->chapter->formal_version_id === null
                 && in_array($this->run()->status, ['completed', 'paused', 'error'], true)
                 && app(RevisionWorkbench::class)->rounds($this->run()->chapter_id) < app(RevisionWorkbench::class)->hardLimit($this->run()->chapter_id))
