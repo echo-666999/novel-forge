@@ -141,7 +141,7 @@ final class ChapterHandoff
     {
         $merged = [];
         foreach (Chapter::where('novel_id', $novel->id)->whereBetween('number', [max(1, $chapterNumber - self::GESTURE_WINDOW), $chapterNumber - 1])->whereNotNull('formal_version_id')->orderBy('number')->get() as $chapter) {
-            $gestures = ChapterProgressionCheck::where('chapter_id', $chapter->id)->where('version_id', $chapter->formal_version_id)->latest('id')->first()?->result['handoff']['gestures'] ?? [];
+            $gestures = self::recordedHandoff($chapter)['gestures'] ?? [];
             foreach (is_array($gestures) ? $gestures : [] as $gesture) {
                 $key = $gesture['who'].'|'.$gesture['gesture'];
                 $merged[$key] ??= ['who' => $gesture['who'], 'gesture' => $gesture['gesture'], 'chapters' => []];
@@ -171,6 +171,8 @@ final class ChapterHandoff
     }
 
     /** 上一章正式版本检查时记下的交接；第1章、上一章未正式提交或检查没有交接时为 null。
+     * 正式稿修订换了正式版本、新版本没有推进检查时，仍取该章最近一次记下的交接。
+     *
      * @return array{chapter_number: int, story_time: string, location: string, open_promises: list<array<string, mixed>>}|null
      */
     public static function previous(Novel $novel, int $chapterNumber): ?array
@@ -179,12 +181,31 @@ final class ChapterHandoff
             return null;
         }
         $chapter = Chapter::where('novel_id', $novel->id)->where('number', $chapterNumber - 1)->first();
-        if ($chapter?->formal_version_id === null) {
+        $handoff = $chapter === null ? null : self::recordedHandoff($chapter);
+
+        return $handoff !== null ? ['chapter_number' => $chapterNumber - 1, ...$handoff] : null;
+    }
+
+    /** 正式版本上的交接；正式稿修订换了版本却没有新检查时，退回该章最近一次记下且带故事时间的交接。
+     * @return array<string, mixed>|null
+     */
+    public static function recordedHandoff(Chapter $chapter): ?array
+    {
+        if ($chapter->formal_version_id === null) {
             return null;
         }
-        $handoff = ChapterProgressionCheck::where('chapter_id', $chapter->id)->where('version_id', $chapter->formal_version_id)->latest('id')->first()?->result['handoff'] ?? null;
+        $formal = ChapterProgressionCheck::where('chapter_id', $chapter->id)->where('version_id', $chapter->formal_version_id)->latest('id')->first()?->result['handoff'] ?? null;
+        if (is_array($formal) && isset($formal['story_time'])) {
+            return $formal;
+        }
+        foreach (ChapterProgressionCheck::where('chapter_id', $chapter->id)->latest('id')->cursor() as $check) {
+            $handoff = $check->result['handoff'] ?? null;
+            if (is_array($handoff) && isset($handoff['story_time'])) {
+                return $handoff;
+            }
+        }
 
-        return is_array($handoff) && isset($handoff['story_time']) ? ['chapter_number' => $chapterNumber - 1, ...$handoff] : null;
+        return null;
     }
 
     /** 细纲与首稿：先接住上一章的约定，章末只按章纲钩子收束。
@@ -227,7 +248,7 @@ final class ChapterHandoff
         if ($version === null) {
             return null;
         }
-        $handoff = ChapterProgressionCheck::where('chapter_id', $previous->id)->where('version_id', $version->id)->latest('id')->first()?->result['handoff'] ?? null;
+        $handoff = self::recordedHandoff($previous);
         $location = is_array($handoff) ? trim((string) ($handoff['location'] ?? '')) : '';
         $time = is_array($handoff) ? trim((string) ($handoff['story_time'] ?? '')) : '';
         $run = ChapterGenerationRun::find($version->run_id);
@@ -346,12 +367,112 @@ final class ChapterHandoff
         return $quotes;
     }
 
-    /** 检查附加：记下章末交接，只记录。 */
-    public static function reviewInstructions(bool $gestures = false, bool $whereabouts = false): string
+    /** 检查附加：记下章末交接；上一章若约定了明早，本章天亮后仍说明早要判时序倒退。
+     * @param  array<string, mixed>|null  $previous
+     */
+    public static function reviewInstructions(bool $gestures = false, bool $whereabouts = false, ?array $previous = null): string
     {
-        return ($whereabouts ? "\n人物住处与所在（只记录）：handoff.whereabouts列出本章出场的主要人物（主角、家人、核心配角、反派，最多".self::MAX_WHEREABOUTS.'人）：who谁，lives_at此时住在哪里（搬家、分家后写新住处），now_at本章结束时人在哪里。' : '')
+        $text = ($whereabouts ? "\n人物住处与所在（只记录）：handoff.whereabouts列出本章出场的主要人物（主角、家人、核心配角、反派，最多".self::MAX_WHEREABOUTS.'人）：who谁，lives_at此时住在哪里（搬家、分家后写新住处），now_at本章结束时人在哪里。' : '')
             .($gestures ? "\n人物小动作（只记录）：handoff.gestures列出本章人物反复出现或有标志性的小动作、口头禅（who谁，gesture用几个字概括，例如“捻茶盖刮浮沫”“说按理说”），最多".self::MAX_GESTURES.'条，没有就给空列表。' : '')
             ."\n章末交接（只记录，不影响检查结论）：handoff.story_time写本章结束时的故事时间（第几天、什么时段，能推断就写具体，例如“重生后第三天傍晚”）；location写主角此时所在；open_promises列出本章新留下、还没兑现的约定或约见（谁、什么时候、去做什么），planned表示它是不是章纲hook本身要求的悬念。没有就给空列表。";
+        if ($previous !== null) {
+            $promises = array_map(fn (array $promise): string => $promise['who'].'：'.$promise['when'].'，'.$promise['what'], $previous['open_promises'] ?? []);
+            $text .= '上一章（第'.$previous['chapter_number'].'章）结束时：故事时间'.$previous['story_time'].'，人物在'.$previous['location'].'。'
+                .($promises === [] ? '上一章没有留下待办的约定。' : '上一章留下的约定：'.implode('；', $promises).'。');
+        }
+        if ($whereabouts || $previous !== null) {
+            $text .= '"今天""明天""昨晚"这类说法以本章正在写的这一天为准：过了一夜，前一天说的"明天"就成了"今天"。本章已经写到天亮、清晨或第二天时，不得再把上一章约定的那件明早或明天的事说成"明早""明天"；应写成今天或此刻。这类过期说法写入continuity_issues，type为time_order。handoff.open_promises的when也按本章当天来写，天亮后不要再写明早。';
+        }
+
+        return $text;
+    }
+
+    /** 上一章约定了明早或明天，本章已经写到天亮后仍把同一时段说成明早；或章末交接自己记下天亮却仍写明早。没有则返回 null。
+     * @param  array<string, array{paragraph: int, text: string}>  $anchors
+     * @param  array<string, mixed>|null  $previous
+     * @param  array<string, mixed>|null  $handoff
+     * @return array{type: string, reason: string, evidence_ids: list<string>, evidence: list<array{paragraph: int, quote: string, start: int, end: int}>}|null
+     */
+    public static function staleMorningIssue(string $body, array $anchors, ?array $previous, ?string $previousEnding, ?array $handoff): ?array
+    {
+        if (! self::leftMorningPromise($previous, $previousEnding)) {
+            return null;
+        }
+        $paragraphs = [];
+        foreach ($anchors as $id => $anchor) {
+            if (is_string($id) && is_array($anchor) && isset($anchor['paragraph'], $anchor['text'])) {
+                $paragraphs[] = ['id' => $id, 'paragraph' => (int) $anchor['paragraph'], 'text' => (string) $anchor['text']];
+            }
+        }
+        usort($paragraphs, fn (array $a, array $b): int => $a['paragraph'] <=> $b['paragraph']);
+        $dawnId = null;
+        $staleIds = [];
+        foreach ($paragraphs as $paragraph) {
+            if ($dawnId === null && self::reachedDawn($paragraph['text'])) {
+                $dawnId = $paragraph['id'];
+            }
+            if ($dawnId !== null && self::saysStaleMorning($paragraph['text'])) {
+                $staleIds[] = $paragraph['id'];
+            }
+        }
+        $recordedStale = false;
+        if (is_array($handoff) && self::reachedDawn((string) ($handoff['story_time'] ?? ''))) {
+            foreach (is_array($handoff['open_promises'] ?? null) ? $handoff['open_promises'] : [] as $promise) {
+                if (is_array($promise) && preg_match('/明早|明天一早|明天早上|明日一早/u', (string) ($promise['when'] ?? '')) === 1) {
+                    $recordedStale = true;
+                    break;
+                }
+            }
+        }
+        if ($staleIds === [] && ! $recordedStale) {
+            return null;
+        }
+        $ids = array_values(array_unique([
+            ...($dawnId === null ? [] : [$dawnId]),
+            ...array_slice($staleIds, 0, 2),
+        ]));
+        if ($ids === []) {
+            $ids = array_slice(array_column($paragraphs, 'id'), -1);
+        }
+        if ($ids === []) {
+            return null;
+        }
+
+        return ['type' => 'time_order', 'reason' => '上一章约定的明早或明天，本章已经写到天亮后仍说成明早或明天。过了一夜，前一天的明天应改成今天。', 'evidence_ids' => $ids, 'evidence' => self::quotes($ids, $anchors, $body)];
+    }
+
+    /** 上一章留下了明早、明天一类尚未到来的约定，或结尾原文仍在说明早。
+     * @param  array<string, mixed>|null  $previous
+     */
+    private static function leftMorningPromise(?array $previous, ?string $previousEnding): bool
+    {
+        foreach (is_array($previous['open_promises'] ?? null) ? $previous['open_promises'] : [] as $promise) {
+            if (is_array($promise) && self::morningWhen((string) ($promise['when'] ?? ''))) {
+                return true;
+            }
+        }
+
+        return is_string($previousEnding) && preg_match('/明早|明天一早|明天早上|明日一早/u', $previousEnding) === 1;
+    }
+
+    /** 约定时间仍指向尚未到来的早晨或明天。 */
+    private static function morningWhen(string $when): bool
+    {
+        return preg_match('/明早|明天|明日|次日/u', $when) === 1;
+    }
+
+    /** 正文或故事时间已经写到天亮、清晨或第二天早晨。天还没亮不算。 */
+    private static function reachedDawn(string $text): bool
+    {
+        return preg_match('/天边刚泛青灰|天已经亮透|天已亮|天刚亮|(?<![没未])天亮|东方发白|拂晓|黎明|第二天(?:清晨|早上|一早)|清晨/u', $text) === 1
+            && preg_match('/天还没亮|天没亮|尚未天亮|还没天亮/u', $text) !== 1;
+    }
+
+    /** 对白或叙述把尚未到来的早晨说成明早；回忆昨夜的话不算。 */
+    private static function saysStaleMorning(string $text): bool
+    {
+        return preg_match('/明早|明天一早|明天早上|明日一早/u', $text) === 1
+            && preg_match('/回想|回忆|昨夜|昨晚|此前|当时/u', $text) !== 1;
     }
 
     /** 非空白文本。 */

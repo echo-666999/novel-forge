@@ -58,6 +58,22 @@ class ChapterHandoffTest extends TestCase
         $this->assertStringContainsString('细纲第一个场景的time', ChapterHandoff::planInstructions(null, 'fine'));
     }
 
+    /** 正式稿修订换了正式版本、新版本没有推进检查时，下一章仍取该章最近一次记下的交接。 */
+    public function test_previous_falls_back_when_formal_revision_has_no_check(): void
+    {
+        $run = ChapterGenerationRun::factory()->create();
+        $chapter = $run->chapter;
+        $chapter->update(['number' => 1]);
+        $checked = ChapterVersion::factory()->create(['run_id' => $run->id]);
+        $revised = ChapterVersion::factory()->create(['run_id' => $run->id]);
+        $handoff = ['story_time' => '重生当晚入夜', 'location' => '堂屋', 'open_promises' => [['who' => '刘桂芬', 'when' => '明早', 'what' => '交清五百块并去厂里办手续', 'planned' => true]]];
+        ChapterProgressionCheck::factory()->create(['version_id' => $checked->id, 'result' => ['points' => [], 'handoff' => $handoff]]);
+        $chapter->update(['formal_version_id' => $revised->id]);
+
+        $this->assertSame(['chapter_number' => 1, ...$handoff], ChapterHandoff::previous($chapter->novel, 2));
+        $this->assertSame('堂屋', ChapterHandoff::recordedHandoff($chapter->fresh())['location']);
+    }
+
     /** 前几章正式版本记下的小动作按人物和动作合并，标出章号；下一章指令要求避开。 */
     public function test_recent_gestures_are_merged_and_fed_forward(): void
     {
@@ -103,8 +119,34 @@ class ChapterHandoffTest extends TestCase
         $this->assertStringContainsString('要写出他为什么在那儿、怎么来的', $text);
         $this->assertStringContainsString('过了一夜，前一天说的"明天"就成了"今天"', $text);
         $this->assertStringNotContainsString('过了一夜', ChapterHandoff::planInstructions($previous, 'draft'));
+        $review = ChapterHandoff::reviewInstructions(true, true, $previous);
+        $this->assertStringContainsString('上一章（第10章）结束时：故事时间分家当天傍晚', $review);
+        $this->assertStringContainsString('不得再把上一章约定的那件明早或明天的事说成"明早""明天"', $review);
+        $this->assertStringContainsString('写入continuity_issues，type为time_order', $review);
         $parsed = ChapterHandoff::parse([...$previous, 'whereabouts' => [...$previous['whereabouts'], ['who' => '', 'lives_at' => 'x', 'now_at' => 'y']]], true, true);
         $this->assertCount(2, $parsed['whereabouts']);
+    }
+
+    /** 上一章约定明早，本章天亮后仍说明早，检查记为时序倒退；夜里说明早或回忆昨夜的话不算。 */
+    public function test_stale_morning_after_dawn_is_time_order(): void
+    {
+        $previous = ['chapter_number' => 1, 'story_time' => '重生当晚入夜', 'location' => '堂屋', 'open_promises' => [['who' => '刘桂芬', 'when' => '明早', 'what' => '交钱办手续', 'planned' => true]]];
+        $night = "外头还是黑的。\n明早去厂里，我跟你一道。";
+        $nightAnchors = ContentSchema::anchors($night);
+        $this->assertNull(ChapterHandoff::staleMorningIssue($night, $nightAnchors, $previous, null, ['story_time' => '后半夜', 'location' => '灶间', 'open_promises' => $previous['open_promises']]));
+
+        $dawn = "外头还是黑的。\n天边刚泛青灰，她推门进来。\n明早厂里办手续，钱不到，名额不卖。\n天已经亮透了。";
+        $dawnAnchors = ContentSchema::anchors($dawn);
+        $issue = ChapterHandoff::staleMorningIssue($dawn, $dawnAnchors, $previous, null, ['story_time' => '第二天清晨', 'location' => '灶间', 'open_promises' => [['who' => '刘桂芬', 'when' => '明早', 'what' => '办手续', 'planned' => true]]]);
+        $this->assertSame('time_order', $issue['type']);
+        $this->assertContains('p2', $issue['evidence_ids']);
+        $this->assertContains('p3', $issue['evidence_ids']);
+
+        $quoted = "天已经亮透了。\n她想起昨夜那句明早给钱。";
+        $this->assertNull(ChapterHandoff::staleMorningIssue($quoted, ContentSchema::anchors($quoted), $previous, null, ['story_time' => '第二天清晨', 'location' => '灶间', 'open_promises' => []]));
+        $this->assertNull(ChapterHandoff::staleMorningIssue($dawn, $dawnAnchors, null, null, null));
+        $fromEnding = ChapterHandoff::staleMorningIssue($dawn, $dawnAnchors, null, '行，明早我给钱！', null);
+        $this->assertSame('time_order', $fromEnding['type']);
     }
 
     /** 交接结构不合格时抛出，由检查记为未检查；约定最多保留五条。 */

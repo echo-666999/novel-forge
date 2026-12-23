@@ -364,6 +364,12 @@ final class ContentExecutionService
         }
         if (ChapterHandoff::frozen($run->config) && $step === 'check') {
             $context['handoff_review'] = ChapterHandoff::whereabouts($run->config) ? 'whereabouts' : (ChapterHandoff::gestures($run->config) ? 'gestures' : true);
+            if (is_array($run->snapshot['previous_handoff'] ?? null) && $run->snapshot['previous_handoff'] !== []) {
+                $context['previous_handoff'] = $run->snapshot['previous_handoff'];
+            }
+            if (is_string($run->snapshot['prior_context']['previous_ending'] ?? null)) {
+                $context['previous_ending'] = $run->snapshot['prior_context']['previous_ending'];
+            }
         }
         // 上一章停在半截场面：细纲、首稿和检查都要在开头演完。后段修复不重复整段结尾。
         if (is_array($run->snapshot['unfinished_opening'] ?? null) && in_array($step, ['fine', 'draft', 'check'], true)) {
@@ -1088,6 +1094,14 @@ final class ContentExecutionService
             unset($response['opening_bridge']);
             if ($bridge !== null) {
                 $coherence[] = $bridge;
+            }
+        }
+        // 上一章约定明早，本章天亮后仍说明早：程序直接记时序倒退，不靠模型自觉。
+        if (isset($context['handoff_review'])) {
+            $previous = is_array($context['previous_handoff'] ?? null) && $context['previous_handoff'] !== [] ? $context['previous_handoff'] : null;
+            $stale = ChapterHandoff::staleMorningIssue($body, ContentSchema::anchors($body), $previous, is_string($context['previous_ending'] ?? null) ? $context['previous_ending'] : null, is_array($handoff) && ! isset($handoff['unchecked']) ? $handoff : null);
+            if ($stale !== null) {
+                $coherence[] = $stale;
             }
         }
         $data = ContentContinuationContract::check($response, $body, array_column($run->snapshot['source_chapter']['progression_points'], 'id'), $context['rules'], $context['findings']);

@@ -313,7 +313,7 @@ final class ContentExecutionContract
                 .($step === 'check' && isset($context['milestone_review']) ? VolumeMilestones::reviewInstructions($context['milestone_review']) : '')
                 .($step === 'check' && isset($context['opening_review']) ? OpeningBrief::reviewInstructions($context['opening_review']) : '')
                 .($step === 'check' && isset($context['advantage_review']) ? ProtagonistAdvantage::reviewInstructions($context['advantage_review']) : '')
-                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts') : '')
+                .($step === 'check' && isset($context['handoff_review']) ? ChapterHandoff::reviewInstructions(in_array($context['handoff_review'], ['gestures', 'whereabouts'], true), $context['handoff_review'] === 'whereabouts', is_array($context['previous_handoff'] ?? null) && ($context['previous_handoff'] ?? []) !== [] ? $context['previous_handoff'] : null) : '')
                 .($step === 'check' && isset($context['unfinished_opening']) ? ChapterHandoff::bridgeInstructions($context['unfinished_opening'], 'check') : '')
                 .($step === 'check' && isset($context['emotion_review']) ? EmotionPalette::reviewInstructions() : '')
                 .($step === 'check' && isset($context['reading_quality']) ? ReadingQuality::reviewInstructions().(isset($context['coherence']) ? ChapterCoherence::calibrationInstructions($context['coherence']['calibration']) : '') : '')

@@ -517,7 +517,10 @@ class B04ExecutionTest extends TestCase
             $this->assertStringContainsString($step === 'fine' ? '每个场景填写transition' : '场景衔接：每个场景开头按slot_plan里的transition', $system);
         }
         $this->assertSame('天刚亮，林澈守完夜班在灯塔里拆信', $run->fresh()->plan_data['scenes'][0]['transition']);
-        $this->assertStringContainsString('章末交接（只记录', CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt']);
+        $checkPrompt = CostLog::where('request_parameters->step', 'check')->latest('id')->firstOrFail()->request_parameters['prompt_audit']['system_prompt'];
+        $this->assertStringContainsString('章末交接（只记录', $checkPrompt);
+        $this->assertStringContainsString('过了一夜，前一天说的"明天"就成了"今天"', $checkPrompt);
+        $this->assertStringContainsString('写入continuity_issues，type为time_order', $checkPrompt);
         $check = ChapterProgressionCheck::where('chapter_id', $run->chapter_id)->latest('id')->firstOrFail();
         $this->assertSame(['第一天傍晚', '灯塔', [true, false]], [$check->result['handoff']['story_time'], $check->result['handoff']['location'], array_column($check->result['handoff']['open_promises'], 'planned')]);
         // 第二版另记小动作：不合格的条目丢掉，不影响交接。
