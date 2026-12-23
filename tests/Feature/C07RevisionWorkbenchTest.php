@@ -7,6 +7,7 @@ use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Pages\EditChapterDraft;
 use App\Filament\Resources\Novels\Pages\ViewChapterContent;
 use App\Models\ChapterGenerationRun;
+use App\Models\ChapterProgressionCheck;
 use App\Models\ChapterReview;
 use App\Models\ChapterSubmissionRun;
 use App\Models\ChapterVersion;
@@ -191,6 +192,60 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
             ->assertTableActionVisible('editFromVersion', $first)
             ->assertTableActionHidden('editFromVersion', ChapterVersion::latest('id')->firstOrFail())
             ->assertTableActionHasUrl('editFromVersion', NovelResource::getUrl('editor', ['record' => $novelId, 'chapter' => 1, 'from_version' => $first->id]), $first);
+    }
+
+    /** 篇幅不足或生成阶段已记下的质量问题，打开指定问题修订时要回填；没做独立检查的版本显示质量未过。 */
+    public function test_revise_issues_prefill_length_and_stored_quality_issues(): void
+    {
+        $run = $this->start();
+        $this->drain();
+        $chapter = $run->chapter->fresh();
+        $version = ChapterVersion::findOrFail($chapter->current_candidate_version_id);
+        $body = '灶上的火还亮着。她把碗放下，没有再说话。';
+        $count = ContentSchema::count($body);
+        $this->assertLessThan(2500, $count);
+        $stage = NovelStage::where('input->run_id', $run->id)->where('input->step', 'check')->sole();
+        $short = $version->replicate()->fill([
+            'version' => $version->version + 1, 'parent_version_id' => $version->id, 'source_stage_id' => $stage->id,
+            'body' => $body, 'body_hash' => hash('sha256', $body), 'character_count' => $count, 'created_at' => now(),
+        ]);
+        $short->save();
+        $output = $stage->output;
+        $output['data']['quality_issues'] = [
+            ['type' => 'length', 'actual' => $count, 'policy' => ['min_characters' => 2500, 'max_characters' => 3500], 'reason' => '正文可见非空白字符数不符合冻结范围'],
+            ['type' => 'banned_word', 'reason' => '用了不该用的词：「指尖」。换成当时口语里的说法，意思不变'],
+        ];
+        $stage->update(['output' => $output]);
+        $chapter->update(['current_candidate_version_id' => $short->id, 'progression_result' => null]);
+
+        $page = Livewire::test(ViewChapterContent::class, ['record' => $chapter->novel_id]);
+        $page->mountAction('reviseIssues')->assertActionDataSet(function (array $data) use ($count): bool {
+            $this->assertStringContainsString('正文可见非空白字符数不符合冻结范围（现为'.$count.'，要求2500～3500）', $data['issues']);
+            $this->assertStringContainsString('用了不该用的词：「指尖」', $data['issues']);
+
+            return true;
+        });
+        $page->assertTableColumnStateSet('check_verdict', '通过', $version)
+            ->assertTableColumnStateSet('check_verdict', '质量未过', $short);
+    }
+
+    /** 质量问题让运行停在修订、独立检查没有执行时，已保存版本不能显示成未检查。 */
+    public function test_quality_stop_marks_versions_unchecked_by_progression(): void
+    {
+        $this->scenario = 'flat';
+        $run = $this->start();
+        $this->drain();
+        $this->assertSame('body_quality_insufficient', $run->fresh()->stop_reason);
+        $this->assertSame(0, ChapterProgressionCheck::count());
+        $versions = ChapterVersion::query()->where('chapter_id', $run->chapter_id)->orderBy('version')->get();
+        $this->assertNotEmpty($versions);
+
+        $page = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id]);
+        $page->mountAction('reviseIssues')->assertActionDataSet(fn (array $data): bool => str_contains($data['issues'], '直接对白只占全文'));
+        foreach ($versions as $version) {
+            $this->assertNotEmpty(data_get(NovelStage::query()->find($version->source_stage_id)?->output, 'data.quality_issues', []));
+            $page->assertTableColumnStateSet('check_verdict', '质量未过', $version);
+        }
     }
 
     /** 修订问题预填当前版本推进检查的前后矛盾与本地重复线索。 */

@@ -994,18 +994,25 @@ class ViewChapterContent extends Page implements HasTable
             $lines[] = '提交评审意见：'.($finding['reason'] ?? '');
         }
         // 本地正文质量检测只对当前协议运行生效，与生成流程的判定一致。
+        // 篇幅、禁用词等让运行停在修订前的问题也要回填，否则指定问题框是空的。
         if (($run?->config['version'] ?? null) === ContentExecutionContract::VERSION) {
-            $local = [...ContentQualityContract::planCopies($candidate->body, $run->plan_data),
+            $policy = $run->snapshot['novel']['chapter_length_policy'] ?? ['min_characters' => 0, 'max_characters' => PHP_INT_MAX];
+            $stored = data_get(NovelStage::query()->find($candidate->source_stage_id)?->output, 'data.quality_issues', []);
+            $local = [...ContentQualityContract::issues($candidate->body, $policy),
+                ...ContentQualityContract::planCopies($candidate->body, $run->plan_data),
                 ...ContentQualityContract::echoedDialogue($candidate->body, ContentQualityContract::characterNames($run->snapshot)),
-                ...array_filter(ContentQualityContract::issues($candidate->body, ['min_characters' => 0, 'max_characters' => PHP_INT_MAX]), fn (array $issue): bool => $issue['type'] === 'meta_text'),
+                ...(is_array($stored) ? $stored : []),
                 ...ContentReadabilityMetrics::issues(ContentReadabilityMetrics::measure($candidate->body)),
                 ...($run !== null && ContentExecutionService::styleRules($run) ? ContentStyleRules::openingIssues($candidate->body) : [])];
             foreach ($local as $issue) {
-                $lines[] = match ($issue['type']) {
-                    'echoed_dialogue', 'time_opening' => $issue['reason'],
-                    'meta_text' => '第'.$issue['paragraph'].'段混入写作说明「'.implode('」「', $issue['quotes']).'」，须删去',
-                    'plan_copy' => '第'.$issue['paragraph'].'段'.$issue['reason'],
-                    default => '全章'.$issue['reason'],
+                $lines[] = match ($issue['type'] ?? '') {
+                    'echoed_dialogue', 'time_opening', 'banned_word', 'prop_cap' => $issue['reason'] ?? '',
+                    'length' => ($issue['reason'] ?? '正文可见非空白字符数不符合冻结范围')
+                        .(isset($issue['actual'], $issue['policy']['min_characters'], $issue['policy']['max_characters'])
+                            ? '（现为'.$issue['actual'].'，要求'.$issue['policy']['min_characters'].'～'.$issue['policy']['max_characters'].'）' : ''),
+                    'meta_text' => '第'.($issue['paragraph'] ?? '?').'段混入写作说明「'.implode('」「', $issue['quotes'] ?? []).'」，须删去',
+                    'plan_copy' => '第'.($issue['paragraph'] ?? '?').'段'.($issue['reason'] ?? ''),
+                    default => '全章'.($issue['reason'] ?? ''),
                 };
             }
         }
@@ -1021,6 +1028,20 @@ class ViewChapterContent extends Page implements HasTable
 
         return array_values(array_filter(array_unique(array_map(fn (string $line): string => mb_substr(trim(preg_replace('/\s+/u', ' ', $line)), 0, 1000), $lines)),
             fn (string $line): bool => ! in_array(IssueDisposition::hashOf($line), $handled, true)));
+    }
+
+    /** 版本列表上的推进检查：有检查记录用其结论；没有记录但生成阶段已写下质量问题，则为质量未过。 */
+    private function versionCheckLabel(ChapterVersion $record): string
+    {
+        $verdict = ChapterProgressionCheck::query()->where('version_id', $record->id)->latest('id')->value('verdict');
+        if (is_string($verdict) && $verdict !== '') {
+            return match ($verdict) {
+                'pass' => '通过', 'insufficient' => '推进不足', 'blocked' => '阻塞', default => '其他',
+            };
+        }
+        $issues = data_get(NovelStage::query()->find($record->source_stage_id)?->output, 'data.quality_issues', []);
+
+        return is_array($issues) && $issues !== [] ? '质量未过' : '未检查';
     }
 
     /** 运行是否在排队或执行中。 */
@@ -1193,13 +1214,11 @@ class ViewChapterContent extends Page implements HasTable
     {
         return $table->query(ChapterVersion::query()->where('chapter_id', $this->run()?->chapter_id ?? 0))->defaultSort('version', 'desc')->paginated([10])->columns([
             TextColumn::make('version')->label('候选版本'), TextColumn::make('title')->label('章名'), TextColumn::make('character_count')->label('正文字符数'),
-            // 各版本最近一次推进检查结论，便于找出曾经通过检查、适合作为人工编辑起点的版本。
+            // 各版本最近一次推进检查结论。没做独立检查、但生成时已记下质量问题的，不显示成未检查。
             TextColumn::make('check_verdict')->label('推进检查')->badge()
-                ->state(fn (ChapterVersion $record): string => match (ChapterProgressionCheck::query()->where('version_id', $record->id)->latest('id')->value('verdict')) {
-                    'pass' => '通过', 'insufficient' => '推进不足', 'blocked' => '阻塞', null => '未检查', default => '其他',
-                })
+                ->state(fn (ChapterVersion $record): string => $this->versionCheckLabel($record))
                 ->color(fn (string $state): string => match ($state) {
-                    '通过' => 'success', '推进不足', '阻塞' => 'warning', default => 'gray',
+                    '通过' => 'success', '推进不足', '阻塞', '质量未过' => 'warning', default => 'gray',
                 }),
             TextColumn::make('created_at')->label('保存时间'),
         ])->recordActions([
