@@ -77,6 +77,36 @@ final class LegacyContentSources
         }
     }
 
+    /** 前序正式稿被人工改过后，给新运行一份按当前前文重算的快照；旧运行本身仍保持冻结。
+     * 已经对得上时返回空。对不上且不是人工改稿造成的，仍抛出原来的来源错误。
+     *
+     * @return array<string, mixed>|null
+     */
+    public function refreshedAfterManualFormalEdits(ChapterGenerationRun $run): ?array
+    {
+        try {
+            $this->assertPlanningSources($run);
+
+            return null;
+        } catch (InvalidArgumentException $original) {
+            if ($run->chapter->number < 2 || ! $this->priorDriftIsOnlyManualFormalEdits($run)) {
+                throw $original;
+            }
+        }
+        $refreshed = $this->withCurrentPriorText($run);
+        $probe = clone $run;
+        $probe->setRelation('chapter', $run->chapter);
+        $probe->snapshot = $refreshed;
+        $probe->input_hash = PlanningJson::hash([$refreshed, $run->config]);
+        try {
+            $this->assertPlanningSources($probe);
+        } catch (InvalidArgumentException) {
+            throw $original;
+        }
+
+        return $refreshed;
+    }
+
     /** 按原协议核对历史产物，保留旧版身份边界。 */
     public function assertSources(ChapterGenerationRun $run): void
     {
@@ -186,6 +216,113 @@ final class LegacyContentSources
         }
 
         return $version;
+    }
+
+    /** 前文对不上时，只接受人工改过的正式稿带来的标题、正文摘要、章末和由此产生的文风、检索变化。 */
+    private function priorDriftIsOnlyManualFormalEdits(ChapterGenerationRun $run): bool
+    {
+        $snapshot = $run->snapshot;
+        $frozen = $snapshot['prior_context'] ?? null;
+        if (! is_array($frozen) || ! is_array($frozen['chapters'] ?? null)) {
+            return false;
+        }
+        try {
+            $built = app(CanonicalChapterContext::class)->build($run->chapter->novel, $run->chapter->number, $frozen['version'] ?? CanonicalChapterContext::LEGACY_VERSION, $this->frozenBaseline($snapshot));
+        } catch (InvalidArgumentException) {
+            return false;
+        }
+        if (count($frozen['chapters']) !== count($built['chapters'])) {
+            return false;
+        }
+        $edited = false;
+        foreach ($frozen['chapters'] as $index => $chapter) {
+            $live = $built['chapters'][$index];
+            if (($chapter['number'] ?? null) !== ($live['number'] ?? null) || ($chapter['commit_id'] ?? null) !== ($live['commit_id'] ?? null)
+                || ($chapter['version_id'] ?? null) !== ($live['version_id'] ?? null)
+                || PlanningJson::hash($chapter['events'] ?? null) !== PlanningJson::hash($live['events'] ?? null)) {
+                return false;
+            }
+            if (($chapter['title'] ?? null) === ($live['title'] ?? null) && ($chapter['body_hash'] ?? null) === ($live['body_hash'] ?? null)) {
+                continue;
+            }
+            $version = ChapterVersion::query()->find($live['version_id'] ?? 0);
+            if ($version === null || $version->manually_edited !== true) {
+                return false;
+            }
+            $edited = true;
+        }
+        if (($frozen['previous_ending'] ?? null) !== ($built['previous_ending'] ?? null)) {
+            $last = ChapterVersion::query()->find($built['chapters'][array_key_last($built['chapters'])]['version_id'] ?? 0);
+            if ($last === null || $last->manually_edited !== true) {
+                return false;
+            }
+            $edited = true;
+        }
+        $stable = $frozen;
+        $current = $built;
+        unset($stable['chapters'], $stable['previous_ending'], $current['chapters'], $current['previous_ending']);
+        if (PlanningJson::hash($stable) !== PlanningJson::hash($current)) {
+            return false;
+        }
+        if (array_key_exists('style_signals', $snapshot)
+            && PlanningJson::hash($snapshot['style_signals']) !== PlanningJson::hash(app(StyleSignals::class)->context($run->chapter->novel, $run->chapter->number, $this->frozenBaseline($snapshot)))) {
+            $edited = $edited || $this->priorFormalWasManuallyEdited($built);
+        }
+        if (array_key_exists('long_term_memory', $snapshot) && ! ContextRetrieval::verify($snapshot['long_term_memory'], $frozen)) {
+            foreach ($snapshot['long_term_memory']['passages'] ?? [] as $passage) {
+                $version = ChapterVersion::query()->find($passage['version_id'] ?? 0);
+                $body = $version?->body;
+                if ($body === null || mb_substr($body, (int) ($passage['start_offset'] ?? 0), mb_strlen((string) ($passage['quote'] ?? ''))) !== ($passage['quote'] ?? null)) {
+                    if ($version === null || $version->manually_edited !== true) {
+                        return false;
+                    }
+                    $edited = true;
+                }
+            }
+        }
+
+        return $edited;
+    }
+
+    /** 用当前正式前文重算摘要、文风信号和检索片段，其余冻结字段不动。
+     * @return array<string, mixed>
+     */
+    private function withCurrentPriorText(ChapterGenerationRun $run): array
+    {
+        $snapshot = $run->snapshot;
+        $baseline = $this->frozenBaseline($snapshot);
+        $snapshot['prior_context'] = app(CanonicalChapterContext::class)->build($run->chapter->novel, $run->chapter->number, $snapshot['prior_context']['version'] ?? CanonicalChapterContext::LEGACY_VERSION, $baseline);
+        if (array_key_exists('style_signals', $snapshot)) {
+            $style = app(StyleSignals::class)->context($run->chapter->novel, $run->chapter->number, $baseline);
+            if ($style === null) {
+                unset($snapshot['style_signals']);
+            } else {
+                $snapshot['style_signals'] = $style;
+            }
+        }
+        if ($run->chapter->number > 1 && array_key_exists('long_term_memory', $snapshot)) {
+            unset($snapshot['long_term_memory']);
+            $memory = app(ContextRetrieval::class)->context($run->chapter->novel, $run->chapter->number, $snapshot['prior_context'], ContextRetrieval::planTexts($snapshot['source_chapter'] ?? null, $snapshot['author_scene_plan'] ?? null));
+            if ($memory !== null) {
+                $snapshot['long_term_memory'] = $memory;
+            }
+        }
+
+        return $snapshot;
+    }
+
+    /** 前文里是否已有人工改过的正式稿。
+     * @param  array<string, mixed>  $prior
+     */
+    private function priorFormalWasManuallyEdited(array $prior): bool
+    {
+        foreach ($prior['chapters'] ?? [] as $chapter) {
+            if (ChapterVersion::query()->find($chapter['version_id'] ?? 0)?->manually_edited === true) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** 快照冻结时所依据的基线：取前文最后一章记录的提交所属基线；没有前文时用活动基线。切换后旧运行仍按原基线核对。 */

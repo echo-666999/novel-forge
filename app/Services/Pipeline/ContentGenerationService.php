@@ -243,12 +243,21 @@ final class ContentGenerationService
                 throw new InvalidArgumentException('工作台仅允许定点修订，不能整章重写');
             }
             $this->assertIdle($novel, $confirmUnknown);
-            $this->assertFrozenSources($parent);
+            $this->assertParentSources($parent);
             $source = $parent->chapter->current_candidate_version_id === null ? null : ChapterVersion::findOrFail($parent->chapter->current_candidate_version_id);
             $fine = $parent->config['enable_fine_outline'];
             $plan = $parent->plan_data;
             $snapshot = $parent->snapshot;
             $fineStageId = $parent->fine_stage_id;
+            $refreshed = app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($parent);
+            if ($refreshed !== null) {
+                foreach (['prior_context', 'style_signals', 'long_term_memory'] as $key) {
+                    unset($snapshot[$key]);
+                    if (array_key_exists($key, $refreshed)) {
+                        $snapshot[$key] = $refreshed[$key];
+                    }
+                }
+            }
             // 整章重写时若作者已修订本章章纲，改用最新修订重新冻结章计划，并丢弃按旧章纲生成的细纲；定点修订仍沿用原计划。
             $outlineRevision = $rewrite && $workbench === null
                 ? app(OutlineRevisions::class)->freeze(NovelOutlineChapter::findOrFail($parent->outline_chapter_id)) : null;
@@ -439,7 +448,8 @@ final class ContentGenerationService
             if (ContentQualityContract::issues($draft->body, $parent->snapshot['novel']['chapter_length_policy']) !== []) {
                 throw new InvalidArgumentException('正文未通过字数或完整性检查，工作草稿已保留，请继续编辑');
             }
-            if ($draft->title === $source->title && $draft->body === $source->body) {
+            $refreshed = app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($parent);
+            if ($draft->title === $source->title && $draft->body === $source->body && $refreshed === null) {
                 throw new InvalidArgumentException('正文和标题没有改变，无需创建相同候选');
             }
             // 已被提交评审驳回的正文原样重提只会再次驳回，须先按评审意见修改。
@@ -450,7 +460,7 @@ final class ContentGenerationService
                 $reviewId = ChapterReview::where('version_id', $rejected->id)->where('verdict', 'needs_revision')->latest('id')->value('id');
                 throw new InvalidArgumentException('正文与版本 '.$rejected->version.' 完全相同，该版本已被提交评审 #'.$reviewId.' 驳回；请先按评审意见修改后再保存，工作草稿已保留');
             }
-            $snapshot = $parent->snapshot;
+            $snapshot = $refreshed ?? $parent->snapshot;
             $snapshot['recovery'] = ['parent_run_id' => $parent->id, 'parent_input_hash' => $parent->input_hash, 'parent_status' => $parent->status,
                 'parent_stop_reason' => $parent->stop_reason, 'source_version_id' => $source->id, 'source_body_hash' => $source->body_hash,
                 'source_lineage' => $this->recoveryLineage($parent, $source), 'plan_hash' => PlanningJson::hash($parent->plan_data), 'fine_stage_id' => $parent->fine_stage_id];
@@ -734,6 +744,18 @@ final class ContentGenerationService
     public function interrupted(int $id, string $token): void
     {
         app(ContentExecutionService::class)->interrupted($id, $token);
+    }
+
+    /** 父运行若只因前序正式稿被人工改过而对不上，允许另起新运行；其他来源错误仍拒绝。 */
+    private function assertParentSources(ChapterGenerationRun $parent): void
+    {
+        try {
+            $this->assertFrozenSources($parent);
+        } catch (InvalidArgumentException $error) {
+            if (app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($parent) === null) {
+                throw $error;
+            }
+        }
     }
 
     /** 新旧协议共同核对规划来源；历史解析器没有生成能力。 */

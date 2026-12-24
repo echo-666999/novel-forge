@@ -12,6 +12,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 
 /** 人工工作草稿与正式候选的隔离层，自动保存不启动任何模型调用。 */
 final class ManualContentDrafts
@@ -31,7 +32,14 @@ final class ManualContentDrafts
             || ChapterSubmissionRun::where('chapter_id', $chapter->id)->whereIn('status', ['pending', 'running'])->exists()) {
             throw ValidationException::withMessages(['editor' => '当前作者、正文版本或运行状态不允许人工编辑，请刷新工作台。']);
         }
-        app(ContentGenerationService::class)->assertFrozenSources($run);
+        try {
+            app(ContentGenerationService::class)->assertFrozenSources($run);
+        } catch (InvalidArgumentException $error) {
+            // 前序正式稿被人工改过后，旧运行仍冻结着旧摘要；编辑页可以打开，保存新候选时再按当前前文重冻。
+            if (app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($run) === null) {
+                throw $error;
+            }
+        }
 
         return $version;
     }

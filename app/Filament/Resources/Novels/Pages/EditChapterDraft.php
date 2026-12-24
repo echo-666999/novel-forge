@@ -11,6 +11,7 @@ use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\ContentQualityContract;
 use App\Services\Pipeline\ContentReadingAudit;
 use App\Services\Pipeline\ContentSchema;
+use App\Services\Pipeline\LegacyContentSources;
 use App\Services\Pipeline\ManualContentDrafts;
 use App\Services\Pipeline\ManualEditIssues;
 use App\Services\Pipeline\ParagraphDiff;
@@ -94,7 +95,13 @@ class EditChapterDraft extends Page
             $this->revision = $draft['revision'];
             $this->stale = $draft['stale'];
             $this->form->fill(['title' => $draft['title'], 'body' => self::displayBody($draft['body'])]);
-            $this->message = $this->stale ? '这份草稿是在较早的候选上改的，之后本章又有了新候选。先点“查看改动”对比，再选“保留旧草稿继续改”或“丢弃旧草稿，载入当前候选”。' : '停止输入 2 秒后自动保存草稿；改完点右上角“保存并重新提交”。';
+            $run = ChapterGenerationRun::find(ChapterVersion::find($this->versionId)?->run_id);
+            try {
+                $priorChanged = $run !== null && app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($run) !== null;
+            } catch (InvalidArgumentException) {
+                $priorChanged = false;
+            }
+            $this->message = $this->stale ? '这份草稿是在较早的候选上改的，之后本章又有了新候选。先点“查看改动”对比，再选“保留旧草稿继续改”或“丢弃旧草稿，载入当前候选”。' : ($priorChanged ? '前一章的正式正文已经改过。可以继续改本章；保存为新候选时会按现在的前文重新核对。' : '停止输入 2 秒后自动保存草稿；改完点右上角“保存并重新提交”。');
             $this->rememberData();
             // 从工作台“以此版本人工编辑”进入时，载入指定历史版本作为编辑起点。
             if (! $this->stale && request()->integer('from_version') > 0) {
@@ -514,7 +521,13 @@ class EditChapterDraft extends Page
         $run = $this->latestRun();
         $candidate = $this->versionId === null ? null : ChapterVersion::find($this->versionId);
 
-        return $run !== null && $candidate !== null && $run->status === 'completed' && $run->stop_reason === 'awaiting_review'
+        try {
+            $sourcesCurrent = $run !== null && app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($run) === null;
+        } catch (InvalidArgumentException) {
+            $sourcesCurrent = false;
+        }
+
+        return $run !== null && $candidate !== null && $sourcesCurrent && $run->status === 'completed' && $run->stop_reason === 'awaiting_review'
             && self::storedBody((string) ($this->data['body'] ?? '')) === $candidate->body && (string) ($this->data['title'] ?? '') === $candidate->title;
     }
 

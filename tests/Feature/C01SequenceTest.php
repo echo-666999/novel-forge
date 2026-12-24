@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Enums\NovelStatus;
 use App\Enums\Stage;
 use App\Filament\Resources\Novels\Pages\ConfirmSettingVersion;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
+use App\Filament\Resources\Novels\Pages\EditChapterDraft;
 use App\Filament\Resources\Novels\Pages\FormalRevisions;
 use App\Filament\Resources\Novels\Pages\ManageBaselines;
 use App\Filament\Resources\Novels\Pages\StorySummaryPlan;
@@ -47,10 +49,12 @@ use App\Services\Pipeline\ContentExecutionService;
 use App\Services\Pipeline\ContentGenerationService;
 use App\Services\Pipeline\ContextBuilder;
 use App\Services\Pipeline\ForeshadowLedger;
+use App\Services\Pipeline\FormalBodyEdit;
 use App\Services\Pipeline\FormalChapterExport;
 use App\Services\Pipeline\FormalRevisionContract;
 use App\Services\Pipeline\FormalRevisionService;
 use App\Services\Pipeline\LegacyContentSources;
+use App\Services\Pipeline\ManualContentDrafts;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelProgressQuery;
@@ -1607,5 +1611,48 @@ class C01SequenceTest extends TestCase
         $this->assertNull($child->plan_data);
         $this->assertNull($child->fine_stage_id);
         $this->assertSame('与上一章结束地点不同的灶间', $parent->fresh()->plan_data['scenes'][0]['place']);
+    }
+
+    /** 前一章正式正文被人工改过后，下一章人工编辑仍能打开；保存新候选时按当前前文重新冻结。 */
+    public function test_editor_opens_after_prior_formal_body_was_manually_edited(): void
+    {
+        $author = User::factory()->create();
+        $run = $this->drain(app(ProductionRunService::class)->start([...B02SettingTest::input(), 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 1));
+        $this->assertSame('completed', $run->status, $run->error ?? '');
+        $novel = Novel::findOrFail($run->novel_id);
+        $first = Chapter::where('novel_id', $novel->id)->where('number', 1)->firstOrFail();
+        $formal = ChapterVersion::findOrFail($first->formal_version_id);
+        $parent = app(ContentGenerationService::class)->start($novel->fresh(), $author, reason: '手动第2章', chapterNumber: 2);
+        for ($i = 0; $i < 12 && $parent->status === 'pending'; $i++) {
+            app(ContentExecutionService::class)->runStep($parent->id, $parent->invocation_id, app(AiTextGenerationService::class));
+            $parent->refresh();
+        }
+        $candidate = ChapterVersion::findOrFail($parent->chapter->fresh()->current_candidate_version_id);
+        $frozenHash = $parent->snapshot['prior_context']['chapters'][0]['body_hash'];
+        $edited = app(FormalBodyEdit::class)->replace($formal, $formal->title, $formal->body."\n她把改过的一句补在章末。");
+        $this->assertNotSame($frozenHash, $edited->body_hash);
+        try {
+            app(LegacyContentSources::class)->assertPlanningSources($parent->fresh());
+            $this->fail('前一章正式正文改过后，旧运行仍应对不上前文摘要');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('首章冻结来源不匹配：前文摘要与正式来源', $error->getMessage());
+        }
+
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        $novel->refresh()->update(['status' => NovelStatus::Paused]);
+        Livewire::withQueryParams(['chapter' => 2])->test(EditChapterDraft::class, ['record' => $novel->id])
+            ->assertSet('versionId', $candidate->id)
+            ->assertSee('候选标题')
+            ->assertSee('前一章的正式正文已经改过')
+            ->assertDontSee('暂不能编辑');
+
+        $drafts = app(ManualContentDrafts::class);
+        $revision = $drafts->save($novel->id, $candidate->id, $author, $candidate->title, $candidate->body."\n她记下这一处改动。", 0);
+        $saved = app(ContentGenerationService::class)->saveManualCandidate($novel->id, $candidate->id, $author, $revision, '前文改过后继续人工修改');
+        $child = ChapterGenerationRun::findOrFail($saved->run_id);
+        $this->assertSame($edited->body_hash, $child->snapshot['prior_context']['chapters'][0]['body_hash']);
+        $this->assertSame($frozenHash, $parent->fresh()->snapshot['prior_context']['chapters'][0]['body_hash']);
+        app(LegacyContentSources::class)->assertPlanningSources($child);
     }
 }
