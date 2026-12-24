@@ -22,6 +22,7 @@ final class ProductionAssistantContext
         'chapters' => '章节目录',
         'structure' => '卷与单元',
         'editor' => '人工编辑正文',
+        'formal-editor' => '编辑正式正文',
         'costs' => '费用明细',
         'summaries' => '单元与卷摘要',
         'volume-reviews' => '卷复盘',

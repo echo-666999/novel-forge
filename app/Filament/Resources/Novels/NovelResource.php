@@ -144,6 +144,7 @@ class NovelResource extends Resource
             'chapters' => Pages\ChapterDirectory::route('/{record}/chapters'),
             'reader' => Pages\ReadChapter::route('/{record}/reader'),
             'editor' => Pages\EditChapterDraft::route('/{record}/editor'),
+            'formalEditor' => Pages\EditFormalChapter::route('/{record}/formal-editor'),
             'requirements' => Pages\Requirements::route('/{record}/requirements'),
             'blueprints' => Pages\BlueprintVersions::route('/{record}/blueprints'),
             'confirmSetting' => Pages\ConfirmSettingVersion::route('/{record}/confirm-setting'),

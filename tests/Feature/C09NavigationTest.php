@@ -55,7 +55,7 @@ class C09NavigationTest extends TestCase
     /** 实际已注册的只读和工作台页面，不伪造尚未实现的路由。 */
     public static function pages(): array
     {
-        return array_map(fn (string $page): array => [$page], ['entities', 'scenes', 'chapters', 'view', 'run', 'content', 'outline', 'costs', 'state', 'contexts', 'foreshadows', 'search', 'reader', 'exports', 'acceptance', 'knowledge', 'editor', 'requirements', 'blueprints', 'structure', 'master']);
+        return array_map(fn (string $page): array => [$page], ['entities', 'scenes', 'chapters', 'view', 'run', 'content', 'outline', 'costs', 'state', 'contexts', 'foreshadows', 'search', 'reader', 'exports', 'acceptance', 'knowledge', 'editor', 'formalEditor', 'requirements', 'blueprints', 'structure', 'master']);
     }
 
     /** 总览列出全部需求编号与真实开放边界，登录账号在非local环境同样可访问。 */

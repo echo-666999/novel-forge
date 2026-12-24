@@ -114,7 +114,7 @@ class EditChapterDraft extends Page
         return $schema->statePath('data')->components([
             TextInput::make('title')->label('候选标题')->maxLength(255)->live(debounce: 2000)->afterStateUpdated(fn () => $this->saveDraft()),
             // 正文框按推进检查与本地复核线索给需要调整的原文加底色，改写后标记自动消失。
-            ViewField::make('body')->label('工作正文')->view('filament.forms.highlight-textarea')->viewData(fn (): array => ['source' => $this->markSource()])
+            ViewField::make('body')->label('章节正文')->view('filament.forms.highlight-textarea')->viewData(fn (): array => ['source' => $this->markSource()])
                 ->afterStateUpdated(fn () => $this->saveDraft()),
         ]);
     }

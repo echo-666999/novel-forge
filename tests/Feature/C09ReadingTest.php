@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Filament\Resources\Novels\NovelResource;
+use App\Filament\Resources\Novels\Pages\EditChapterDraft;
+use App\Filament\Resources\Novels\Pages\EditFormalChapter;
 use App\Filament\Resources\Novels\Pages\ReadChapter;
 use App\Models\CanonicalCommit;
 use App\Models\ChapterReadingScore;
@@ -223,7 +225,7 @@ class C09ReadingTest extends TestCase
         $this->get(NovelResource::getUrl('reader', ['record' => $other, 'version' => $version->id]))->assertNotFound();
     }
 
-    /** 正式正文可反复原位替换；只有改过的正式稿才显示已编辑，候选和空白保存都不记。 */
+    /** 正式正文可反复原位替换标题和正文；只有改过的正式稿才显示已编辑，候选和空白保存都不记。 */
     public function test_reader_replaces_submitted_body_and_marks_only_edited_formal_text(): void
     {
         Filament::setCurrentPanel(Filament::getPanel('admin'));
@@ -245,33 +247,48 @@ class C09ReadingTest extends TestCase
             'chunk_hash' => hash('sha256', $body), 'entity_names' => '[]', 'entity_text' => '', 'profile' => 'test', 'indexed_at' => now(),
         ]);
         $frozen = app(FormalChapterExport::class)->build($novelId, 1, 'txt');
+        $editorUrl = NovelResource::getUrl('formalEditor', ['record' => $novelId, 'chapter' => 1]);
 
         Livewire::test(ReadChapter::class, ['record' => $novelId])
             ->assertSee('正式版本')->assertDontSee('已编辑')->assertActionVisible('editBody')
-            ->callAction('editBody', ['body' => '###'])->assertNotified('正文未保存')->assertHasActionErrors(['body']);
+            ->assertActionHasUrl('editBody', $editorUrl);
+        Livewire::test(EditFormalChapter::class, ['record' => $novelId])
+            ->assertSee('标题')->assertSee('正文')->assertSet('data.title', $version->title)
+            ->assertSet('data.body', EditChapterDraft::displayBody($body))
+            ->set('data.body', EditChapterDraft::displayBody('###'))
+            ->call('save')->assertHasErrors(['data.body'])->assertNotified('正文未保存');
         $this->assertSame($body, $version->fresh()->body);
+        $this->assertSame($version->title, $version->fresh()->title);
         $this->assertFalse($version->fresh()->manually_edited);
         $this->assertSame(1, DB::table('search_documents')->where('commit_id', $commit->id)->count());
 
         $next = "灶边改过的卤方。\n第二段也改了。";
+        Livewire::test(EditFormalChapter::class, ['record' => $novelId])
+            ->set('data.title', '灶边改过的章名')
+            ->set('data.body', EditChapterDraft::displayBody($next))
+            ->call('save')->assertHasNoErrors()->assertNotified('已替换正式正文')
+            ->assertRedirect(NovelResource::getUrl('reader', ['record' => $novelId, 'chapter' => 1]));
         Livewire::test(ReadChapter::class, ['record' => $novelId])
-            ->callAction('editBody', ['body' => $next])->assertHasNoActionErrors()->assertNotified('已替换正式正文')
-            ->assertSee('已编辑')->assertSee('灶边改过的卤方。')->assertDontSee('灶边原来的卤方。');
+            ->assertSee('已编辑')->assertSee('灶边改过的章名')->assertSee('灶边改过的卤方。')->assertDontSee('灶边原来的卤方。');
         $saved = $version->fresh();
+        $this->assertSame('灶边改过的章名', $saved->title);
+        $this->assertSame('灶边改过的章名', $saved->chapter->title);
         $this->assertSame($next, $saved->body);
         $this->assertSame(hash('sha256', $next), $saved->body_hash);
         $this->assertSame(ContentSchema::count($next), $saved->character_count);
         $this->assertTrue($saved->manually_edited);
-        $this->assertSame($version->title, $saved->title);
         $receipt = $commit->fresh()->result;
         $this->assertSame($saved->body_hash, $receipt['body_hash']);
         $this->assertSame(2, $receipt['event_count']);
         $this->assertSame(0, DB::table('search_documents')->where('commit_id', $commit->id)->count());
 
         $again = '灶边又改了一次。';
-        Livewire::test(ReadChapter::class, ['record' => $novelId])
-            ->callAction('editBody', ['body' => $again])->assertHasNoActionErrors()->assertSee('已编辑')->assertSee($again);
+        Livewire::test(EditFormalChapter::class, ['record' => $novelId])
+            ->set('data.body', EditChapterDraft::displayBody($again))
+            ->call('save')->assertHasNoErrors()->assertNotified('已替换正式正文');
+        Livewire::test(ReadChapter::class, ['record' => $novelId])->assertSee('已编辑')->assertSee($again);
         $this->assertSame($again, $version->fresh()->body);
+        $this->assertSame('灶边改过的章名', $version->fresh()->title);
         $this->assertTrue($version->fresh()->manually_edited);
         $this->assertSame(hash('sha256', $again), $commit->fresh()->result['body_hash']);
 
@@ -287,7 +304,7 @@ class C09ReadingTest extends TestCase
             ->assertSee('候选 / 历史版本')->assertSee($candidateBody)->assertDontSee('已编辑')->assertActionHidden('editBody');
     }
 
-    /** 原位替换不放开候选稿，也不允许改章名或回执里的其他字段。 */
+    /** 原位替换不放开候选稿，空白标题不能保存，回执里的其他字段仍不可覆盖。 */
     public function test_formal_edit_does_not_open_other_fields_or_candidates(): void
     {
         $version = ChapterVersion::factory()->create();
@@ -298,7 +315,7 @@ class C09ReadingTest extends TestCase
             $this->assertSame('成功保存的候选或检查不可覆盖', $error->getMessage());
         }
         try {
-            app(FormalBodyEdit::class)->replace($version, '一段还没提交的正文。');
+            app(FormalBodyEdit::class)->replace($version, $version->title, '一段还没提交的正文。');
             $this->fail('未提交的正文不能编辑');
         } catch (InvalidArgumentException $error) {
             $this->assertSame('只有已经正式提交的正文可以编辑', $error->getMessage());
@@ -308,19 +325,26 @@ class C09ReadingTest extends TestCase
 
         [$formal, $commit] = $this->committedChapter('已经提交的正文。');
         try {
-            app(FormalBodyEdit::class)->replace($formal, " \n\t");
+            app(FormalBodyEdit::class)->replace($formal, '   ', $formal->body);
+            $this->fail('空白标题不能替换正式稿');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('标题不能为空', $error->getMessage());
+        }
+        try {
+            app(FormalBodyEdit::class)->replace($formal, $formal->title, " \n\t");
             $this->fail('空白正文不能替换正式稿');
         } catch (InvalidArgumentException $error) {
             $this->assertSame('正文不能为空', $error->getMessage());
         }
         $formal->chapter->novel->update(['chapters_done' => 0]);
         try {
-            app(FormalBodyEdit::class)->replace($formal, '不该写上的正文。');
+            app(FormalBodyEdit::class)->replace($formal, $formal->title, '不该写上的正文。');
             $this->fail('还没计入连续正式章的正文不能编辑');
         } catch (InvalidArgumentException $error) {
             $this->assertSame('只有已经正式提交的正文可以编辑', $error->getMessage());
         }
         $this->assertSame('已经提交的正文。', $formal->fresh()->body);
+        $this->assertSame($formal->title, $formal->fresh()->title);
         try {
             $commit->update(['reason' => '改理由']);
             $this->fail('回执其余字段不可覆盖');

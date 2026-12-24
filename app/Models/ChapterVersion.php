@@ -12,7 +12,7 @@ use InvalidArgumentException;
 use LogicException;
 use WeakMap;
 
-/** 不可变正文候选，检查失败或修订不能覆盖历史。正式稿只允许原位替换正文。 */
+/** 不可变正文候选，检查失败或修订不能覆盖历史。正式稿只允许原位替换标题和正文。 */
 #[Fillable(['chapter_id', 'run_id', 'source_stage_id', 'parent_version_id', 'version', 'title', 'body', 'body_hash', 'character_count', 'count_version', 'manually_edited', 'created_at'])]
 class ChapterVersion extends Model
 {
@@ -28,13 +28,13 @@ class ChapterVersion extends Model
      */
     private static ?WeakMap $formalBodyReplacements = null;
 
-    /** 保护冻结来源和历史产物。正式正文原位替换只改正文、摘要、字数和人工编辑标记。 */
+    /** 保护冻结来源和历史产物。正式正文原位替换只改标题、正文、摘要、字数和人工编辑标记。 */
     protected static function booted(): void
     {
         static::updating(function (ChapterVersion $version): void {
             $allowed = $version->consumesFormalBodyReplacement();
             $dirty = array_keys($version->getDirty());
-            if ($allowed && $dirty !== [] && array_diff($dirty, ['body', 'body_hash', 'character_count', 'manually_edited']) === []) {
+            if ($allowed && $dirty !== [] && array_diff($dirty, ['title', 'body', 'body_hash', 'character_count', 'manually_edited']) === []) {
                 return;
             }
 
@@ -43,8 +43,8 @@ class ChapterVersion extends Model
         static::deleting(fn () => throw new LogicException('首章历史不可删除'));
     }
 
-    /** 覆盖当前正式正文。摘要必须等于正文，字数沿用正文计数。 */
-    public function replaceFormalBody(string $body, string $hash, int $count): void
+    /** 覆盖当前正式标题和正文。摘要必须等于正文，字数沿用正文计数。 */
+    public function replaceFormalBody(string $title, string $body, string $hash, int $count): void
     {
         if ($count < 1 || ! hash_equals(hash('sha256', $body), $hash) || $count !== ContentSchema::count($body)) {
             throw new InvalidArgumentException('正文不能为空');
@@ -52,6 +52,7 @@ class ChapterVersion extends Model
         $this->permitFormalBodyReplacement();
         try {
             $this->forceFill([
+                'title' => $title,
                 'body' => $body,
                 'body_hash' => $hash,
                 'character_count' => $count,
