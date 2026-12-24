@@ -84,7 +84,7 @@ class GenerationPassesTest extends TestCase
         $plain = B04ContentTest::readyNovel();
         $plain->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500]]);
         $plainRun = app(ContentGenerationService::class)->start($plain, User::firstOrFail());
-        $this->assertSame(5, $plainRun->request_limit);
+        $this->assertSame(9, $plainRun->request_limit);
         $this->assertArrayNotHasKey('reading_rewrite', $plainRun->config);
         $this->assertArrayNotHasKey('style_polish', $plainRun->config);
 
@@ -93,7 +93,7 @@ class GenerationPassesTest extends TestCase
             'reading_rewrite' => ReadingQuality::REWRITE_VERSION, 'style_polish' => ContentStyleRules::POLISH_VERSION,
             'sample_instruction' => StoryProfile::SAMPLE_VERSION, 'prop_cap' => ContentStyleRules::PROP_CAP]]);
         $run = app(ContentGenerationService::class)->start($flagged, User::firstOrFail());
-        $this->assertSame(9, $run->request_limit);
+        $this->assertSame(13, $run->request_limit);
         $this->assertSame(ReadingQuality::REWRITE_VERSION, $run->config['reading_rewrite']);
         $this->assertSame(ContentStyleRules::POLISH_VERSION, $run->config['style_polish']);
         $this->assertSame(StoryProfile::SAMPLE_VERSION, $run->config['sample_instruction']);

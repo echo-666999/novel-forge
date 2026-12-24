@@ -58,7 +58,7 @@ enum ProductionFailure: string
 
     /** 详情码的中文说明；未列出的详情显示原码。 */
     private const DETAILS = [
-        'invalid_schema' => '模型返回的结构或证据引用无效', 'provider_failed' => '模型服务明确返回失败', 'output_truncated' => '正文输出达到Token上限被截断', 'retry_limit' => '推进修订次数已用完',
+        'invalid_schema' => '模型返回的结构或证据引用无效', 'provider_failed' => '模型服务明确返回失败', 'output_truncated' => '正文输出达到Token上限被截断', 'retry_limit' => '推进修订已停止',
         'execution_limit' => '执行额度已用完', 'unknown' => '调用结果未知，可能已计费', 'length_invalid' => '正文字数不在冻结范围内',
         'blocked' => '检查发现与核心设定冲突', 'progression_insufficient' => '独立检查判定情节推进或章末钩子不足',
         'body_quality_insufficient' => '有限预算内未能修好篇幅或写作问题', 'reading_failed' => '全文核对未通过',

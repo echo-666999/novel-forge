@@ -348,7 +348,7 @@ class ChapterContentWorkbenchViewTest extends TestCase
         $this->assertGreaterThan(strpos($html, '请求与费用记录'), strpos($html, '冻结模型'));
     }
 
-    /** 恢复弹窗勾选整章重写后请求上限默认值随之提高，取消后回到定点修订的3次；修复方式按运行实际起始步骤显示。 */
+    /** 恢复弹窗勾选整章重写后请求上限默认值随之提高，取消后回到定点修订的默认次数；修复方式按运行实际起始步骤显示。 */
     public function test_recovery_rewrite_raises_default_limit_and_mode_label_is_accurate(): void
     {
         $run = $this->createRun();
@@ -358,11 +358,11 @@ class ChapterContentWorkbenchViewTest extends TestCase
         $run->chapter->novel->update(['status' => 'paused']);
 
         $page = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('首次生成')
-            ->mountAction('recoverContent')->assertSet('mountedActions.0.data.request_limit', 3)
+            ->mountAction('recoverContent')->assertSet('mountedActions.0.data.request_limit', 7)
             ->assertSet('mountedActions.0.data.reason', '响应结构或引用证据无效，原始响应已保留')
             ->set('mountedActions.0.data.rewrite', true);
-        $this->assertGreaterThanOrEqual(4, $page->get('mountedActions.0.data.request_limit'));
-        $page->set('mountedActions.0.data.rewrite', false)->assertSet('mountedActions.0.data.request_limit', 3);
+        $this->assertGreaterThanOrEqual(8, $page->get('mountedActions.0.data.request_limit'));
+        $page->set('mountedActions.0.data.rewrite', false)->assertSet('mountedActions.0.data.request_limit', 7);
 
         ChapterGenerationRun::factory()->create(['chapter_id' => $run->chapter_id, 'parent_run_id' => $run->id,
             'config' => [...$run->config, 'initial_step' => 'draft'], 'snapshot' => [...$run->snapshot, 'recovery' => ['source_version_id' => $version->id]]]);
@@ -411,19 +411,25 @@ class ChapterContentWorkbenchViewTest extends TestCase
     /** 推进修订次数用完时，结论点名当前真正显示的按钮，不指向不存在的“恢复”。 */
     public function test_retry_limit_verdict_names_the_visible_recovery_button(): void
     {
-        $run = $this->createRun();
-        $version = $this->createVersion($run, '周小麦把卤方按在胸口。');
-        $run->chapter->update(['current_candidate_version_id' => $version->id, 'status' => 'revision_required']);
-        $run->update(['status' => 'paused', 'stop_reason' => 'retry_limit', 'next_step' => 'revise', 'requests_used' => 2]);
+        $base = ChapterGenerationRun::factory()->make();
+        $run = ChapterGenerationRun::factory()->create(['snapshot' => ['novel' => ['chapter_length_policy' => ['min_characters' => 2000, 'max_characters' => 3000]]],
+            'config' => [...$base->config, 'max_retries' => 1]]);
+        $version = $this->createVersion($run, "周小麦把卤方按在胸口。\n\n她没有再说话。");
+        $run->chapter->update(['current_candidate_version_id' => $version->id, 'status' => 'revision_required',
+            'progression_result' => ['version_id' => $version->id, 'points' => [['id' => 'p1', 'met' => false, 'reason' => '灶上的事没有推进']],
+                'hook' => ['met' => true, 'reason' => '钩子已留下'], 'continuity_issues' => [['type' => 'repeated_action', 'reason' => '同一动作写了两遍']]]]);
+        $run->update(['status' => 'paused', 'stop_reason' => 'retry_limit', 'next_step' => 'revise', 'requests_used' => 2, 'retry_count' => 1]);
         $run->chapter->novel->update(['status' => 'paused']);
 
         $detail = app(NovelProgressQuery::class)->forChapter($run->chapter->novel, $run->chapter->fresh())['detail'];
-        $this->assertStringContainsString('推进修订次数已用完', $detail);
+        $this->assertStringContainsString('推进修订次数已用完（已修订 1/1 次）', $detail);
+        $this->assertStringContainsString('检查未通过：推进点未完成：灶上的事没有推进；连贯性：同一动作写了两遍', $detail);
         $this->assertStringContainsString('可到正文工作台，按页面右上角当前显示的按钮处理。', $detail);
         $this->assertStringNotContainsString('可在正文工作台恢复', $detail);
 
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
-            ->assertSee('推进修订次数已用完')
+            ->assertSee('推进修订次数已用完（已修订 1/1 次）')
+            ->assertSee('检查未通过：推进点未完成：灶上的事没有推进；连贯性：同一动作写了两遍')
             ->assertSee('可点本页右上角「追加额度继续生成」')
             ->assertSee('追加额度继续生成')
             ->assertDontSee('可在本页右上角恢复')

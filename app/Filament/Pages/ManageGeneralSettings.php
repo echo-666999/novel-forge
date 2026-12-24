@@ -67,8 +67,8 @@ class ManageGeneralSettings extends SettingsPage
                     ->columnSpanFull()
                     ->schema([
                         Toggle::make('auto_revise_on_check_failure')
-                            ->label('推进检查不通过时自动修订一次')
-                            ->helperText('开启时，推进点或章末钩子不足会在同一运行内定点修订并复查一次，每章请求上限增加 2 次；关闭时检查不通过即停下等你处理，也不能新建修订类恢复运行。在新运行创建时冻结。')
+                            ->label('推进检查不通过时自动修订')
+                            ->helperText('开启时，推进点或章末钩子不足会在同一运行内定点修订并复查，最多 3 次；每增加一次修订，每章请求上限增加 2 次。关闭时检查不通过即停下等你处理，也不能新建修订类恢复运行。在新运行创建时冻结。')
                             ->inline(false),
                         TextInput::make('max_execution_count')
                             ->label('新书执行次数上限')

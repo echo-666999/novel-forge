@@ -808,7 +808,7 @@ class ChapterSubmissionTest extends TestCase
         $this->assertSame('评审结果格式或结论无效', ProductionFailure::detailLabel('REVIEW_INVALID'));
     }
 
-    /** 评审驳回后工作台可按评审意见建修订运行：绑定原评审、默认三次请求（修订、补发、检查），建好后入口消失。 */
+    /** 评审驳回后工作台可按评审意见建修订运行：绑定原评审、默认带上修订额度，建好后入口消失。 */
     public function test_rejected_review_can_be_revised_from_workbench(): void
     {
         $this->scenario = 'review_reject';
@@ -818,10 +818,10 @@ class ChapterSubmissionTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $parent = ChapterGenerationRun::where('chapter_id', $run->chapter_id)->latest('id')->firstOrFail();
         $page = Livewire::test(ViewChapterContent::class, ['record' => $run->novel_id])->assertActionVisible('reviseFromReview')
-            ->mountAction('reviseFromReview')->assertActionDataSet(['request_limit' => 3])
+            ->mountAction('reviseFromReview')->assertActionDataSet(['request_limit' => 7])
             ->setActionData(['accept_request' => true])->callMountedAction()->assertHasNoActionErrors()->assertNotNotified('首章操作未执行');
         $child = ChapterGenerationRun::where('parent_run_id', $parent->id)->sole();
-        $this->assertSame(3, $child->request_limit);
+        $this->assertSame(7, $child->request_limit);
         $this->assertSame('revise', $child->next_step);
         $this->assertSame('根据独立提交评审修订当前候选', $child->config['authorization']['reason']);
         $page->assertActionHidden('reviseFromReview');

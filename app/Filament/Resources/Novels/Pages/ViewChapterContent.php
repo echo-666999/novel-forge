@@ -539,7 +539,7 @@ class ViewChapterContent extends Page implements HasTable
             'awaiting_review' => $this->acceptedNextStep(false),
             'execution_limit' => '请求或小说执行额度耗尽，已停止；继续须显式调整额度并填写原因',
             'user_paused' => '作者已暂停，可在原额度内继续未执行步骤',
-            'retry_limit' => '推进修订次数耗尽，已停止并保留全部版本',
+            'retry_limit' => $this->run() === null ? '推进修订已停止，已保留全部版本' : app(ContentExecutionService::class)->retryLimitDetail($this->run()),
             'unknown' => '调用结果未知，请先核查费用及已保存产物',
             'provider_failed' => '供应商明确失败，未自动重发',
             'output_truncated' => '正文输出达到Token上限被截断，已完整写出的场景已保留；恢复时只补写未写完的场景',
@@ -876,7 +876,7 @@ class ViewChapterContent extends Page implements HasTable
                                 TextEntry::make('model')->label('冻结模型')->state(fn (): ?string => data_get($this->run()?->config, 'model'))->placeholder('—'),
                                 TextEntry::make('tokens')->label('正文输出Token上限')->state(fn (): ?int => data_get($this->run()?->config, 'draft_max_output_tokens') ?? data_get($this->run()?->config, 'max_output_tokens'))->placeholder('—'),
                                 TextEntry::make('budget')->label('冻结段落预算')->state(fn (): string => $this->budgetDescription())->columnSpanFull(),
-                                TextEntry::make('continuous_scope')->label('持续验收范围')->color('gray')->state(fn (): string => ($this->run()?->config['version'] ?? null) === ContentExecutionContract::VERSION ? '本授权内最多一次修订，请求上限不可通过继续操作扩大' : '历史协议，只读保留；恢复会创建有限运行')->columnSpanFull(),
+                                TextEntry::make('continuous_scope')->label('持续验收范围')->color('gray')->state(fn (): string => ($this->run()?->config['version'] ?? null) === ContentExecutionContract::VERSION ? '本授权内最多修订'.(int) ($this->run()?->config['max_retries'] ?? 0).'次，请求上限不可通过继续操作扩大' : '历史协议，只读保留；恢复会创建有限运行')->columnSpanFull(),
                             ]),
                             RepeatableEntry::make('attempts')->label('逐次请求')->placeholder('尚无请求')->state(fn (): array => $this->attempts())->schema([
                                 Flex::make([
@@ -1375,14 +1375,17 @@ class ViewChapterContent extends Page implements HasTable
     /** 根据保留产物显示预算，服务仍会重新校验选择的策略和全局修订设置。 */
     private function recoveryCap(bool $rewrite = false): int
     {
-        // 已有候选时默认定点修订：修订、格式不合格时补发一次、推进检查；整章重写按生成的完整额度另留一次格式补发，补发后仍能在运行内自动修订。
+        $retries = ContentGenerationService::revisionBudget(app(GeneralSettings::class)->auto_revise_on_check_failure);
+        // 已有候选时默认定点修订：每次修订加一次复查，并留一次格式补发。
         if (! $rewrite && $this->run()?->chapter->current_candidate_version_id !== null) {
-            return 3;
+            return ContentGenerationService::reviseRequestCap($retries);
         }
 
         $needsFine = $rewrite ? $this->rewriteNeedsFine() : (($this->run()?->config['enable_fine_outline'] ?? false) && $this->run()?->plan_data === null);
+        $extra = ContentGenerationService::extraCycles($this->run()?->config ?? $this->getRecord()->generation_config);
 
-        return ($needsFine ? 3 : 2) + (app(GeneralSettings::class)->auto_revise_on_check_failure ? 2 : 0) + 1;
+        // 整章重写或尚无候选时，按生成额度另留一次格式补发，补发后仍能在运行内自动修订。
+        return ($needsFine ? 3 : 2) + 2 * ($retries + $extra) + 1;
     }
 
     /** 整章重写若要重做细纲：尚无细纲，或第一场已经对不上上一章未完场面。 */
@@ -1464,7 +1467,7 @@ class ViewChapterContent extends Page implements HasTable
                         $set('request_limit', $this->recoveryCap((bool) $state));
                     }),
                 $this->modelChoice('仅本次修订使用的模型'),
-                TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap())->required(),
+                TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(fn (Get $get): int => $this->recoveryCap((bool) $get('rewrite')))->default(fn (): int => $this->recoveryCap())->required(),
                 Textarea::make('reason')->label('修订原因')->default('根据独立提交评审修订当前候选')->required(),
                 Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
                 Checkbox::make('accept_request')->label('确认上述本次有限请求及可能费用；不代表作者批准或正式提交')->accepted(),
@@ -1975,7 +1978,7 @@ class ViewChapterContent extends Page implements HasTable
                             $set('request_limit', $this->recoveryCap((bool) $state));
                         }),
                     $this->modelChoice('仅本次恢复使用的模型'),
-                    TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap())->required(),
+                    TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(fn (Get $get): int => $this->recoveryCap((bool) $get('rewrite')))->default(fn (): int => $this->recoveryCap())->required(),
                     // 回填本章尚未解决的问题，作者可直接提交或改一句再提交。
                     Textarea::make('reason')->label('恢复原因与待解决问题')->rows(6)->default(fn (): string => $this->recoveryReason())
                         ->helperText('已填入本章尚未解决的问题，可直接修改。')->required(),
@@ -1993,7 +1996,7 @@ class ViewChapterContent extends Page implements HasTable
                 ->modalDescription('定点修订每次只能替换问题附近的几段，跨越多段的重复或时序问题容易越修越乱。整章重写按本章冻结的细纲和最新前文重新生成完整正文，再做独立推进检查；细纲第一场对不上上一章未完场面时，会重新生成细纲。不合格时在本运行额度内修复。旧版本与费用全部保留，不占用修订轮次。')
                 ->schema([
                     $this->modelChoice('仅本次重写使用的模型'),
-                    TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(6)->default(fn (): int => $this->recoveryCap(true))->required(),
+                    TextInput::make('request_limit')->label('本次请求总上限')->helperText(fn (): string => $this->executionLimitHint())->integer()->minValue(2)->maxValue(fn (): int => $this->recoveryCap(true))->default(fn (): int => $this->recoveryCap(true))->required(),
                     Textarea::make('reason')->label('重写原因')->default('定点修订多轮未解决跨段重复与时序问题，整章重写')->required(),
                     Checkbox::make('confirm_unknown')->label('若存在未知调用，我已核查并确认独立新请求可能产生额外费用；旧费用保持未知'),
                     Checkbox::make('accept_request')->label('确认上述本次有限请求及可能费用；不代表作者批准或正式提交')->accepted(),

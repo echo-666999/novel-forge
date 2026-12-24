@@ -50,9 +50,10 @@ final class ContentExecutionService
         $base = ($manual || $imported || $endingRecheck) ? 1 : ($initial === 'fine' ? 3 : 2);
         // 修订与生成正文都可多留一次请求，用于格式不合格时的运行内补发；生成起点另按设置的重试次数放宽。阅读重写和默认润色只加在冻结了开关的首轮生成上。
         $extra = in_array($initial, ['fine', 'draft'], true) ? ContentGenerationService::extraCycles($config) : 0;
-        $cap = $base + ($initial === 'check' ? 2 * ($config['max_retries'] ?? 0) : ($initial === 'revise' ? 1 : 2 * (($config['max_retries'] ?? 0) + $extra) + 1));
+        $reviseExtra = max(1, 2 * (int) ($config['max_retries'] ?? 0) - 1);
+        $cap = $base + ($initial === 'check' ? 2 * ($config['max_retries'] ?? 0) : ($initial === 'revise' ? $reviseExtra : 2 * (($config['max_retries'] ?? 0) + $extra) + 1));
         if (! ContentExecutionContract::readable($config['version'] ?? null) || $run->request_limit !== ($config['request_cap'] ?? null)
-            || ! in_array($config['max_retries'] ?? null, [0, 1], true) || $run->retry_count > $config['max_retries']
+            || ! in_array($config['max_retries'] ?? null, [0, 1, 2, 3], true) || $run->retry_count > $config['max_retries']
             || ! in_array($initial, ['fine', 'draft', 'revise', 'check'], true) || ($initial === 'check' && ((! $manual && ! $imported && ! $endingRecheck) || $config['max_retries'] !== 0 || (($manual || $endingRecheck) && $run->parent_run_id === null) || ($imported && $run->parent_run_id !== null))) || ($initial === 'fine' && ! $config['enable_fine_outline'])
             || $run->requests_used < 0 || $run->requests_used > $run->request_limit || $run->request_limit < $base || $run->request_limit > $cap || $run->length_repair_count !== 0
             || data_get($config, 'authorization.scope') !== 'bounded_content') {
@@ -1679,6 +1680,74 @@ final class ContentExecutionService
         return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
             && $run->retry_count < $run->config['max_retries'] && $run->request_limit - $run->requests_used >= 2
             && (! $includeNovelLimit || $run->chapter->novel->max_execution_count - $run->chapter->novel->execution_count >= 2);
+    }
+
+    /** 推进修订停下时写出真正卡住的原因，并带上当前候选最近一次检查未通过的问题。 */
+    public function retryLimitDetail(ChapterGenerationRun $run): string
+    {
+        $run->loadMissing('chapter.novel');
+        $novel = $run->chapter->novel;
+        $maxRetries = (int) ($run->config['max_retries'] ?? 0);
+        $remainingRequests = $run->request_limit - $run->requests_used;
+        $remainingBook = $novel->max_execution_count - $novel->execution_count;
+        $candidateId = $run->chapter->current_candidate_version_id;
+        $version = $candidateId === null ? null : ChapterVersion::find($candidateId);
+        $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
+
+        if ($novel->stages()->where('status', StageStatus::Running)->exists()
+            || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()) {
+            $reason = '仍有进行中的模型请求，本次没有继续修订';
+        } elseif ($formatRetry && ! $this->hasRepairQuota($run, $novel)) {
+            $reason = '修订格式补发需要再留 2 次请求，本章剩余 '.$remainingRequests.' 次，本书剩余 '.$remainingBook.' 次';
+        } elseif ($version === null || count(ContentSchema::anchors($version->body)) < 2) {
+            $reason = '当前正文不足两段，不能定点修订';
+        } elseif ($run->retry_count >= $maxRetries) {
+            $reason = '推进修订次数已用完（已修订 '.$run->retry_count.'/'.$maxRetries.' 次）';
+        } elseif ($remainingRequests < 2) {
+            $reason = '本章剩余请求 '.$remainingRequests.' 次，再修订并复查需要 2 次';
+        } elseif ($remainingBook < 2) {
+            $reason = '本书剩余执行次数 '.$remainingBook.' 次，再修订并复查需要 2 次';
+        } else {
+            $reason = '当前不能继续自动修订';
+        }
+
+        $detail = $reason.'，已停止并保留全部版本';
+        $finding = $this->latestCheckFinding($run, $version);
+        if ($finding !== null) {
+            $detail .= '。检查未通过：'.$finding;
+        }
+
+        return $detail;
+    }
+
+    /** 当前候选最近一次检查里仍未通过的问题。 */
+    private function latestCheckFinding(ChapterGenerationRun $run, ?ChapterVersion $version): ?string
+    {
+        $result = $run->chapter->progression_result;
+        if (! is_array($result) || $version === null || ($result['version_id'] ?? null) !== $version->id) {
+            return null;
+        }
+        $lines = [];
+        foreach ($result['conflicts'] ?? [] as $conflict) {
+            if (filled($conflict['reason'] ?? null)) {
+                $lines[] = '核心冲突：'.$conflict['reason'];
+            }
+        }
+        foreach ($result['points'] ?? [] as $point) {
+            if (($point['met'] ?? true) === false && filled($point['reason'] ?? null)) {
+                $lines[] = '推进点未完成：'.$point['reason'];
+            }
+        }
+        if (($result['hook']['met'] ?? true) === false && filled($result['hook']['reason'] ?? null)) {
+            $lines[] = '章末钩子不足：'.$result['hook']['reason'];
+        }
+        foreach ($result['continuity_issues'] ?? [] as $issue) {
+            if (filled($issue['reason'] ?? null)) {
+                $lines[] = '连贯性：'.$issue['reason'];
+            }
+        }
+
+        return $lines === [] ? null : implode('；', $lines);
     }
 
     /** 已授权自动验收可追加有原文依据的诊断，不能伪造人工阅读或直接改变通过状态。 */

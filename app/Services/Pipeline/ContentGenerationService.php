@@ -32,6 +32,9 @@ use Throwable;
 /** 正文唯一业务入口：首次生成、有限恢复及全文核对共用同一执行器。 */
 final class ContentGenerationService
 {
+    /** 开启自动修订时，同一运行最多定点修订的次数。旧设置「每章最大重试次数」的默认值就是 3。 */
+    public const AUTO_REVISIONS = 3;
+
     /** 创建前冻结参数；仅本次明确确认才允许增加小说总额度。 */
     public function start(Novel $reference, User $author, int $maxOutputTokens = 8192, ?int $requestLimit = null, string $reason = '首章有限生成与检查', ?int $executionLimit = null, ?string $modelOverride = null, int $chapterNumber = 1, bool $confirmUnknown = false): ChapterGenerationRun
     {
@@ -59,7 +62,7 @@ final class ContentGenerationService
             $this->assertIdle($novel, $confirmUnknown);
             $settings = app(GeneralSettings::class);
             // 按步骤选模型：主模型用于检查、提取与评审；本书单独指定的检查模型优先，其次本次指定的模型、本书模型。
-            $config = $this->withGenerationPasses($this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason), $novel->generation_config);
+            $config = $this->withGenerationPasses($this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, self::revisionBudget($settings->auto_revise_on_check_failure), $author->id, $reason), $novel->generation_config);
             $base = $fine ? 3 : 2;
             $limit = $this->limit($requestLimit, $base, $config['max_retries'], self::extraCycles($config));
             $snapshot = ['novel' => $novel->planningInput(),
@@ -311,7 +314,7 @@ final class ContentGenerationService
                 throw new InvalidArgumentException('源正文不足两段，无法保留范围外原文，请明确选择整章重写');
             }
             $settings = app(GeneralSettings::class);
-            $config = $this->configuration($model ?? $parent->config['model'], $parent->config['temperature'], $fine, 8192, ($settings->auto_revise_on_check_failure ? 1 : 0), $author->id, $reason);
+            $config = $this->configuration($model ?? $parent->config['model'], $parent->config['temperature'], $fine, 8192, self::revisionBudget($settings->auto_revise_on_check_failure), $author->id, $reason);
             $config = $this->withModelCapabilities($config);
             // 已有验收分支的运行沿用原按段修复行为，与所选模型无关。
             $config['slot_repair'] = $config['slot_repair'] || isset($parent->snapshot['acceptance_branch']);
@@ -328,15 +331,16 @@ final class ContentGenerationService
             if (in_array($step, ['fine', 'draft'], true)) {
                 $config = $this->withGenerationPasses($config, $parent->config);
             }
-            $limit = $step === 'revise' ? ($requestLimit ?? 3) : $this->limit($requestLimit, $base, $config['max_retries'], in_array($step, ['fine', 'draft'], true) ? self::extraCycles($config) : 0);
+            $reviseCap = self::reviseRequestCap($config['max_retries']);
+            $limit = $step === 'revise' ? ($requestLimit ?? $reviseCap) : $this->limit($requestLimit, $base, $config['max_retries'], in_array($step, ['fine', 'draft'], true) ? self::extraCycles($config) : 0);
             if ($endingRecheck) {
                 $config['max_retries'] = 0;
                 $limit = 1;
                 $config['automated_ending_recheck'] = ['version_id' => $source->id, 'body_hash' => $source->body_hash];
             }
-            // 修订格式不合格时可在同一运行内补发一次，补发后仍须留一次推进检查；不留补发额度时为2次。
-            if ($step === 'revise' && ! in_array($limit, [2, 3], true)) {
-                throw new InvalidArgumentException('恢复范围修订的请求上限只能是2或3：修订、格式不合格时补发一次、推进检查');
+            // 每次修订加一次复查；另留一次给修订格式不合格时的运行内补发。
+            if ($step === 'revise' && ($limit < 2 || $limit > $reviseCap)) {
+                throw new InvalidArgumentException('恢复范围修订的请求上限只能是2到'.$reviseCap.'：每次修订、格式不合格时补发一次、推进检查');
             }
             $snapshot['recovery'] = ['parent_run_id' => $parent->id, 'parent_input_hash' => $parent->input_hash, 'parent_status' => $parent->status,
                 'parent_stop_reason' => $parent->stop_reason, 'source_version_id' => $source?->id, 'source_body_hash' => $source?->body_hash,
@@ -857,11 +861,23 @@ final class ContentGenerationService
             throw new InvalidArgumentException('模型或修订设置无效');
         }
         $config = ['version' => ContentExecutionContract::VERSION, 'model' => trim($model), 'temperature' => $temperature,
-            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::WHEREABOUTS_VERSION, 'scene_transition' => ContentExecutionContract::SCENE_TRANSITION, 'word_check' => ContentStyleRules::WORD_CHECK, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'chapter_coherence' => ChapterCoherence::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'volume_milestone' => VolumeMilestones::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(1, $retries), 'author_id' => $authorId,
+            'enable_fine_outline' => $fine, 'scene_state' => true, 'style_rules' => ContentStyleRules::VERSION, 'chapter_handoff' => ChapterHandoff::WHEREABOUTS_VERSION, 'scene_transition' => ContentExecutionContract::SCENE_TRANSITION, 'word_check' => ContentStyleRules::WORD_CHECK, 'chapter_title' => ContentExecutionService::OUTLINE_TITLE, 'emotion_palette' => EmotionPalette::VERSION, 'chapter_coherence' => ChapterCoherence::VERSION, 'prompt_order' => ContentExecutionContract::WRITING_FIRST, 'reading_quality' => ReadingQuality::VERSION, 'volume_milestone' => VolumeMilestones::VERSION, 'opening_revision' => OpeningBrief::REVISION_VERSION, 'max_output_tokens' => $tokens, 'max_retries' => min(self::AUTO_REVISIONS, $retries), 'author_id' => $authorId,
             'authorization' => ['scope' => 'bounded_content', 'reason' => $reason, 'at' => now()->toIso8601String()],
             'protocol' => array_combine(['fine', 'draft', 'revise', 'check'], array_map(fn (string $step): string => hash('sha256', ContentExecutionContract::instructions($step)), ['fine', 'draft', 'revise', 'check']))];
 
         return json_decode(json_encode($config, JSON_THROW_ON_ERROR), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    /** 开启自动修订时冻结 3 次，关闭时冻结 0 次。已创建的运行仍用各自冻结的次数。 */
+    public static function revisionBudget(bool $enabled): int
+    {
+        return $enabled ? self::AUTO_REVISIONS : 0;
+    }
+
+    /** 定点修订恢复的请求上限：每次修订加一次复查，再留一次格式补发。 */
+    public static function reviseRequestCap(int $retries): int
+    {
+        return max(2, 2 * max(0, $retries) + 1);
     }
 
     /** 阅读重写和默认润色各要一轮「修订 + 复查」，只加在冻结了对应开关的运行上。

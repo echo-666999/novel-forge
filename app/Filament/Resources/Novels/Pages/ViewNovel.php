@@ -82,7 +82,7 @@ class ViewNovel extends ViewRecord
     {
         $plan = $this->getRecord()->outlinePlans()->usable()->latest('id')->first();
 
-        $retries = app(GeneralSettings::class)->auto_revise_on_check_failure ? 1 : 0;
+        $retries = ContentGenerationService::revisionBudget(app(GeneralSettings::class)->auto_revise_on_check_failure);
 
         return (data_get($plan?->config, 'enable_fine_outline', true) ? 3 : 2) + 2 * ($retries + ContentGenerationService::extraCycles($this->getRecord()->generation_config));
     }
@@ -118,7 +118,7 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => ProductionRun::activeFor($this->getRecord()->id) !== null),
             Action::make('generateFirstChapter')->label('生成第1章')->modalHeading('生成首章候选并独立检查推进')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->usable()->exists() && ! $this->getRecord()->chapters()->exists())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。请求总上限以下方数值为准，默认开启细纲最多5次、关闭最多4次，最多修订一次；全局设置为0时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。请求总上限以下方数值为准，当前默认'.$this->contentRequestCap().'次；开启自动修订时同一运行最多修订'.ContentGenerationService::AUTO_REVISIONS.'次，关闭时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
                     TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('本书执行总上限不足时，按本章请求总上限自动补足。')->integer()->minValue(1)->maxValue(2147483647)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
                     Textarea::make('reason')->label('本次覆盖通用额度的原因')->default('首章2500至3500字，不修改通用设置')->required(),

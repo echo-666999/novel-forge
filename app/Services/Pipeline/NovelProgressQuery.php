@@ -153,6 +153,9 @@ final class NovelProgressQuery
     public function stoppedChapterDetail(ChapterGenerationRun $run): string
     {
         $detail = ProductionFailure::detailLabel($run->stop_reason) ?? '';
+        if ($run->stop_reason === 'retry_limit') {
+            $detail = app(ContentExecutionService::class)->retryLimitDetail($run);
+        }
         if (in_array($run->stop_reason, ['invalid_schema', 'length_invalid'], true)) {
             $reason = $this->contentValidationError($run);
             if (is_string($reason) && $reason !== '' && ! str_contains($detail, $reason)) {

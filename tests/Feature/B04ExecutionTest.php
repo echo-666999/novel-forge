@@ -317,7 +317,7 @@ class B04ExecutionTest extends TestCase
     /** 开关对应正常通过次数及最大授权次数。 */
     public static function firstPassCases(): array
     {
-        return [[true, 3, 5], [false, 2, 4]];
+        return [[true, 3, 9], [false, 2, 8]];
     }
 
     /** 支持扩展输出的模型在细纲、正文、修订和检查上都冻结32768与300秒；从细纲或正文恢复时修订也有余量。细纲模型本身没有扩展容量时不抬高细纲上限。 */
@@ -354,7 +354,7 @@ class B04ExecutionTest extends TestCase
         $this->assertSame(32768, $fineRun->config['revision_max_output_tokens']);
     }
 
-    /** 无进展只允许一次修订，不能自动建子运行重置额度。 */
+    /** 检查通过前最多自动修订三次；仍无进展就停下，不能自动建子运行重置额度。 */
     #[DataProvider('retryCases')]
     public function test_one_revision_and_terminal_pause(string $scenario, string $reason): void
     {
@@ -362,15 +362,28 @@ class B04ExecutionTest extends TestCase
         $run = $this->start();
         $this->drain();
         $this->assertSame($reason, $run->fresh()->stop_reason);
-        $this->assertSame(5, $run->fresh()->requests_used);
-        $this->assertSame(1, $run->fresh()->retry_count);
+        $this->assertSame(3, $run->config['max_retries']);
+        if ($scenario === 'once') {
+            $this->assertSame(5, $run->fresh()->requests_used);
+            $this->assertSame(1, $run->fresh()->retry_count);
+            $this->assertSame(2, ChapterVersion::count());
+            $this->assertSame(2, ChapterProgressionCheck::count());
+            Http::assertSentCount(5);
+        } else {
+            $this->assertSame(9, $run->fresh()->requests_used);
+            $this->assertSame(3, $run->fresh()->retry_count);
+            $this->assertSame(4, ChapterVersion::count());
+            $this->assertSame(4, ChapterProgressionCheck::count());
+            Http::assertSentCount(9);
+            $detail = app(NovelProgressQuery::class)->stoppedChapterDetail($run->fresh());
+            $this->assertStringContainsString('推进修订次数已用完（已修订 3/3 次）', $detail);
+            $this->assertStringContainsString('检查未通过：推进点未完成：隔离推进判断', $detail);
+            $this->assertStringContainsString('章末钩子不足：隔离钩子判断', $detail);
+        }
         $this->assertSame(1, ChapterGenerationRun::count());
-        $this->assertSame(2, ChapterVersion::count());
         $versions = ChapterVersion::orderBy('id')->get();
         $this->assertSame($versions[0]->id, $versions[1]->parent_version_id);
         $this->assertSame($versions[0]->body_hash, hash('sha256', $versions[0]->fresh()->body));
-        $this->assertSame(2, ChapterProgressionCheck::count());
-        Http::assertSentCount(5);
     }
 
     /** 已解决与仍不足均在固定预算结束。 */
@@ -392,6 +405,9 @@ class B04ExecutionTest extends TestCase
         $this->assertSame('retry_limit', $run->fresh()->stop_reason);
         $this->assertSame($expectedCap, $run->request_limit);
         $this->assertSame(0, $run->fresh()->retry_count);
+        $detail = app(NovelProgressQuery::class)->stoppedChapterDetail($run->fresh());
+        $this->assertStringContainsString($configured ? '本章剩余请求 0 次，再修订并复查需要 2 次' : '推进修订次数已用完（已修订 0/0 次）', $detail);
+        $this->assertStringContainsString('检查未通过：推进点未完成：隔离推进判断', $detail);
         $this->assertSame($configured, app(GeneralSettings::class)->auto_revise_on_check_failure);
         Http::assertSentCount(3);
     }
@@ -1109,7 +1125,7 @@ class B04ExecutionTest extends TestCase
         $this->assertSame(1, $run->fresh()->retry_count);
     }
 
-    /** 恢复修订默认3次请求：修订缺少问题编号时在同一运行内补发一次，仍留一次推进检查；上限超过3被拒绝。 */
+    /** 恢复修订默认带上三次修订和一次格式补发；上限超过该范围被拒绝。 */
     public function test_recovery_revision_has_quota_for_one_retry(): void
     {
         $run = $this->start();
@@ -1117,14 +1133,14 @@ class B04ExecutionTest extends TestCase
         $service = app(ContentGenerationService::class);
         $service->recordReading($run->id, User::firstOrFail(), false, ['隔离意见：第一段动作交代不清']);
         try {
-            $service->recover($run->id, User::firstOrFail(), '超出补发额度', 4);
-            $this->fail('修订上限4应被拒绝');
+            $service->recover($run->id, User::firstOrFail(), '超出补发额度', 8);
+            $this->fail('修订上限8应被拒绝');
         } catch (InvalidArgumentException $exception) {
-            $this->assertStringContainsString('请求上限只能是2或3', $exception->getMessage());
+            $this->assertStringContainsString('请求上限只能是2到7', $exception->getMessage());
         }
         $this->scenario = 'meta_unaddressed_once';
         $next = $service->recover($run->id, User::firstOrFail(), '恢复修订带补发额度');
-        $this->assertSame(3, $next->request_limit);
+        $this->assertSame(7, $next->request_limit);
         $this->drain();
         $revisions = NovelStage::where('input->run_id', $next->id)->where('input->step', 'revise')->orderBy('id')->get();
         $this->assertCount(2, $revisions);
@@ -1389,6 +1405,7 @@ class B04ExecutionTest extends TestCase
         $this->scenario = 'once';
         $run = $this->start();
         $this->drain();
+        $run->update(['retry_count' => $run->config['max_retries']]);
         app(ContentGenerationService::class)->recordReading($run->id, User::firstOrFail(), false, ['隔离新意见']);
         $this->expectException(InvalidArgumentException::class);
         app(ContentGenerationService::class)->continue($run->id, reason: '仍无修订额度');
@@ -1468,8 +1485,8 @@ class B04ExecutionTest extends TestCase
         } catch (InvalidArgumentException) {
             $this->assertSame(0, $novel->chapters()->count());
         }
-        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), executionLimit: 7);
-        $this->assertSame(7, $novel->fresh()->max_execution_count);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), executionLimit: 11);
+        $this->assertSame(11, $novel->fresh()->max_execution_count);
         $this->assertSame('execution_limit', $run->control_history[1]['action']);
         Http::assertNothingSent();
     }
@@ -1484,7 +1501,7 @@ class B04ExecutionTest extends TestCase
         $this->assertFalse(method_exists(ContentGenerationService::class, 'recoverWithParagraphBudget'));
         Http::assertSentCount(2);
         $this->expectException(InvalidArgumentException::class);
-        app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '范围修订不能给五次预算', 5);
+        app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '范围修订不能给八次预算', 8);
     }
 
     /** 模型、段落、来源和已保存检查均不可原地覆盖。 */
@@ -1586,7 +1603,7 @@ class B04ExecutionTest extends TestCase
         $this->assertSame($next->id, $service->recover($parent->id, User::firstOrFail(), '重复点击')->id);
         $this->assertSame(4, Queue::pushed(RunChapterStepJob::class)->count());
         $this->assertSame(ContentExecutionContract::VERSION, $next->config['version']);
-        $this->assertSame(3, $next->request_limit);
+        $this->assertSame(7, $next->request_limit);
         $this->assertSame($parent->fine_stage_id, $next->fine_stage_id);
         $this->drain();
         $this->assertSame('awaiting_review', $next->fresh()->stop_reason);
@@ -1682,12 +1699,12 @@ class B04ExecutionTest extends TestCase
         $novel->update(['max_execution_count' => $novel->fresh()->execution_count]);
         $this->drain();
         $this->assertSame('execution_limit', $run->fresh()->stop_reason);
-        app(ContentGenerationService::class)->continue($run->id, executionLimit: 7, reason: '明确补足原授权剩余总额度');
+        app(ContentGenerationService::class)->continue($run->id, executionLimit: 11, reason: '明确补足原授权剩余总额度');
         $this->drain();
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->assertSame($fine, $run->fresh()->fine_stage_id);
         $this->assertSame(3, $run->fresh()->requests_used);
-        $this->assertSame(5, $run->fresh()->request_limit);
+        $this->assertSame(9, $run->fresh()->request_limit);
         Http::assertSentCount(3);
     }
 
