@@ -198,7 +198,7 @@ final class ChapterSubmissionService
                 return [$existing, false];
             }
             $bodyRun = $this->acceptedBodyRun($version);
-            app(ContentGenerationService::class)->assertFrozenSources($bodyRun);
+            app(ContentGenerationService::class)->assertSourcesAllowingManualPriorEdits($bodyRun);
             $confirmation = NovelSettingConfirmation::findOrFail($bodyRun->snapshot['confirmation_id']);
             if (! app(BookAuthorship::class)->allows($version->chapter->novel_id, $operator, $confirmation->confirmed_by)) {
                 throw new InvalidArgumentException('本书由账号「'.app(BookAuthorship::class)->requiredAccountName($version->chapter->novel_id, $confirmation->confirmed_by).'」负责，只能由该账号正式提交，请换用该账号登录，或在小说页接管本书');
@@ -322,7 +322,7 @@ final class ChapterSubmissionService
         if ($chapter->current_candidate_version_id !== $version->id || $chapter->formal_version_id !== null || $bodyRun->stop_reason !== 'b04_accepted') {
             throw new InvalidArgumentException('CONTENT_STALE');
         }
-        app(ContentGenerationService::class)->assertFrozenSources($bodyRun);
+        app(ContentGenerationService::class)->assertSourcesAllowingManualPriorEdits($bodyRun);
         if (($chapter->progression_result['version_id'] ?? null) !== $version->id || ($chapter->progression_result['verdict'] ?? null) !== 'pass'
             || hash('sha256', $version->body) !== $version->body_hash || ContentSchema::count($version->body) !== $version->character_count) {
             throw new InvalidArgumentException('CONTENT_STALE');
@@ -333,7 +333,7 @@ final class ChapterSubmissionService
         }
 
         return ['version_id' => $version->id, 'body_hash' => $version->body_hash, 'body_run_id' => $bodyRun->id, 'body_run_input_hash' => $bodyRun->input_hash,
-            'body_plan' => $bodyRun->plan_data ?? $bodyRun->snapshot['source_chapter'], 'content_sources' => $bodyRun->snapshot,
+            'body_plan' => $bodyRun->plan_data ?? $bodyRun->snapshot['source_chapter'], 'content_sources' => app(ContentGenerationService::class)->submissionContentSources($bodyRun),
             'progression_hash' => PlanningJson::hash($chapter->progression_result), 'expected_state_version' => $expectedState,
             'entity_catalog' => $this->catalog($novel->id), 'state' => $projection?->state ?? ['entities' => []], 'state_hash' => $projection?->state_hash ?? PlanningJson::hash(['entities' => []])];
     }

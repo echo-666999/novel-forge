@@ -1785,7 +1785,7 @@ final class ContentExecutionService
             $reference = ChapterGenerationRun::findOrFail($id);
             $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
             $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
-            app(ContentGenerationService::class)->assertFrozenSources($run);
+            app(ContentGenerationService::class)->assertSourcesAllowingManualPriorEdits($run);
             $operator = $run->config['author_id'] ?? data_get($run->config, 'continuation_grant.operator_id') ?? data_get($run->control_history, '0.author_id');
             $result = $run->chapter->progression_result;
             // 操作人不符时写明需要的账号，避免作者误以为是正文状态问题。

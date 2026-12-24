@@ -1655,4 +1655,46 @@ class C01SequenceTest extends TestCase
         $this->assertSame($frozenHash, $parent->fresh()->snapshot['prior_context']['chapters'][0]['body_hash']);
         app(LegacyContentSources::class)->assertPlanningSources($child);
     }
+
+    /** 前一章正式正文被人工改过后，仍可记录当前候选的全文核对；提交准备按当前前文冻结，旧运行快照不动。 */
+    public function test_reading_review_records_after_prior_formal_body_was_manually_edited(): void
+    {
+        $author = User::factory()->create();
+        $run = $this->drain(app(ProductionRunService::class)->start([...B02SettingTest::input(), 'chapter_length_policy' => ['min_characters' => 20, 'max_characters' => 300]], $author, true, false, chapterLimit: 1));
+        $this->assertSame('completed', $run->status, $run->error ?? '');
+        $novel = Novel::findOrFail($run->novel_id);
+        $first = Chapter::where('novel_id', $novel->id)->where('number', 1)->firstOrFail();
+        $formal = ChapterVersion::findOrFail($first->formal_version_id);
+        $parent = app(ContentGenerationService::class)->start($novel->fresh(), $author, reason: '手动第2章', chapterNumber: 2);
+        for ($i = 0; $i < 12 && $parent->status === 'pending'; $i++) {
+            app(ContentExecutionService::class)->runStep($parent->id, $parent->invocation_id, app(AiTextGenerationService::class));
+            $parent->refresh();
+        }
+        $this->assertSame('awaiting_review', $parent->stop_reason);
+        $frozenHash = $parent->snapshot['prior_context']['chapters'][0]['body_hash'];
+        $edited = app(FormalBodyEdit::class)->replace($formal, $formal->title, $formal->body."\n她把改过的一句补在章末。");
+        $this->assertNotSame($frozenHash, $edited->body_hash);
+        try {
+            app(ContentGenerationService::class)->assertFrozenSources($parent->fresh());
+            $this->fail('前一章正式正文改过后，旧运行仍应对不上前文摘要');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('首章冻结来源不匹配：前文摘要与正式来源', $error->getMessage());
+        }
+
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        $novel->refresh()->update(['status' => NovelStatus::Paused]);
+        Livewire::withQueryParams(['chapter' => 2])->test(ViewChapterContent::class, ['record' => $novel->id])
+            ->assertSee('记录全文核对')
+            ->callAction('fullReading', ['accepted' => true, 'notes' => '前文改过后核对当前正文'])
+            ->assertHasNoActionErrors();
+        $parent->refresh();
+        $this->assertSame('b04_accepted', $parent->stop_reason);
+        $this->assertSame($frozenHash, $parent->snapshot['prior_context']['chapters'][0]['body_hash']);
+
+        $submission = app(ChapterSubmissionService::class)->prepare($parent->chapter->fresh()->current_candidate_version_id, $author, 1, '前文改过后提交准备', dispatch: false);
+        $this->assertSame($edited->body_hash, $submission->snapshot['content_sources']['prior_context']['chapters'][0]['body_hash']);
+        $this->assertSame($frozenHash, $parent->fresh()->snapshot['prior_context']['chapters'][0]['body_hash']);
+        app(ChapterSubmissionService::class)->assertCurrent($submission);
+    }
 }

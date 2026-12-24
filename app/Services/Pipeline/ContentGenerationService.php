@@ -769,6 +769,40 @@ final class ContentGenerationService
         }
     }
 
+    /** 全文核对与提交准备：前序正式稿只被人工改过时，仍按当前正文继续；其他来源错误仍拒绝。旧运行快照不改写。 */
+    public function assertSourcesAllowingManualPriorEdits(ChapterGenerationRun $run): void
+    {
+        try {
+            $this->assertFrozenSources($run);
+
+            return;
+        } catch (InvalidArgumentException $error) {
+            $refreshed = app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($run);
+            if ($refreshed === null) {
+                throw $error;
+            }
+            $probe = clone $run;
+            $probe->setRelation('chapter', $run->chapter);
+            $probe->snapshot = $refreshed;
+            $probe->input_hash = PlanningJson::hash([$refreshed, $run->config]);
+            try {
+                $this->assertFrozenSources($probe);
+            } catch (InvalidArgumentException) {
+                throw $error;
+            }
+        }
+    }
+
+    /** 提交准备写入的正文来源：人工改过前序正式稿时改用当前前文，正文运行快照不动。
+     * @return array<string, mixed>
+     */
+    public function submissionContentSources(ChapterGenerationRun $run): array
+    {
+        $this->assertSourcesAllowingManualPriorEdits($run);
+
+        return app(LegacyContentSources::class)->refreshedAfterManualFormalEdits($run) ?? $run->snapshot;
+    }
+
     /** 同章祖先链必须逐环核对输入摘要。
      * @return list<array{run_id: int, input_hash: string}>
      */
