@@ -123,6 +123,10 @@ class ReadChapter extends Page
                     TextEntry::make('body')->hiddenLabel()->state(fn (): ?string => $this->version()?->body)->placeholder('本章尚无正文，请先在工作台生成候选。')
                         ->formatStateUsing(fn (?string $state): HtmlString => self::prose($state))
                         ->extraAttributes(fn (): array => ['style' => 'max-width:42em;margin:1rem auto 0;overflow-wrap:anywhere;line-height:1.9;font-size:'.(in_array($this->fontSize, [16, 20, 24, 28], true) ? $this->fontSize : 20).'px']),
+                    ViewComponent::make('filament.resources.novels.partials.reader-pager')->viewData(fn (): array => [
+                        'previousUrl' => $this->adjacentChapterExists(-1) ? $this->readingUrl($this->chapterNumber - 1) : null,
+                        'nextUrl' => $this->adjacentChapterExists(1) ? $this->readingUrl($this->chapterNumber + 1) : null,
+                    ]),
                 ]),
             Section::make('正文区段对照')->compact()->description('旧版为选择的对照版本，新版为当前阅读版本；未变化的段落默认折叠。')->visible(fn (): bool => $this->compareVersionId !== null)->schema([
                 ViewComponent::make('filament.resources.novels.partials.body-diff')->viewData(function (): array {
@@ -156,8 +160,8 @@ class ReadChapter extends Page
     protected function getHeaderActions(): array
     {
         return [
-            Action::make('previous')->label('上一章')->visible(fn (): bool => $this->getRecord()->chapters()->where('number', $this->chapterNumber - 1)->exists())->url(fn (): string => $this->readingUrl($this->chapterNumber - 1)),
-            Action::make('next')->label('下一章')->visible(fn (): bool => $this->getRecord()->chapters()->where('number', $this->chapterNumber + 1)->exists())->url(fn (): string => $this->readingUrl($this->chapterNumber + 1)),
+            Action::make('previous')->label('上一章')->visible(fn (): bool => $this->adjacentChapterExists(-1))->url(fn (): string => $this->readingUrl($this->chapterNumber - 1)),
+            Action::make('next')->label('下一章')->visible(fn (): bool => $this->adjacentChapterExists(1))->url(fn (): string => $this->readingUrl($this->chapterNumber + 1)),
             // 阅读反馈：原文问题与本章打分合在一处，两项都选填、至少填一项；打分与模型评分并列显示在章节正文页，用来校准。
             Action::make('feedback')->label('记录阅读反馈')->visible(fn (): bool => $this->version() !== null)
                 ->modalDescription('原文问题和本章打分都可以只填一项。打分只用来校准模型评分，不影响生成和提交；同一版本再次打分会覆盖自己上一次的分数。')
@@ -236,6 +240,12 @@ class ReadChapter extends Page
     private function readingUrl(int $number): string
     {
         return NovelResource::getUrl('reader', ['record' => $this->getRecord(), 'chapter' => $number]);
+    }
+
+    /** 本书是否还有指定偏移的相邻章。 */
+    private function adjacentChapterExists(int $offset): bool
+    {
+        return $this->getRecord()->chapters()->where('number', $this->chapterNumber + $offset)->exists();
     }
 
     /** 保存阅读反馈：填了原文问题就记问题（摘录与说明都要有），填了打分就要六项都填；两项都没填时报错。

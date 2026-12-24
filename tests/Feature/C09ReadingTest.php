@@ -169,7 +169,40 @@ class C09ReadingTest extends TestCase
             ->assertDontSee('我未标记读完')->assertDontSee('我已读完')->assertDontSee('标记此版本已读')
             ->assertDontSee('已编辑')->assertActionHidden('editBody')
             ->assertSeeHtml('<p style="margin:0 0 .9em;text-indent:2em">第一段正文。</p>')
-            ->assertDontSee('我的原文问题')->assertActionDoesNotExist('markRead');
+            ->assertDontSee('我的原文问题')->assertActionDoesNotExist('markRead')
+            ->assertDontSeeHtml('data-reader-pager');
+    }
+
+    /** 正文末尾按相邻章给出上一章、下一章；只有一章时不显示翻页。 */
+    public function test_reader_pages_to_adjacent_chapters_after_the_body(): void
+    {
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs(User::factory()->create());
+        $firstBody = '第一章正文。';
+        $secondBody = '第二章正文。';
+        $first = ChapterVersion::factory()->create(['body' => $firstBody, 'body_hash' => hash('sha256', $firstBody), 'character_count' => ContentSchema::count($firstBody)]);
+        $second = ChapterVersion::factory()->create(['body' => $secondBody, 'body_hash' => hash('sha256', $secondBody), 'character_count' => ContentSchema::count($secondBody)]);
+        $first->chapter->update(['current_candidate_version_id' => $first->id]);
+        $second->chapter->update(['novel_id' => $first->chapter->novel_id, 'number' => 2, 'current_candidate_version_id' => $second->id]);
+        $novelId = $first->chapter->novel_id;
+        $previousUrl = NovelResource::getUrl('reader', ['record' => $novelId, 'chapter' => 1]);
+        $nextUrl = NovelResource::getUrl('reader', ['record' => $novelId, 'chapter' => 2]);
+
+        Livewire::test(ReadChapter::class, ['record' => $novelId])
+            ->assertSee($firstBody)
+            ->assertSeeHtml('data-reader-pager')
+            ->assertSeeHtml('href="'.$nextUrl.'"')
+            ->assertDontSeeHtml('href="'.$previousUrl.'"')
+            ->assertActionHidden('previous')
+            ->assertActionVisible('next');
+        Livewire::withQueryParams(['chapter' => 2])->test(ReadChapter::class, ['record' => $novelId])
+            ->assertSee($secondBody)
+            ->assertSeeHtml('data-reader-pager')
+            ->assertSeeHtml('href="'.$previousUrl.'"')
+            ->assertDontSeeHtml('href="'.$nextUrl.'"')
+            ->assertActionVisible('previous')
+            ->assertActionHidden('next');
+        $this->get($nextUrl)->assertOk()->assertSee($secondBody)->assertSeeHtml('data-reader-pager');
     }
 
     /** 历史版本不能从另一小说URL打开，自己的备注不会展示给其他账号。 */
