@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Filament\Pages\ManageStoryPresets;
 use App\Filament\Resources\Novels\Pages\CreateNovel;
+use App\Filament\Resources\Novels\Pages\ViewNovel;
 use App\Filament\Resources\Novels\Schemas\NovelForm;
 use App\Models\CostLog;
 use App\Models\Novel;
@@ -173,6 +174,11 @@ class StoryPresetsTest extends TestCase
         $profile = Novel::sole()->story_profile;
         $this->assertSame(['humorous'], array_column($profile['style_layers'], 'key'));
         $this->assertSame(['short_sentences', 'less_narration'], $profile['style_boosts']);
+        Livewire::test(ViewNovel::class, ['record' => Novel::sole()->id])
+            ->assertSee('人味：多用短句、减少说明性旁白')
+            ->assertSee('多用短句：一句一件事，少用长从句和排比。')
+            ->assertSee('减少说明性旁白：少解释人物心理和道理，改成能看见的动作和对白。')
+            ->assertDontSee('增加口语化对话');
         $this->assertStringContainsString('本书另叠文风「幽默风趣」', StoryProfile::instructions($profile));
         $this->assertStringNotContainsString('本书另叠文风「生活口语', StoryProfile::instructions($profile));
         $this->assertStringContainsString('多用短句', StoryProfile::polishIntent($profile));

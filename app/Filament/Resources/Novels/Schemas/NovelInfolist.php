@@ -97,20 +97,30 @@ class NovelInfolist
                             // 建书时冻结的文风与生产设置；模型、正文模型和评审严格度可在右上角“更多”里调整。
                             TextEntry::make('style_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(function (Novel $record): ?string {
-                                    $name = data_get($record->story_profile, 'style.name');
-                                    if (! filled($name)) {
+                                    $profile = is_array($record->story_profile) ? $record->story_profile : [];
+                                    $name = data_get($profile, 'style.name');
+                                    $boosts = StoryProfile::boostNames($profile);
+                                    if (! filled($name) && $boosts === []) {
                                         return null;
                                     }
-                                    $intensity = StoryProfile::INTENSITIES[StoryProfile::intensityKey(data_get($record->story_profile, 'style_intensity'))];
-                                    $layers = array_column(data_get($record->story_profile, 'style_layers', []), 'name');
+                                    $intensity = StoryProfile::INTENSITIES[StoryProfile::intensityKey(data_get($profile, 'style_intensity'))];
+                                    $layers = array_column(data_get($profile, 'style_layers', []), 'name');
                                     $extra = $layers === [] ? '' : '，另叠'.implode('、', $layers);
+                                    $flavor = $boosts === [] ? '' : '，人味：'.implode('、', $boosts);
+                                    if (! filled($name)) {
+                                        return '人味：'.implode('、', $boosts);
+                                    }
 
-                                    return '文风：'.$name.' · '.$intensity.$extra;
+                                    return '文风：'.$name.' · '.$intensity.$extra.$flavor;
                                 }),
                             TextEntry::make('model_overview')->hiddenLabel()->badge()->color('gray')->grow(false)
                                 ->state(fn (Novel $record): ?string => filled(data_get($record->generation_config, 'model')) ? StageModels::summary($record->generation_config) : null),
                             TextEntry::make('review_strictness')->hiddenLabel()->badge()->color('gray')->grow(false)->formatStateUsing(fn (ReviewStrictness $state): string => '评审：'.$state->label()),
                         ])->verticallyAlignCenter()->extraAttributes(['style' => 'flex-wrap: wrap']),
+                        TextEntry::make('style_boosts_overview')->label('人味')
+                            ->visible(fn (Novel $record): bool => StoryProfile::boostLines(is_array($record->story_profile) ? $record->story_profile : []) !== [])
+                            ->state(fn (Novel $record): array => StoryProfile::boostLines(is_array($record->story_profile) ? $record->story_profile : []))
+                            ->listWithLineBreaks()->bulleted(),
                         TextEntry::make('core_conflict_overview')->label('核心矛盾')->weight('bold')
                             ->visible(fn (Novel $record): bool => filled(data_get(self::latestConfirmation($record)?->setting, 'core_conflict')))
                             ->state(fn (Novel $record): ?string => data_get(self::latestConfirmation($record)?->setting, 'core_conflict'))->extraAttributes(['style' => 'line-height: 1.7']),

@@ -98,6 +98,7 @@ class StoryProfileTest extends TestCase
             StoryProfile::STYLE_BOOSTS['incidental_detail'],
             StoryProfile::STYLE_BOOSTS['imperfect_logic'],
         ], StoryProfile::boostLines(['style_boosts' => ['imperfect_logic', 'rhythm_variation', 'incidental_detail']]));
+        $this->assertSame(['节奏变化', '偶发细节', '非完美逻辑'], StoryProfile::boostNames(['style_boosts' => ['imperfect_logic', 'rhythm_variation', 'incidental_detail']]));
         $this->assertStringContainsString('非完美逻辑', StoryProfile::boostChoiceMessage());
         $this->assertSame('甲', StoryProfile::referenceFromUpload('voice.md', " 甲 \n"));
         $this->assertSame(2000, mb_strlen(StoryProfile::referenceFromUpload('a.txt', str_repeat('字', 2005))));

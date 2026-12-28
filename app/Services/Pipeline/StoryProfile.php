@@ -324,6 +324,15 @@ final class StoryProfile
         return mb_strlen($intent) <= 1000 ? $intent : mb_substr($intent, 0, 1000);
     }
 
+    /** 已勾选的人味名称，按固定顺序。名称是句子冒号前的部分。
+     * @param  array<string, mixed>  $profile
+     * @return list<string>
+     */
+    public static function boostNames(array $profile): array
+    {
+        return array_map(static fn (string $line): string => explode('：', $line, 2)[0], self::boostLines($profile));
+    }
+
     /** 已勾选的人味句子，按固定顺序。
      * @param  array<string, mixed>  $profile
      * @return list<string>
