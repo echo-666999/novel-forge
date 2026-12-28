@@ -275,7 +275,7 @@ class ViewNovelRun extends Page implements HasTable
         $submissions = ChapterSubmissionRun::where('novel_id', $novel->id)->latest('id')->limit(10)->get();
         foreach (['正文' => $runs, '评审与事件提取' => $submissions] as $kind => $items) {
             foreach ($items as $run) {
-                $plans[] = ['kind' => $kind, 'id' => $run->id, 'status' => self::statusLabel($run->status), 'reason' => ProductionFailure::detailLabel($run->stop_reason), 'requests' => $run->requests_used.' / '.$run->request_limit];
+                $plans[] = ['kind' => $kind, 'id' => $run->id, 'status' => self::statusLabel($run->status), 'reason' => ProductionFailure::detailLabel($run->stop_reason), 'requests' => $run->requests_used.' 次'];
             }
         }
 

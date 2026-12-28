@@ -12,9 +12,9 @@ use Throwable;
 /** 后台与CLI共用有限恢复服务，历史不限次数选项不再执行。 */
 class ContinueContent extends Command
 {
-    protected $signature = 'app:continue-content {run : 首章运行编号} {--recover : 明确授权按当前协议新建有限恢复运行} {--continuous : 已弃用，不会发送请求} {--rewrite : 仅新恢复运行整章重写} {--replan : 整章重写时丢弃旧细纲并重新规划} {--model= : 仅新恢复运行模型} {--reject-reading : 仅保存全文未通过意见，不发送请求} {--confirm-unknown : 已核查未知结果及额外费用风险} {--max-requests= : 本次请求总上限} {--max-execution-count= : 明确确认小说总执行上限} {--reason= : 操作原因或全文核对意见}';
+    protected $signature = 'app:continue-content {run : 首章运行编号} {--recover : 明确授权按当前协议新建恢复运行} {--continuous : 已弃用，不会发送请求} {--rewrite : 仅新恢复运行整章重写} {--replan : 整章重写时丢弃旧细纲并重新规划} {--model= : 仅新恢复运行模型} {--reject-reading : 仅保存全文未通过意见，不发送请求} {--confirm-unknown : 已核查未知结果及额外费用风险} {--max-requests= : 已弃用，请求次数只记账} {--max-execution-count= : 明确确认小说总执行上限} {--reason= : 操作原因或全文核对意见}';
 
-    protected $description = '保留首章历史，通过统一入口有限恢复或在原预算内继续';
+    protected $description = '保留首章历史，通过统一入口恢复或继续未执行步骤';
 
     /** 参数先严格校验，弃用选项不会退化为另一种付费动作。 */
     public function handle(ContentGenerationService $service): int
@@ -47,7 +47,7 @@ class ContinueContent extends Command
                 }
                 $run = $service->continue($parent->id, requestLimit: $requests, executionLimit: $executions, reason: $reason, authorId: $author->id);
             }
-            $this->info('首章运行'.$run->id.'：'.$run->status.'；请求预算'.$run->requests_used.'/'.$run->request_limit.'，历史已保留。');
+            $this->info('首章运行'.$run->id.'：'.$run->status.'；已领用请求'.$run->requests_used.'次，历史已保留。');
 
             return self::SUCCESS;
         } catch (InvalidArgumentException $exception) {

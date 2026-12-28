@@ -71,13 +71,7 @@ class ViewNovel extends ViewRecord
         return new HtmlString('<span class="fi-sidebar-item-grouped-border"><span class="fi-sidebar-item-grouped-border-part" style="background-color: var(--primary-700)"></span></span>');
     }
 
-    /** 请求预算由已冻结的细纲开关和当前修订设置共同决定。 */
-    /** 单章生成只确认本章请求上限。 */
-    private function executionLimitFor(int $requestLimit): int
-    {
-        return $this->getRecord()->execution_count + $requestLimit;
-    }
-
+    /** 费用估算用的请求次数，按已冻结的细纲开关和当前修订设置计算。只作估算，不拦截生成。 */
     private function contentRequestCap(): int
     {
         $plan = $this->getRecord()->outlinePlans()->usable()->latest('id')->first();
@@ -118,15 +112,14 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => ProductionRun::activeFor($this->getRecord()->id) !== null),
             Action::make('generateFirstChapter')->label('生成第1章')->modalHeading('生成首章候选并独立检查推进')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->usable()->exists() && ! $this->getRecord()->chapters()->exists())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。请求总上限以下方数值为准，当前默认'.$this->contentRequestCap().'次；开启自动修订时同一运行最多修订'.ContentGenerationService::AUTO_REVISIONS.'次，关闭时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。开启自动修订时同一运行最多修订'.ContentGenerationService::AUTO_REVISIONS.'次，关闭时不修订。篇幅或分段未通过时逐场景修复，直到正文完整或遇到须你确认的失败。请求次数只记账，不拦截生成本章。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
-                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('只限制本章这一次运行的请求次数。')->integer()->minValue(1)->maxValue(2147483647)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
                     Textarea::make('reason')->label('本次生成原因')->default('首章2500至3500字，不修改通用设置')->required(),
                     $this->unknownConfirmation(),
-                    Checkbox::make('accept_request')->label('我确认按上述请求上限使用真实模型并产生费用；当前首章候选尚未获得正式稿批准。')->accepted(),
+                    Checkbox::make('accept_request')->label('我确认使用真实模型并产生费用；当前首章候选尚未获得正式稿批准。')->accepted(),
                 ])->action(function (array $data): void {
                     try {
-                        app(ContentGenerationService::class)->start($this->getRecord(), Filament::auth()->user(), $this->bodyTokens(), (int) $data['request_limit'], $data['reason'], $this->executionLimitFor((int) $data['request_limit']), confirmUnknown: (bool) ($data['confirm_unknown'] ?? false));
+                        app(ContentGenerationService::class)->start($this->getRecord(), Filament::auth()->user(), $this->bodyTokens(), reason: $data['reason'], confirmUnknown: (bool) ($data['confirm_unknown'] ?? false));
                     } catch (InvalidArgumentException $exception) {
                         Notification::make()->danger()->title('首章操作未执行')->body($exception->getMessage())->send();
 
@@ -139,14 +132,13 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => $this->canContinueWriting())
                 ->modalDescription(fn (): HtmlString => $this->briefing('生成第'.($this->getRecord()->chapters_done + 1).'章候选并做独立推进检查；通过评审并经你批准后才正式提交。', '仅生成候选，通过评审并由你批准后才正式提交。'.$this->chapterModels().'，启动时冻结；正文输出上限'.$this->chapterOutputTokens().'（推理与正文共用）。金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
-                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('只限制本章这一次运行的请求次数。')->integer()->minValue(1)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
                     Textarea::make('reason')->label('本次生成原因')->default(fn (): string => '手动生成第'.($this->getRecord()->chapters_done + 1).'章')->required(),
                     $this->unknownConfirmation(),
-                    Checkbox::make('accept_request')->label('我确认按上述请求上限使用真实模型并产生费用；候选尚未获得正式稿批准。')->accepted(),
+                    Checkbox::make('accept_request')->label('我确认使用真实模型并产生费用；候选尚未获得正式稿批准。')->accepted(),
                 ])->action(function (array $data): void {
                     $number = $this->getRecord()->chapters_done + 1;
                     try {
-                        app(ContentGenerationService::class)->start($this->getRecord(), Filament::auth()->user(), $this->bodyTokens(), (int) $data['request_limit'], $data['reason'], $this->executionLimitFor((int) $data['request_limit']), chapterNumber: $number, confirmUnknown: (bool) ($data['confirm_unknown'] ?? false));
+                        app(ContentGenerationService::class)->start($this->getRecord(), Filament::auth()->user(), $this->bodyTokens(), reason: $data['reason'], chapterNumber: $number, confirmUnknown: (bool) ($data['confirm_unknown'] ?? false));
                     } catch (InvalidArgumentException $exception) {
                         Notification::make()->danger()->title('第'.$number.'章生成未执行')->body($exception->getMessage())->send();
 

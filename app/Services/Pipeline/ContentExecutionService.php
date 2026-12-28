@@ -55,7 +55,7 @@ final class ContentExecutionService
         if (! ContentExecutionContract::readable($config['version'] ?? null) || $run->request_limit !== ($config['request_cap'] ?? null)
             || ! in_array($config['max_retries'] ?? null, [0, 1, 2, 3], true) || $run->retry_count > $config['max_retries']
             || ! in_array($initial, ['fine', 'draft', 'revise', 'check'], true) || ($initial === 'check' && ((! $manual && ! $imported && ! $endingRecheck) || $config['max_retries'] !== 0 || (($manual || $endingRecheck) && $run->parent_run_id === null) || ($imported && $run->parent_run_id !== null))) || ($initial === 'fine' && ! $config['enable_fine_outline'])
-            || $run->requests_used < 0 || $run->requests_used > $run->request_limit || $run->request_limit < $base || $run->request_limit > $cap || $run->length_repair_count !== 0
+            || $run->requests_used < 0 || $run->request_limit < $base || $run->request_limit > $cap || $run->length_repair_count !== 0
             || data_get($config, 'authorization.scope') !== 'bounded_content') {
             throw new InvalidArgumentException('正文协议或冻结额度无效');
         }
@@ -1195,7 +1195,7 @@ final class ContentExecutionService
         return (bool) ($run->config['slot_repair'] ?? false) || isset($run->snapshot['acceptance_branch']);
     }
 
-    /** 未通过时在已授权额度内继续修复：正文篇幅或分段须启用单场景修复；修订段落格式与细纲action过长每次运行只补发一次。修复后仍须留一次推进检查的请求与执行额度。 */
+    /** 未通过时在同一运行内继续修复：正文篇幅或分段须启用单场景修复；修订段落格式与细纲action过长每次运行只补发一次。 */
     private function canRepairInRun(ChapterGenerationRun $run, Novel $novel, ?string $error, string $step): bool
     {
         if ($error === null || ! $this->hasRepairQuota($run, $novel)) {
@@ -1212,10 +1212,10 @@ final class ContentExecutionService
         };
     }
 
-    /** 再发一次请求后仍够做一次推进检查。 */
+    /** 请求次数只记账。篇幅修复、格式补发和细纲重排不再因已领用次数停下。 */
     private function hasRepairQuota(ChapterGenerationRun $run, Novel $novel): bool
     {
-        return $run->requests_used + 2 <= $run->request_limit;
+        return true;
     }
 
     /** 本运行内该步骤最近一次需要补发的请求：返回其错误；$any 为真时返回任何一次已补发记录，用于限制每次运行只补发一次。 */
@@ -1285,11 +1285,6 @@ final class ContentExecutionService
             $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
             // 阅读重写和文风润色不占用那一次检查失败修订，也不增加修订计数，避免把后面真正的检查失败挡掉。
             $extraPass = $run->next_step === 'revise' && ! $reuse && ! $formatRetry && $this->pendingExtraPass($run);
-            if (! $reuse && $run->requests_used >= $run->request_limit) {
-                $this->stop($run, $novel, 'execution_limit');
-
-                return null;
-            }
             if ($novel->stages()->where('status', 'running')->exists() || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()
                 || ($run->next_step === 'revise' && ! $reuse && ! ($formatRetry ? $this->hasRepairQuota($run, $novel) : ($this->canRevise($run) || $extraPass)))) {
                 $this->stop($run, $novel, 'retry_limit');
@@ -1660,24 +1655,23 @@ final class ContentExecutionService
         return false;
     }
 
-    /** 额外修订不看修订次数，只看正文还能改、本运行请求额度还够一轮修订加复查。 */
+    /** 额外修订不看修订次数，只看正文还能改。请求次数只记账。 */
     private function canExtraPass(ChapterGenerationRun $run): bool
     {
         $id = $run->chapter->fresh()->current_candidate_version_id;
         $version = $id === null ? null : ChapterVersion::find($id);
 
-        return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
-            && $run->request_limit - $run->requests_used >= 2;
+        return $version !== null && count(ContentSchema::anchors($version->body)) >= 2;
     }
 
-    /** 所有修订共享同一运行计数，并为独立复查预留一次请求。 */
+    /** 所有修订共享同一运行计数。请求次数只记账，不拦截修订。 */
     public function canRevise(ChapterGenerationRun $run, bool $includeNovelLimit = true): bool
     {
         $id = $run->chapter->fresh()->current_candidate_version_id;
         $version = $id === null ? null : ChapterVersion::find($id);
 
         return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
-            && $run->retry_count < $run->config['max_retries'] && $run->request_limit - $run->requests_used >= 2;
+            && $run->retry_count < $run->config['max_retries'];
     }
 
     /** 推进修订停下时写出真正卡住的原因，并带上当前候选最近一次检查未通过的问题。 */
@@ -1686,22 +1680,16 @@ final class ContentExecutionService
         $run->loadMissing('chapter.novel');
         $novel = $run->chapter->novel;
         $maxRetries = (int) ($run->config['max_retries'] ?? 0);
-        $remainingRequests = $run->request_limit - $run->requests_used;
         $candidateId = $run->chapter->current_candidate_version_id;
         $version = $candidateId === null ? null : ChapterVersion::find($candidateId);
-        $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
 
         if ($novel->stages()->where('status', StageStatus::Running)->exists()
             || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()) {
             $reason = '仍有进行中的模型请求，本次没有继续修订';
-        } elseif ($formatRetry && ! $this->hasRepairQuota($run, $novel)) {
-            $reason = '修订格式补发需要再留 2 次请求，本章剩余 '.$remainingRequests.' 次';
         } elseif ($version === null || count(ContentSchema::anchors($version->body)) < 2) {
             $reason = '当前正文不足两段，不能定点修订';
         } elseif ($run->retry_count >= $maxRetries) {
             $reason = '推进修订次数已用完（已修订 '.$run->retry_count.'/'.$maxRetries.' 次）';
-        } elseif ($remainingRequests < 2) {
-            $reason = '本章剩余请求 '.$remainingRequests.' 次，再修订并复查需要 2 次';
         } else {
             $reason = '当前不能继续自动修订';
         }

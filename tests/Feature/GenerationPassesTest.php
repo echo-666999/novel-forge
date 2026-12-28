@@ -123,7 +123,7 @@ class GenerationPassesTest extends TestCase
         $run->update(['control_history' => [$rewrite, ['action' => 'style_polish', 'body_hash' => $version->body_hash, 'requests_used' => 5]]]);
         $this->assertNull($service->continuationAfterPass($run->fresh(), $low, $version->body_hash));
         $run->update(['requests_used' => 8, 'control_history' => []]);
-        $this->assertNull($service->continuationAfterPass($run->fresh(), $low, $version->body_hash));
+        $this->assertSame('reading_rewrite', $service->continuationAfterPass($run->fresh(), $low, $version->body_hash)['action']);
         $plain = ChapterGenerationRun::factory()->create(['config' => ['max_retries' => 1], 'request_limit' => 9, 'requests_used' => 3, 'retry_count' => 1, 'control_history' => []]);
         $plain->chapter->novel->update(['max_execution_count' => 50, 'execution_count' => 0]);
         $plainVersion = ChapterVersion::factory()->create(['run_id' => $plain->id, 'chapter_id' => $plain->chapter_id, 'body' => $body,

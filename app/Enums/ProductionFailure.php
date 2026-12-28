@@ -59,7 +59,7 @@ enum ProductionFailure: string
     /** 详情码的中文说明；未列出的详情显示原码。 */
     private const DETAILS = [
         'invalid_schema' => '模型返回的结构或证据引用无效', 'provider_failed' => '模型服务明确返回失败', 'output_truncated' => '正文输出达到Token上限被截断', 'retry_limit' => '推进修订已停止',
-        'execution_limit' => '本章请求次数已用完', 'unknown' => '调用结果未知，可能已计费', 'length_invalid' => '正文字数不在冻结范围内',
+        'execution_limit' => '本章曾因请求次数停下', 'unknown' => '调用结果未知，可能已计费', 'length_invalid' => '正文字数不在冻结范围内',
         'blocked' => '检查发现与核心设定冲突', 'progression_insufficient' => '独立检查判定情节推进或章末钩子不足',
         'body_quality_insufficient' => '有限预算内未能修好篇幅或写作问题', 'reading_failed' => '全文核对未通过',
         'dispatch_failed' => '队列投递失败', 'batch_failed' => '大纲批次生成失败', 'queue_interrupted' => '队列任务中断',
@@ -134,7 +134,7 @@ enum ProductionFailure: string
             in_array($detail, ['context_capacity', 'CONTEXT_CAPACITY'], true) => '本次请求在发送前因上下文超限被拦下，未产生费用。点击“恢复自动生成”并选择整章重写，会按当前上下文协议重新冻结前文。',
             $detail === 'REVIEW_NOT_PASSED' => '点击“恢复自动生成”会按评审意见做一次定点修订，再重新评审。',
             in_array($detail, ['unknown', 'UNKNOWN_RESPONSE'], true) || in_array($case, [self::WorkerInterrupted, self::InterruptedReconciled], true) => '先在“费用明细”页核对未知请求，再勾选“已核查未知响应”后恢复。',
-            $detail === 'execution_limit' => '本章请求次数已用完。提高本次请求上限后恢复，或新建恢复运行。',
+            $detail === 'execution_limit' => '这是旧的请求次数停止。点“继续未执行步骤”从断点接着生成，已完成的部分会保留。',
             in_array($detail, ['budget_exhausted', 'BUDGET_EXHAUSTED'], true) => '在工作台“调整预算”提高预算，或在“模型单价”登记该模型的单价后，点击“恢复自动生成”。',
             default => '查看正文与评审详情后，点击“恢复自动生成”从断点继续；必要时选择整章重写或更换模型。',
         };

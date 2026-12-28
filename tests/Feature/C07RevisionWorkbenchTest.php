@@ -167,10 +167,10 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
         // 轮次用完后仍可整章重写：新运行不带工作台标记、从正文生成起步，生成新候选并检查。
         $versions = ChapterVersion::count();
         Livewire::test(ViewChapterContent::class, ['record' => $novelId])
-            ->callAction('rewriteChapter', ['request_limit' => 5, 'accept_request' => true])->assertHasNoActionErrors();
+            ->callAction('rewriteChapter', ['accept_request' => true])->assertHasNoActionErrors();
         $rewrite = ChapterGenerationRun::latest('id')->firstOrFail();
-        // 整章重写多留一次格式补发，补发后仍够自动修订并复查。
-        $this->assertSame(5, $rewrite->request_limit);
+        // 整章重写记下生成、自动修订复查和一次格式补发的次数，只记账。
+        $this->assertSame(8, $rewrite->request_limit);
         $this->assertNull(data_get($rewrite->config, 'workbench'));
         $this->assertSame('draft', $rewrite->config['initial_step']);
         $this->drain();
@@ -414,6 +414,7 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
         $child = ChapterGenerationRun::latest('id')->firstOrFail();
         $this->assertSame($parent->id, $child->parent_run_id);
         $this->assertSame(3, $child->request_limit);
+        $this->assertSame(1, $child->config['max_retries']);
         $this->assertSame([$intent], $child->config['workbench']['issues']);
         $this->assertSame($versionId, $child->config['workbench']['version_id']);
         $this->assertSame('作者再去AI味', collect($child->control_history)->last()['reason']);

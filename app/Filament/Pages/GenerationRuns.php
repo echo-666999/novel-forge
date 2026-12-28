@@ -64,7 +64,7 @@ class GenerationRuns extends Page implements HasTable
                 }),
                 TextColumn::make('stop_reason')->label('停止原因')->placeholder('无')->wrap()->lineClamp(2)->formatStateUsing(fn (string $state): string => ProductionFailure::detailLabel($state) ?? $state),
                 TextColumn::make('created_at')->label('创建时间')->since()->dateTimeTooltip('Y-m-d H:i:s')->sortable()->color('gray'),
-                TextColumn::make('requests_used')->label('已用 / 授权请求')->formatStateUsing(fn (ChapterGenerationRun $record): string => $record->requests_used.' / '.$record->request_limit)->toggleable(isToggledHiddenByDefault: true),
+                TextColumn::make('requests_used')->label('已用请求')->formatStateUsing(fn (ChapterGenerationRun $record): string => $record->requests_used.' 次')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('id')->label('运行编号')->sortable()->color('gray')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('parent_run_id')->label('父运行')->placeholder('首次运行')->color('gray')->toggleable(isToggledHiddenByDefault: true),
             ])->filters([

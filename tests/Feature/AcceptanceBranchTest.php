@@ -379,7 +379,7 @@ class AcceptanceBranchTest extends B04ExecutionTest
     {
         $novel = B04ContentTest::readyNovel(true, 50);
         $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500], 'generation_config' => [...($novel->generation_config ?? []), 'acceptance_branch' => ['key' => 'test']]]);
-        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), requestLimit: 3);
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
         app(ContentExecutionService::class)->runStep($run->id, $run->invocation_id, app(AiTextGenerationService::class));
         $repairs = [];
         Http::swap(new Factory);
@@ -404,19 +404,16 @@ class AcceptanceBranchTest extends B04ExecutionTest
             return Http::response($response);
         }]);
         app(ContentExecutionService::class)->runStep($run->id, $run->refresh()->invocation_id, app(AiTextGenerationService::class));
-        $this->assertSame('output_truncated', $run->refresh()->stop_reason);
-        $this->assertSame([], $repairs);
-        $child = app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '补写截断场景', 3, $novel->refresh()->execution_count + 3);
-        for ($step = 0; $step < 3 && $child->refresh()->status === 'pending'; $step++) {
-            app(ContentExecutionService::class)->runStep($child->id, $child->invocation_id, app(AiTextGenerationService::class));
-        }
+        $this->assertSame('pending', $run->refresh()->status);
+        $this->assertNull($run->stop_reason);
+        app(ContentExecutionService::class)->runStep($run->id, $run->invocation_id, app(AiTextGenerationService::class));
         // 单个未写完的场景按“补写”处理，不重写已完整的前两个场景。
         $this->assertCount(1, $repairs);
         $this->assertSame('scene_3', $repairs[0]['draft_repair_slot']);
         $this->assertSame('write', $repairs[0]['repair_measurement']['direction']);
         $this->assertSame([], $repairs[0]['repair_source']['text']);
-        $this->assertSame('check', $child->next_step);
-        $this->assertNotNull($child->chapter->current_candidate_version_id);
+        $this->assertSame('check', $run->refresh()->next_step);
+        $this->assertNotNull($run->chapter->current_candidate_version_id);
     }
 
     /** 正文照搬细纲时不进入整章修订：在同一运行内按场景改写被指出的句子，改好后直接生成候选。 */

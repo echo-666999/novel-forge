@@ -43,7 +43,7 @@ final class ContentGenerationService
         if ($maxOutputTokens < 1 || $maxOutputTokens > 8192) {
             throw new InvalidArgumentException('正文Token上限无效');
         }
-        $run = DB::transaction(function () use ($reference, $author, $maxOutputTokens, $requestLimit, $reason, $executionLimit, $modelOverride, $chapterNumber, $confirmUnknown): ChapterGenerationRun {
+        $run = DB::transaction(function () use ($reference, $author, $maxOutputTokens, $reason, $executionLimit, $modelOverride, $chapterNumber, $confirmUnknown): ChapterGenerationRun {
             $novel = Novel::lockForUpdate()->findOrFail($reference->id);
             $plan = $novel->outlinePlans()->usable()->latest('id')->firstOrFail();
             $fine = $plan->config['enable_fine_outline'];
@@ -64,7 +64,7 @@ final class ContentGenerationService
             // 按步骤选模型：主模型用于检查、提取与评审；本书单独指定的检查模型优先，其次本次指定的模型、本书模型。
             $config = $this->withGenerationPasses($this->configuration(StageModels::model($novel->generation_config, 'review', $modelOverride), $settings->temperature, $fine, $maxOutputTokens, self::revisionBudget($settings->auto_revise_on_check_failure), $author->id, $reason), $novel->generation_config);
             $base = $fine ? 3 : 2;
-            $limit = $this->limit($requestLimit, $base, $config['max_retries'], self::extraCycles($config));
+            $limit = $this->limit(null, $base, $config['max_retries'], self::extraCycles($config));
             $snapshot = ['novel' => $novel->planningInput(),
                 'confirmation_id' => $plan->confirmation->id, 'confirmation_hash' => $plan->confirmation->content_hash,
                 'confirmed_setting' => $plan->confirmation->setting, 'decisions' => $plan->confirmation->decisions,
@@ -206,7 +206,7 @@ final class ContentGenerationService
         $this->outsideTransaction();
         ContentSchema::text($reason);
         $reference = ChapterGenerationRun::findOrFail($parentId);
-        [$run, $created] = DB::transaction(function () use ($reference, $author, $reason, $requestLimit, $executionLimit, $confirmUnknown, $rewrite, $model, $issues, $expectedVersionId, $submissionReviewId, $replan, $extraRound): array {
+        [$run, $created] = DB::transaction(function () use ($reference, $author, $reason, $executionLimit, $confirmUnknown, $rewrite, $model, $issues, $expectedVersionId, $submissionReviewId, $replan, $extraRound): array {
             $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
             $parent = ChapterGenerationRun::lockForUpdate()->findOrFail($reference->id);
             $review = $submissionReviewId === null ? null : ChapterReview::findOrFail($submissionReviewId);
@@ -341,15 +341,11 @@ final class ContentGenerationService
                 $config = $this->withGenerationPasses($config, $parent->config);
             }
             $reviseCap = self::reviseRequestCap($config['max_retries']);
-            $limit = $step === 'revise' ? ($requestLimit ?? $reviseCap) : $this->limit($requestLimit, $base, $config['max_retries'], in_array($step, ['fine', 'draft'], true) ? self::extraCycles($config) : 0);
+            $limit = $step === 'revise' ? $reviseCap : $this->limit(null, $base, $config['max_retries'], in_array($step, ['fine', 'draft'], true) ? self::extraCycles($config) : 0);
             if ($endingRecheck) {
                 $config['max_retries'] = 0;
                 $limit = 1;
                 $config['automated_ending_recheck'] = ['version_id' => $source->id, 'body_hash' => $source->body_hash];
-            }
-            // 每次修订加一次复查；另留一次给修订格式不合格时的运行内补发。
-            if ($step === 'revise' && ($limit < 2 || $limit > $reviseCap)) {
-                throw new InvalidArgumentException('恢复范围修订的请求上限只能是2到'.$reviseCap.'：每次修订、格式不合格时补发一次、推进检查');
             }
             $snapshot['recovery'] = ['parent_run_id' => $parent->id, 'parent_input_hash' => $parent->input_hash, 'parent_status' => $parent->status,
                 'parent_stop_reason' => $parent->stop_reason, 'source_version_id' => $source?->id, 'source_body_hash' => $source?->body_hash,
@@ -408,6 +404,12 @@ final class ContentGenerationService
                     // 按批注重写：问题以“【第a至b段】”开头时绑定这些段落，修订范围限制在附近，不改动其他段落。
                     $scope = preg_match('/^【第(\d+)至(\d+)段】/u', $issue, $matches) === 1 ? array_map(fn (int $paragraph): string => 'p'.$paragraph, range((int) $matches[1], max((int) $matches[1], (int) $matches[2]))) : [];
                     $config['recovery_findings']['author-issue-'.($index + 1)] = ['type' => 'author_issue', 'reason' => $issue, ...($scope === [] ? [] : ['evidence_ids' => $scope]), 'source_body_hash' => $source->body_hash];
+                }
+                // 作者一轮只做一次定点修订和复评；复评未通过就停下，不沿用全书自动修订次数。
+                $config['max_retries'] = 1;
+                if ($step === 'revise') {
+                    $limit = self::reviseRequestCap(1);
+                    $config['request_cap'] = $limit;
                 }
             }
             $run = ChapterGenerationRun::create(['chapter_id' => $parent->chapter_id, 'outline_chapter_id' => $parent->outline_chapter_id,
@@ -575,19 +577,18 @@ final class ContentGenerationService
             issues: $issues, expectedVersionId: $candidate->id, extraRound: $extraRound);
     }
 
-    /** 同一授权只能补未执行步骤，不扩大冻结请求上限或重发未知付费意图。 */
+    /** 同一授权只能补未执行步骤，不重发未知付费意图。请求次数只记账。 */
     public function continue(int $id, bool $confirmUnknown = false, ?int $requestLimit = null, ?int $executionLimit = null, ?string $reason = null, ?int $authorId = null): ChapterGenerationRun
     {
         $this->outsideTransaction();
-        $run = DB::transaction(function () use ($id, $requestLimit, $executionLimit, $reason, $authorId): ChapterGenerationRun {
+        $run = DB::transaction(function () use ($id, $executionLimit, $reason, $authorId): ChapterGenerationRun {
             $reference = ChapterGenerationRun::findOrFail($id);
             // 与暂停及消费入口统一先锁小说再锁运行，避免并发恢复锁顺序反转。
             $novel = Novel::lockForUpdate()->findOrFail($reference->chapter->novel_id);
             $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
             $this->assertFrozenSources($run);
             if (($run->config['version'] ?? null) !== ContentExecutionContract::VERSION || $run->status !== 'paused'
-                || ! in_array($run->stop_reason, ['execution_limit', 'dispatch_failed', 'reading_failed', 'user_paused', 'manual_draft_saved'], true) || $novel->status !== NovelStatus::Paused
-                || ($requestLimit !== null && $requestLimit !== $run->request_limit)) {
+                || ! in_array($run->stop_reason, ['execution_limit', 'dispatch_failed', 'reading_failed', 'user_paused', 'manual_draft_saved'], true) || $novel->status !== NovelStatus::Paused) {
                 throw new InvalidArgumentException('不能直接继续；旧协议或已发送的失败请求须使用显式恢复');
             }
             if (isset($run->config['manual_edit']) && ! app(BookAuthorship::class)->allowsId($novel->id, $authorId, $run->config['author_id'])) {
@@ -601,7 +602,7 @@ final class ContentGenerationService
                 $run->next_step = 'revise';
             }
             ContentSchema::text($reason ?? '');
-            $this->authorizeExecution($novel, $run->request_limit - $run->requests_used, $executionLimit, $run, $reason);
+            $this->authorizeExecution($novel, 1, $executionLimit, $run, $reason);
             $run->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
                 'control_history' => [...$run->control_history, ['action' => 'continue', 'author_id' => $authorId, 'reason' => $reason, 'at' => now()->toIso8601String()]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
@@ -631,10 +632,6 @@ final class ContentGenerationService
                 throw new InvalidArgumentException('只能由本书作者重新校验');
             }
             $this->assertIdle($novel, true);
-            // 采用已保存响应不计请求；之后的推进检查仍需一次请求与执行额度。
-            if ($run->requests_used >= $run->request_limit) {
-                throw new InvalidArgumentException('采用后还需一次推进检查，但本运行请求额度已用完');
-            }
             $found = app(ContentExecutionService::class)->revalidatableRevision($run);
             if ($found['entry'] === null) {
                 throw new InvalidArgumentException('已保存的修订响应仍未通过当前校验：'.$found['error']);
@@ -695,12 +692,8 @@ final class ContentGenerationService
             $run = ChapterGenerationRun::lockForUpdate()->findOrFail($id);
             $this->assertFrozenSources($run);
             $this->assertRecheckable($run, $novel, $author);
-            if ($run->requests_used >= $run->request_limit) {
-                throw new InvalidArgumentException('本运行请求额度已用完，不能只重新检查');
-            }
             $this->assertIdle($novel, $confirmUnknown);
-            $needed = $run->request_limit - $run->requests_used;
-            $this->authorizeExecution($novel, $needed, $executionLimit, $run, $reason);
+            $this->authorizeExecution($novel, 1, $executionLimit, $run, $reason);
             $version = ChapterVersion::where('chapter_id', $run->chapter_id)->findOrFail($run->chapter->current_candidate_version_id);
             $confirmed = $confirmUnknown ? $this->unacknowledgedUnknownIds($novel) : [];
             $entry = ['action' => 'recheck', 'body_hash' => $version->body_hash, 'author_id' => $author->id, 'reason' => $reason, 'at' => now()->toIso8601String()];
@@ -930,7 +923,7 @@ final class ContentGenerationService
         return $enabled ? self::AUTO_REVISIONS : 0;
     }
 
-    /** 定点修订恢复的请求上限：每次修订加一次复查，再留一次格式补发。 */
+    /** 定点修订恢复记下的请求次数：每次修订加一次复查，再留一次格式补发。只记账，不拦截。 */
     public static function reviseRequestCap(int $retries): int
     {
         return max(2, 2 * max(0, $retries) + 1);
@@ -972,16 +965,10 @@ final class ContentGenerationService
         return $config;
     }
 
-    /** 硬上限不能通过表单或CLI增大；允许明确选择更小预算。默认按“生成 + 自动修订复查”预留，作者可多授权一次，供正文格式不合格时运行内补发后仍能自动修订。阅读重写和默认润色另加轮次，只对冻结了开关的书。 */
+    /** 新运行记下的请求次数，按生成、自动修订复查和一次格式补发估算。只记账，调用方传入的次数不拦截生成。 */
     private function limit(?int $requested, int $base, int $retries, int $extraCycles = 0): int
     {
-        $maximum = $base + 2 * ($retries + $extraCycles) + RequestMargin::spare($base);
-        $limit = $requested ?? $maximum - 1;
-        if ($limit < $base || $limit > $maximum) {
-            throw new InvalidArgumentException('请求额度超出本次有限生成范围');
-        }
-
-        return $limit;
+        return $base + 2 * ($retries + $extraCycles) + RequestMargin::spare($base) - 1;
     }
 
     /** 作者尚未确认的未知故事请求。已确认的编号不再挡住后续章节，费用记录本身保持未知。
@@ -1028,11 +1015,11 @@ final class ContentGenerationService
         return collect($ids)->filter(fn ($id): bool => is_int($id) && $id > 0)->unique()->values()->all();
     }
 
-    /** 全书执行次数只记账。本次还需要发出请求时才允许启动或继续。 */
+    /** 全书执行次数和本章请求次数都只记账。本次还需要发出请求时才允许启动或继续。 */
     private function authorizeExecution(Novel $novel, int $needed, ?int $requested, ChapterGenerationRun $run, string $reason): void
     {
         if ($needed < 1) {
-            throw new InvalidArgumentException('本运行请求额度已用完，不能继续发送请求。');
+            throw new InvalidArgumentException('本次没有需要发送的请求。');
         }
     }
 

@@ -342,13 +342,13 @@ class ChapterContentWorkbenchViewTest extends TestCase
 
         // 排队中的运行在状态标签里直接写出步骤。
         $html = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('待处理：正文生成')
-            ->assertSee('请求与费用记录')->assertSee('本轮已领用 2 / 5 次 · 提交准备 0 / 2 次')->html();
+            ->assertSee('请求与费用记录')->assertSee('本轮已领用 2 次 · 提交准备 0 / 2 次')->html();
         // 请求字段只出现在记录区块之后。
-        $this->assertGreaterThan(strpos($html, '请求与费用记录'), strpos($html, '已领用 / 请求上限'));
+        $this->assertGreaterThan(strpos($html, '请求与费用记录'), strpos($html, '已领用请求'));
         $this->assertGreaterThan(strpos($html, '请求与费用记录'), strpos($html, '冻结模型'));
     }
 
-    /** 恢复弹窗勾选整章重写后请求上限默认值随之提高，取消后回到定点修订的默认次数；修复方式按运行实际起始步骤显示。 */
+    /** 恢复弹窗不再询问请求次数；修复方式按运行实际起始步骤显示。 */
     public function test_recovery_rewrite_raises_default_limit_and_mode_label_is_accurate(): void
     {
         $run = $this->createRun();
@@ -357,12 +357,10 @@ class ChapterContentWorkbenchViewTest extends TestCase
         $run->update(['status' => 'paused', 'stop_reason' => 'invalid_schema']);
         $run->chapter->novel->update(['status' => 'paused']);
 
-        $page = Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('首次生成')
-            ->mountAction('recoverContent')->assertSet('mountedActions.0.data.request_limit', 7)
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])->assertSee('首次生成')
+            ->mountAction('recoverContent')
             ->assertSet('mountedActions.0.data.reason', '响应结构或引用证据无效，原始响应已保留')
-            ->set('mountedActions.0.data.rewrite', true);
-        $this->assertGreaterThanOrEqual(8, $page->get('mountedActions.0.data.request_limit'));
-        $page->set('mountedActions.0.data.rewrite', false)->assertSet('mountedActions.0.data.request_limit', 7);
+            ->assertDontSee('本次请求总上限');
 
         ChapterGenerationRun::factory()->create(['chapter_id' => $run->chapter_id, 'parent_run_id' => $run->id,
             'config' => [...$run->config, 'initial_step' => 'draft'], 'snapshot' => [...$run->snapshot, 'recovery' => ['source_version_id' => $version->id]]]);
@@ -400,7 +398,7 @@ class ChapterContentWorkbenchViewTest extends TestCase
 
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
             ->assertSee('模型返回的结构或证据引用无效。字段缺失或包含额外字段：多了character_budget')
-            ->assertSee('可点本页右上角「追加额度继续生成」')
+            ->assertSee('可点本页右上角「继续生成」')
             ->assertDontSee('可在本页右上角恢复')
             ->assertDontSee('右上角右上角')
             ->assertSee('响应结构或引用证据无效，原始响应已保留。字段缺失或包含额外字段：多了character_budget')
@@ -430,8 +428,8 @@ class ChapterContentWorkbenchViewTest extends TestCase
         Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
             ->assertSee('推进修订次数已用完（已修订 1/1 次）')
             ->assertSee('检查未通过：推进点未完成：灶上的事没有推进；连贯性：同一动作写了两遍')
-            ->assertSee('可点本页右上角「追加额度继续生成」')
-            ->assertSee('追加额度继续生成')
+            ->assertSee('可点本页右上角「继续生成」')
+            ->assertSee('继续生成')
             ->assertDontSee('可在本页右上角恢复')
             ->assertActionVisible('recoverContent');
     }

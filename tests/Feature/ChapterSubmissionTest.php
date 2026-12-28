@@ -819,7 +819,7 @@ class ChapterSubmissionTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $parent = ChapterGenerationRun::where('chapter_id', $run->chapter_id)->latest('id')->firstOrFail();
         $page = Livewire::test(ViewChapterContent::class, ['record' => $run->novel_id])->assertActionVisible('reviseFromReview')
-            ->mountAction('reviseFromReview')->assertActionDataSet(['request_limit' => 7])
+            ->mountAction('reviseFromReview')
             ->setActionData(['accept_request' => true])->callMountedAction()->assertHasNoActionErrors()->assertNotNotified('首章操作未执行');
         $child = ChapterGenerationRun::where('parent_run_id', $parent->id)->sole();
         $this->assertSame(7, $child->request_limit);

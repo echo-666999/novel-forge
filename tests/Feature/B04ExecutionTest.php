@@ -392,7 +392,7 @@ class B04ExecutionTest extends TestCase
         return [['once', 'awaiting_review'], ['insufficient', 'retry_limit']];
     }
 
-    /** 关闭自动修订和较小授权预算都不能被默认的一次修订覆盖。 */
+    /** 关闭自动修订时检查不通过即停下；开启时继续修订到冻结次数，请求次数不再提前截停。 */
     #[DataProvider('limitedCases')]
     public function test_explicit_limits_are_honored(bool $configured, int $requested, int $expectedCap): void
     {
@@ -404,18 +404,18 @@ class B04ExecutionTest extends TestCase
         $this->drain();
         $this->assertSame('retry_limit', $run->fresh()->stop_reason);
         $this->assertSame($expectedCap, $run->request_limit);
-        $this->assertSame(0, $run->fresh()->retry_count);
+        $this->assertSame($configured ? 3 : 0, $run->fresh()->retry_count);
         $detail = app(NovelProgressQuery::class)->stoppedChapterDetail($run->fresh());
-        $this->assertStringContainsString($configured ? '本章剩余请求 0 次，再修订并复查需要 2 次' : '推进修订次数已用完（已修订 0/0 次）', $detail);
+        $this->assertStringContainsString($configured ? '推进修订次数已用完（已修订 3/3 次）' : '推进修订次数已用完（已修订 0/0 次）', $detail);
         $this->assertStringContainsString('检查未通过：推进点未完成：隔离推进判断', $detail);
         $this->assertSame($configured, app(GeneralSettings::class)->auto_revise_on_check_failure);
-        Http::assertSentCount(3);
+        Http::assertSentCount($configured ? 9 : 3);
     }
 
-    /** 原设置不改写，较小预算主动放弃修订。 */
+    /** 调用方传入的较小次数不再改写新运行记下的数字，也不提前截停生成。 */
     public static function limitedCases(): array
     {
-        return [[false, 3, 3], [true, 3, 3]];
+        return [[false, 3, 3], [true, 3, 9]];
     }
 
     /** 写作说明在首次默认路径即进入质量门禁，不必先走旧恢复链。 */
@@ -1125,21 +1125,15 @@ class B04ExecutionTest extends TestCase
         $this->assertSame(1, $run->fresh()->retry_count);
     }
 
-    /** 恢复修订默认带上三次修订和一次格式补发；上限超过该范围被拒绝。 */
+    /** 恢复修订默认带上三次修订和一次格式补发；传入的次数不再拦截恢复。 */
     public function test_recovery_revision_has_quota_for_one_retry(): void
     {
         $run = $this->start();
         $this->drain();
         $service = app(ContentGenerationService::class);
         $service->recordReading($run->id, User::firstOrFail(), false, ['隔离意见：第一段动作交代不清']);
-        try {
-            $service->recover($run->id, User::firstOrFail(), '超出补发额度', 8);
-            $this->fail('修订上限8应被拒绝');
-        } catch (InvalidArgumentException $exception) {
-            $this->assertStringContainsString('请求上限只能是2到7', $exception->getMessage());
-        }
         $this->scenario = 'meta_unaddressed_once';
-        $next = $service->recover($run->id, User::firstOrFail(), '恢复修订带补发额度');
+        $next = $service->recover($run->id, User::firstOrFail(), '恢复修订带补发额度', 8);
         $this->assertSame(7, $next->request_limit);
         $this->drain();
         $revisions = NovelStage::where('input->run_id', $next->id)->where('input->step', 'revise')->orderBy('id')->get();
@@ -1487,7 +1481,7 @@ class B04ExecutionTest extends TestCase
         Http::assertNothingSent();
     }
 
-    /** 旧不限次数开关、过大请求预算及未说明原因均不能发送HTTP。 */
+    /** 旧不限次数开关仍不能发送HTTP；传入的请求次数不再拦截恢复。 */
     public function test_cli_and_retired_interfaces_cannot_expand_authorization(): void
     {
         $run = $this->start(false);
@@ -1496,8 +1490,8 @@ class B04ExecutionTest extends TestCase
         $this->assertFalse(method_exists(ContentGenerationService::class, 'recoverLength'));
         $this->assertFalse(method_exists(ContentGenerationService::class, 'recoverWithParagraphBudget'));
         Http::assertSentCount(2);
-        $this->expectException(InvalidArgumentException::class);
-        app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '范围修订不能给八次预算', 8);
+        $next = app(ContentGenerationService::class)->recover($run->id, User::firstOrFail(), '范围修订记下默认次数', 8);
+        $this->assertSame(7, $next->request_limit);
     }
 
     /** 模型、段落、来源和已保存检查均不可原地覆盖。 */
@@ -1519,8 +1513,12 @@ class B04ExecutionTest extends TestCase
     public function test_backend_uses_unified_flow_and_bounded_controls(): void
     {
         $novel = B04ContentTest::readyNovel();
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])
+            ->mountAction('generateFirstChapter')
+            ->assertMountedActionModalSee(['请求次数只记账，不拦截生成本章'])
+            ->assertDontSee('本章请求总上限');
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('generateFirstChapter', [
-            'request_limit' => 5, 'reason' => '隔离后台启动', 'accept_request' => true])->assertHasNoActionErrors();
+            'reason' => '隔离后台启动', 'accept_request' => true])->assertHasNoActionErrors();
         $this->drain();
         $run = ChapterGenerationRun::sole();
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertSee('记录全文核对')
@@ -1534,7 +1532,7 @@ class B04ExecutionTest extends TestCase
     {
         $novel = B04ContentTest::readyNovel();
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('generateFirstChapter', [
-            'request_limit' => 5, 'reason' => '隔离后台启动', 'accept_request' => true])->assertHasNoActionErrors();
+            'reason' => '隔离后台启动', 'accept_request' => true])->assertHasNoActionErrors();
         $this->drain();
         $run = ChapterGenerationRun::sole();
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])
@@ -1620,7 +1618,7 @@ class B04ExecutionTest extends TestCase
             '--model' => 'gpt-4.1', '--max-requests' => 4, '--reason' => '明确授权独立整章候选'])->assertSuccessful();
         $next = ChapterGenerationRun::latest('id')->firstOrFail();
         $this->assertSame('draft', $next->next_step);
-        $this->assertSame(4, $next->request_limit);
+        $this->assertSame(8, $next->request_limit);
         $this->drain();
         $this->assertSame('awaiting_review', $next->fresh()->stop_reason);
         $this->assertSame(2, $next->fresh()->requests_used);
@@ -1750,7 +1748,7 @@ class B04ExecutionTest extends TestCase
         $novel = B04ContentTest::readyNovel();
         DB::table('novel_outline_chapters')->where('chapter_number', 1)->update(['title' => '隔离篡改来源']);
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('generateFirstChapter', [
-            'request_limit' => 5, 'reason' => '来源无效应拒绝', 'accept_request' => true])->assertNotified('首章操作未执行');
+            'reason' => '来源无效应拒绝', 'accept_request' => true])->assertNotified('首章操作未执行');
         $this->assertSame(0, $novel->chapters()->count());
         Http::assertNothingSent();
     }

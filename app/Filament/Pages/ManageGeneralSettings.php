@@ -68,7 +68,7 @@ class ManageGeneralSettings extends SettingsPage
                     ->schema([
                         Toggle::make('auto_revise_on_check_failure')
                             ->label('推进检查不通过时自动修订')
-                            ->helperText('开启时，推进点或章末钩子不足会在同一运行内定点修订并复查，最多 3 次；每增加一次修订，每章请求上限增加 2 次。关闭时检查不通过即停下等你处理，也不能新建修订类恢复运行。在新运行创建时冻结。')
+                            ->helperText('开启时，推进点或章末钩子不足会在同一运行内定点修订并复查，最多 3 次。关闭时检查不通过即停下等你处理，也不能新建修订类恢复运行。在新运行创建时冻结。')
                             ->inline(false),
                         TextInput::make('request_margin_ratio')
                             ->label('请求余量')
@@ -76,7 +76,7 @@ class ManageGeneralSettings extends SettingsPage
                             ->step('0.05')
                             ->minValue(0)
                             ->maxValue(1)
-                            ->helperText('0～1。0.2 表示细纲、检查、设定等 4096 Token 的请求再留 20%，不超过该步骤原来的上限。章节请求额度同样至少留出这个比例的空位。')
+                            ->helperText('0～1。0.2 表示细纲、检查、设定等 4096 Token 的请求再留 20%，不超过该步骤原来的上限。')
                             ->required(),
                     ]),
                 Section::make('流程开关')

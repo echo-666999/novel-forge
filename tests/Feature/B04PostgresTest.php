@@ -114,7 +114,8 @@ class B04PostgresTest extends TestCase
         $this->rejects(fn () => ChapterGenerationRun::factory()->create(['chapter_id' => $a->chapter_id, 'outline_chapter_id' => ChapterGenerationRun::findOrFail($a->run_id)->outline_chapter_id, 'parent_run_id' => $a->run_id, 'source_version_id' => $a->id]), '23505');
         $this->rejects(fn () => DB::table('chapter_generation_runs')->where('id', $a->run_id)->update(['length_repair_count' => 3]), '23514');
         $this->rejects(fn () => DB::table('chapter_generation_runs')->where('id', $a->run_id)->update(['requests_used' => -1]), '23514');
-        $this->rejects(fn () => DB::table('chapter_generation_runs')->where('id', $a->run_id)->update(['requests_used' => 4, 'request_limit' => 3]), '23514');
+        DB::table('chapter_generation_runs')->where('id', $a->run_id)->update(['requests_used' => 4, 'request_limit' => 3]);
+        $this->assertSame(4, (int) DB::table('chapter_generation_runs')->where('id', $a->run_id)->value('requests_used'));
     }
 
     /** 外部请求开始前，另一连接已经看见领用与费用；重复消息不能再发送。 */
