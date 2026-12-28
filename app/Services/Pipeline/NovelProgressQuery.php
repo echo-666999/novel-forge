@@ -28,14 +28,6 @@ final class NovelProgressQuery
     public function for(Novel $novel): array
     {
         $result = $this->resolve($novel);
-        // 空闲且还要发模型请求时，执行次数用完会让下一步直接被拒绝，标题先说清需要追加上限。
-        $used = (int) $novel->execution_count;
-        $limit = (int) $novel->max_execution_count;
-        if (! $result['running'] && ! $result['manual'] && in_array($result['step'], ['outline', 'production'], true) && $used >= $limit) {
-            $result['headline'] .= '（执行次数已用完，需追加上限）';
-            $result['detail'] = '执行次数 '.$used.' / '.$limit.' 已用完，发出任何模型请求前都要先调高本书执行总上限：可在“生成第N章”弹窗里填写新的总上限，“继续自动生成”会按授权章数自动追加。'.$result['detail'];
-        }
-
         unset($result['manual']);
 
         return $result;
@@ -196,7 +188,7 @@ final class NovelProgressQuery
         $headline = match ($plan->stop_reason) {
             'batch_failed' => $what.'：'.($unknown ? '没有得到模型响应' : '没有通过'),
             'budget_exhausted' => $what.'：预算不足，请求没有发出',
-            'execution_limit' => '执行次数已用完，大纲停在第'.$plan->next_chapter.'章前',
+            'execution_limit' => '大纲停在第'.$plan->next_chapter.'章前，可以继续',
             'user_paused' => '大纲已暂停，下一批从第'.$plan->next_chapter.'章起',
             'queue_interrupted' => '大纲任务中断，先核查费用',
             'dispatch_unconfirmed' => '大纲投递没有确认，请先核查后再继续',
@@ -207,7 +199,7 @@ final class NovelProgressQuery
                 .' 点“继续大纲”只会重做「'.$what.'」，已完成的全书大纲和章纲不会重跑。'
                 .($unknown ? '上一次没有返回结果，可能已经计费，弹窗里要勾选“已核查未知调用”。' : ''),
             'budget_exhausted' => '补足预算或登记单价后，点“继续大纲”再发这一次。已完成的部分会保留。',
-            'execution_limit' => '在“继续大纲”里调高本书执行总上限，并填写原因。已完成的部分会保留。',
+            'execution_limit' => '点“继续大纲”从断点接着生成。已完成的部分会保留。',
             'user_paused' => '点“继续大纲”从断点接着生成。已完成的批次不会重跑。',
             'queue_interrupted' => '任务中断时结果未知。先看费用记录，再点“继续大纲”并勾选“已核查未知调用”。',
             'dispatch_unconfirmed' => '队列可能没有收到任务，也可能已经在跑。先看全书页的请求记录，确认没有进行中的请求后再点“继续大纲”。',

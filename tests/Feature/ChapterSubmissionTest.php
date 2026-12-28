@@ -378,8 +378,9 @@ class ChapterSubmissionTest extends TestCase
     {
         $this->scenario = 'unknown_entity';
         [$run, $operator] = self::prepared();
-        $this->expectExceptionMessage('EXECUTION_LIMIT_CONFIRMATION_REQUIRED');
-        app(ChapterSubmissionService::class)->prepare($run->version_id, $operator, 0, '缺少追加总额', dispatch: false, retryOf: $run->id);
+        $successor = app(ChapterSubmissionService::class)->prepare($run->version_id, $operator, 0, '后继不再确认全书上限', dispatch: false, retryOf: $run->id);
+        $this->assertSame($run->id, $successor->predecessor_id);
+        $this->assertSame(2, $successor->attempt);
     }
 
     /** 中间一轮评审失败时，后续提取仍收到最近的真实提取错误。 */
@@ -663,13 +664,13 @@ class ChapterSubmissionTest extends TestCase
         $this->actingAs($operator);
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionVisible('submitInOneStep')
-            ->mountAction('submitInOneStep')->assertMountedActionModalSee(['最多3次模型请求', '确认后上限调到 110'])
+            ->mountAction('submitInOneStep')->assertMountedActionModalSee(['最多3次模型请求'])
             ->setActionData(['auto_commit' => true, 'acknowledge' => true])->callMountedAction()->assertHasNoActionErrors()->assertNotNotified('操作未执行');
         $run = ChapterSubmissionRun::sole();
         $this->assertSame(3, $run->request_limit);
         $this->assertTrue($run->config['open_item_step']);
-        $this->assertSame(110, $novel->fresh()->max_execution_count);
-        $this->assertSame(110, $run->control_history[0]['new_execution_limit']);
+        $this->assertSame(108, $novel->fresh()->max_execution_count);
+        $this->assertSame(108, $run->control_history[0]['new_execution_limit']);
     }
 
     /** 无新实体、有新实体待批准、评审未通过三种结果。

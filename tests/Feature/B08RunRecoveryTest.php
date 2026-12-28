@@ -65,7 +65,7 @@ class B08RunRecoveryTest extends TestCase
         $failed = $novel->stages()->where('status', 'failed')->sole();
         $before = $failed->getRawOriginal();
         Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->assertSuccessful()->assertSee('B08受控大纲失败')
-            ->assertSee('重跑 / 继续模拟')->callAction('resumeRun', data: ['limit' => 8, 'reason' => 'B08重跑验收'])->assertNotified('运行操作已受理');
+            ->assertSee('重跑 / 继续模拟')->callAction('resumeRun', data: ['reason' => 'B08重跑验收'])->assertNotified('运行操作已受理');
         Queue::assertPushed(RunNovelPipelineJob::class, 1);
         $this->assertSame(NovelStatus::Pending, $novel->fresh()->status);
         (new RunNovelPipelineJob($novel->id, true))->handle();
@@ -82,7 +82,7 @@ class B08RunRecoveryTest extends TestCase
         (new RunNovelPipelineJob($novel->id, true))->handle();
         $this->assertSame(0, $novel->stages()->count());
         $this->assertSame(0, $novel->fresh()->execution_count);
-        Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->callAction('resumeRun', data: ['limit' => 6, 'reason' => '继续验收']);
+        Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->callAction('resumeRun', data: ['reason' => '继续验收']);
         (new RunNovelPipelineJob($novel->id, true))->handle();
         $this->assertSame(NovelStatus::Completed, $novel->fresh()->status);
         $this->assertCount(2, $novel->fresh()->run_control_history);
@@ -108,13 +108,12 @@ class B08RunRecoveryTest extends TestCase
         $this->assertSame(NovelStatus::Paused, $novel->fresh()->status);
     }
 
-    /** 额度不足和过期重复恢复都明确拒绝，不增加队列消息或覆盖历史。 */
+    /** 已用次数达到旧记录上限时仍可恢复；重复恢复明确拒绝。 */
     public function test_limits_and_duplicate_resume_are_rejected(): void
     {
         $novel = Novel::factory()->create(['status' => NovelStatus::Paused, 'execution_count' => 5, 'max_execution_count' => 5]);
-        Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->callAction('resumeRun', data: ['limit' => 5, 'reason' => '额度不足'])->assertNotified('运行操作未执行');
-        Queue::assertNothingPushed();
-        app(RunControlService::class)->resumeSimulation($novel->id, auth()->user(), 6, '授权增加一次');
+        Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->callAction('resumeRun', data: ['reason' => '继续模拟'])->assertNotified('运行操作已受理');
+        Queue::assertPushed(RunNovelPipelineJob::class, 1);
         $this->expectExceptionMessage('仅空闲且暂停或失败的模拟流水线可以恢复。');
         app(RunControlService::class)->resumeSimulation($novel->id, auth()->user(), 6, '重复操作');
     }
@@ -152,7 +151,7 @@ class B08RunRecoveryTest extends TestCase
         $novel = Novel::factory()->create(['pause_requested' => true, 'execution_count' => 2, 'max_execution_count' => 8]);
 
         $html = Livewire::test(ViewNovelRun::class, ['record' => $novel->id])->assertSee('已请求暂停')->assertDontSee('暂停请求')
-            ->assertSee('设定 未执行 → 大纲 未执行')->assertSee('执行 2 / 8 · 阶段尝试 0 次')->assertSee('前往')->html();
+            ->assertSee('设定 未执行 → 大纲 未执行')->assertSee('执行 2 次 · 阶段尝试 0 次')->assertSee('前往')->html();
         $this->assertGreaterThan(strpos($html, '请求与费用记录'), strpos($html, '未开始'));
         $this->assertStringNotContainsString('执行次数 / 上限', $html);
         $this->assertStringNotContainsString('运行控制记录', $html);

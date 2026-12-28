@@ -40,20 +40,17 @@ final class RunControlService
         });
     }
 
-    /** 模拟恢复只入队，不在后台请求中同步执行；真实模式必须走对应专用服务。 */
+    /** 模拟恢复只入队，不在后台请求中同步执行；真实模式必须走对应专用服务。$limit 仅为兼容旧入口，不再改写全书上限。 */
     public function resumeSimulation(int $novelId, User $operator, int $limit, string $reason): void
     {
         ContentSchema::text($reason);
-        $novel = DB::transaction(function () use ($novelId, $operator, $limit, $reason): Novel {
+        $novel = DB::transaction(function () use ($novelId, $operator, $reason): Novel {
             $novel = Novel::lockForUpdate()->findOrFail($novelId);
             if ($novel->generation_mode !== GenerationMode::Simulation || ! in_array($novel->status, [NovelStatus::Paused, NovelStatus::Error], true)
                 || $novel->chapters()->exists() || $novel->stages()->where('status', 'running')->exists()) {
                 throw new InvalidArgumentException('仅空闲且暂停或失败的模拟流水线可以恢复。');
             }
-            if ($limit < $novel->max_execution_count || $limit <= $novel->execution_count || $limit > 2147483647) {
-                throw new InvalidArgumentException('上限不能降低，且必须大于已执行次数。');
-            }
-            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'max_execution_count' => $limit,
+            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false,
                 'run_control_history' => [...($novel->run_control_history ?? []), $this->entry('resume', $operator, $reason)]]);
 
             return $novel;

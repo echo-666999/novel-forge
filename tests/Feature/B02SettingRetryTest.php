@@ -110,15 +110,15 @@ class B02SettingRetryTest extends TestCase
         Queue::assertPushed(RunSettingJob::class, 1);
     }
 
-    /** 最后一次额度失败应暂停，显式重试也不能越过硬上限。 */
+    /** 记录上限用尽后设定失败仍可显式重试。 */
     public function test_failed_last_allowance_cannot_be_retried(): void
     {
         app(GeneralSettings::class)->max_execution_count = 1;
         [$novel] = $this->failedNovel();
-        $this->assertSame(NovelStatus::Paused, $novel->status);
+        $this->assertSame(NovelStatus::Error, $novel->status);
         Queue::fake();
-        $this->artisan('app:retry-setting', ['novel' => $novel->id])->assertExitCode(1)->expectsOutputToContain('上限');
-        Queue::assertNothingPushed();
+        $this->artisan('app:retry-setting', ['novel' => $novel->id])->assertExitCode(0);
+        Queue::assertPushed(RunSettingJob::class, 1);
         Http::assertSentCount(1);
     }
 

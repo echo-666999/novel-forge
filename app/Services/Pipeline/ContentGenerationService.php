@@ -35,7 +35,7 @@ final class ContentGenerationService
     /** 开启自动修订时，同一运行最多定点修订的次数。旧设置「每章最大重试次数」的默认值就是 3。 */
     public const AUTO_REVISIONS = 3;
 
-    /** 创建前冻结参数；仅本次明确确认才允许增加小说总额度。 */
+    /** 创建前冻结参数；全书执行次数只记账，不拦截本章请求。 */
     public function start(Novel $reference, User $author, int $maxOutputTokens = 8192, ?int $requestLimit = null, string $reason = '首章有限生成与检查', ?int $executionLimit = null, ?string $modelOverride = null, int $chapterNumber = 1, bool $confirmUnknown = false): ChapterGenerationRun
     {
         $this->outsideTransaction();
@@ -496,7 +496,7 @@ final class ContentGenerationService
     public const MANUAL_SUBMIT_REQUESTS = 3;
 
     /** 人工修改一步到位：保存为新候选并开始推进检查；检查通过后按作者授权记录全文核对，再评审、提取并在通过时正式提交。
-     * 任一关没过就停下，问题回到人工编辑页；最多 3 次请求，本书执行上限按需自动调到够用。
+     * 任一关没过就停下，问题回到人工编辑页；最多 3 次请求。
      */
     public function saveManualAndSubmit(int $novelId, int $versionId, User $author, int $draftRevision, string $reason): ChapterGenerationRun
     {
@@ -632,8 +632,8 @@ final class ContentGenerationService
             }
             $this->assertIdle($novel, true);
             // 采用已保存响应不计请求；之后的推进检查仍需一次请求与执行额度。
-            if ($run->requests_used >= $run->request_limit || $novel->execution_count >= $novel->max_execution_count) {
-                throw new InvalidArgumentException('采用后还需一次推进检查，但本运行请求额度或小说执行次数已用完');
+            if ($run->requests_used >= $run->request_limit) {
+                throw new InvalidArgumentException('采用后还需一次推进检查，但本运行请求额度已用完');
             }
             $found = app(ContentExecutionService::class)->revalidatableRevision($run);
             if ($found['entry'] === null) {
@@ -1028,16 +1028,11 @@ final class ContentGenerationService
         return collect($ids)->filter(fn ($id): bool => is_int($id) && $id > 0)->unique()->values()->all();
     }
 
-    /** 小说总额度只在用户明确提供新值时调整，并留下审计。 */
+    /** 全书执行次数只记账。本次还需要发出请求时才允许启动或继续。 */
     private function authorizeExecution(Novel $novel, int $needed, ?int $requested, ChapterGenerationRun $run, string $reason): void
     {
-        $limit = $requested ?? $novel->max_execution_count;
-        if ($needed < 1 || $limit < $novel->max_execution_count || $limit < $novel->execution_count + $needed || $limit > 2147483647) {
-            throw new InvalidArgumentException('小说剩余总额度不足：本次最多需要 '.$needed.' 次请求，已用 '.$novel->execution_count.' / 上限 '.$novel->max_execution_count.'，请把本小说执行总上限至少调到 '.max($novel->max_execution_count, $novel->execution_count + $needed).'。');
-        }
-        if ($limit !== $novel->max_execution_count) {
-            $run->update(['control_history' => [...$run->control_history, ['action' => 'execution_limit', 'old' => $novel->max_execution_count, 'new' => $limit, 'reason' => $reason, 'at' => now()->toIso8601String()]]]);
-            $novel->update(['max_execution_count' => $limit]);
+        if ($needed < 1) {
+            throw new InvalidArgumentException('本运行请求额度已用完，不能继续发送请求。');
         }
     }
 

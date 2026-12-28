@@ -352,11 +352,12 @@ class C07RevisionWorkbenchTest extends B04ExecutionTest
         app(ContentGenerationService::class)->recordReading($parent->id, User::firstOrFail(), true, ['原候选已核对']);
         $novel = $parent->chapter->novel->fresh();
         $novel->update(['max_execution_count' => $novel->execution_count + 2]);
+        $before = $novel->fresh()->max_execution_count;
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])
             ->mountAction('reviseIssues')
             ->setActionData(['issues' => '人物口吻不一致：请把首段对白改为克制的表达。', 'accept_request' => true])
             ->callMountedAction()->assertHasNoActionErrors();
-        $this->assertSame($novel->execution_count + 3, $novel->fresh()->max_execution_count);
+        $this->assertSame($before, $novel->fresh()->max_execution_count);
         $this->assertNotSame($parent->id, ChapterGenerationRun::latest('id')->firstOrFail()->id);
     }
 

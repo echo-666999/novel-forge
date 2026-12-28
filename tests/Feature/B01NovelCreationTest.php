@@ -258,12 +258,12 @@ class B01NovelCreationTest extends TestCase
         Livewire::test(ViewNovel::class, ['record' => $novel->id])
             ->assertSee('已完成 0 / 20 章')->assertSee('每章 2000～3000 字')->assertDontSee('预算正常')
             // 请求与费用统一收进底部记录区块，标题描述给出一行摘要。
-            ->assertSee('请求与费用记录')->assertSee('真实请求 0 次 · 执行 3 / 10')->assertDontSee('预算、费用与执行次数')->assertDontSee('设定执行记录')
+            ->assertSee('请求与费用记录')->assertSee('真实请求 0 次 · 执行 3 次')->assertDontSee('预算、费用与执行次数')->assertDontSee('设定执行记录')
             ->assertSee('第1章 缺口钥匙')->assertSee('生成中')->assertSee('去处理')
             ->assertDontSee('篇幅计划')->assertDontSee('运行状态');
     }
 
-    /** 执行次数快用完时顶部提醒；近期章节只列最近5章，阶段与创建时间不再单独占行。 */
+    /** 近期章节只列最近5章，阶段与创建时间不再单独占行。 */
     public function test_overview_warns_low_executions_and_keeps_recent_list_short(): void
     {
         $novel = Novel::factory()->create(['target_chapters' => 20, 'execution_count' => 64, 'max_execution_count' => 66]);
@@ -271,11 +271,9 @@ class B01NovelCreationTest extends TestCase
             Chapter::factory()->create(['novel_id' => $novel->id, 'number' => $number, 'title' => '章名'.$number]);
         }
 
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertSee('执行次数仅剩 2 次（64 / 66）')
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertDontSee('执行次数仅剩')
             ->assertSee('第6章 章名6')->assertSee('第2章 章名2')->assertDontSee('第1章 章名1')
             ->assertSee('作品概要')->assertDontSee('当前阶段：')->assertDontSee('创建于');
-        $novel->update(['execution_count' => 10]);
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertDontSee('执行次数仅剩');
     }
 
     /** 有金额未知的真实请求时顶部出现提醒标签，带筛选直达费用明细；低频操作收进“更多”菜单。 */

@@ -88,55 +88,43 @@ class A05PipelineTest extends TestCase
         $this->assertSame(['setting', 'outline', 'content', 'polish', 'export'], $novel->stages()->orderBy('id')->get()->map(fn (NovelStage $stage) => $stage->stage->value)->all());
     }
 
-    /** 默认上限五在导出前暂停，重复普通调用不改变暂停状态和计数。 */
+    /** 默认记录上限不再拦住导出，六阶段一次跑完。 */
     public function test_default_limit_pauses_before_export_and_requires_explicit_resume(): void
     {
         $novel = Novel::factory()->create();
         $pipeline = app(NovelPipelineService::class);
         $result = $pipeline->run($novel, true);
-        $this->assertSame(NovelStatus::Paused, $result->status);
-        $this->assertSame(Stage::Export, $result->currentStage);
-        $this->assertSame('execution_limit', $result->reason);
-        $this->assertSame(5, $novel->stages()->count());
-        $this->assertSame('83.33', $result->progress);
-        $this->assertSame('execution_limit', $pipeline->run($novel)->reason);
-        $this->assertSame('execution_limit', $pipeline->resume($novel)->reason);
-        $novel->update(['max_execution_count' => 6]);
-        $this->assertSame('resume_required', $pipeline->run($novel)->reason);
-        $completed = $pipeline->resume($novel);
-        $this->assertSame(NovelStatus::Completed, $completed->status);
-        $this->assertSame(6, $completed->executionCount);
+        $this->assertSame(NovelStatus::Completed, $result->status);
+        $this->assertSame('completed', $result->reason);
         $this->assertSame(6, $novel->stages()->count());
+        $this->assertSame(6, $result->executionCount);
+        $this->assertSame('already_completed', $pipeline->run($novel)->reason);
         $this->assertSame(1, $novel->stages()->where('stage', 'setting')->count());
     }
 
-    /** 一次额度只执行设定；恢复沿用已冻结细纲，不读取变化后的全局开关。 */
+    /** 记录上限为一次时仍跑完全部阶段，并沿用已冻结细纲。 */
     public function test_limit_one_and_changed_settings_do_not_change_frozen_stage_order(): void
     {
         $novel = Novel::factory()->create(['max_execution_count' => 1]);
         $pipeline = app(NovelPipelineService::class);
-        $result = $pipeline->run($novel, true);
-        $this->assertSame(Stage::Outline, $result->currentStage);
-        $this->assertSame(1, $result->executionCount);
         $settings = app(GeneralSettings::class);
         $settings->enable_fine_outline = false;
         $settings->save();
-        $novel->update(['max_execution_count' => 6]);
-        $result = $pipeline->resume($novel);
+        $result = $pipeline->run($novel, true);
         $this->assertSame(NovelStatus::Completed, $result->status);
         $this->assertSame(1, $novel->stages()->where('stage', 'fine_outline')->count());
         $this->assertSame(6, $result->executionCount);
     }
 
-    /** 已经用完额度时不领用新尝试，也不让过期模型实例的次数覆盖数据库。 */
+    /** 已用次数达到旧记录上限时仍领用下一阶段，过期模型实例不能覆盖数据库次数。 */
     public function test_exhausted_limit_and_stale_model_cannot_allocate_extra_attempts(): void
     {
         $novel = Novel::factory()->create(['max_execution_count' => 1]);
         Novel::query()->whereKey($novel->id)->update(['execution_count' => 1]);
         $result = app(NovelPipelineService::class)->run($novel);
-        $this->assertSame(NovelStatus::Paused, $result->status);
-        $this->assertSame(1, $result->executionCount);
-        $this->assertSame(0, $novel->stages()->count());
+        $this->assertSame(NovelStatus::Completed, $result->status);
+        $this->assertSame(7, $result->executionCount);
+        $this->assertSame(6, $novel->stages()->count());
     }
 
     /** 失败局部停留，显式恢复仅新增本阶段第二次尝试，不清零累计次数。 */
@@ -170,7 +158,7 @@ class A05PipelineTest extends TestCase
         $this->assertSame([1, 2], $novel->stages()->where('stage', 'outline')->orderBy('id')->pluck('execution_count')->all());
     }
 
-    /** 异常转换为安全失败说明，刚好用尽额度则暂停而非继续或重试。 */
+    /** 异常转换为安全失败说明，失败后停下而不自动重试。 */
     public function test_exception_at_limit_pauses_and_does_not_store_exception_message(): void
     {
         $executor = Mockery::mock(StageExecutorInterface::class);
@@ -178,7 +166,7 @@ class A05PipelineTest extends TestCase
         $this->app->instance(StageExecutorInterface::class, $executor);
         $novel = Novel::factory()->create(['max_execution_count' => 1]);
         $result = app(NovelPipelineService::class)->run($novel);
-        $this->assertSame(NovelStatus::Paused, $result->status);
+        $this->assertSame(NovelStatus::Error, $result->status);
         $stage = $novel->stages()->sole();
         $this->assertSame(StageStatus::Failed, $stage->status);
         $this->assertStringContainsString('RuntimeException', $stage->error_message);
@@ -273,11 +261,11 @@ class A05PipelineTest extends TestCase
     public function test_command_exit_codes_and_synthetic_record_boundary(): void
     {
         $this->artisan('app:verify-novel-pipeline', ['--max-execution-count' => '6', '--json' => true])->assertExitCode(0)->expectsOutputToContain('completed');
-        // 不传上限时沿用通用设置的新书执行次数上限；设为5次时第六阶段前暂停。
+        // 不传上限时仍写入通用设置的记录值；记录值为5时六阶段照常完成。
         $settings = app(GeneralSettings::class);
         $settings->max_execution_count = 5;
         $settings->save();
-        $this->artisan('app:verify-novel-pipeline', ['--json' => true])->assertExitCode(2)->expectsOutputToContain('execution_limit');
+        $this->artisan('app:verify-novel-pipeline', ['--json' => true])->assertExitCode(0)->expectsOutputToContain('completed');
         $this->artisan('app:verify-novel-pipeline', ['--disable-fine-outline' => true])->assertExitCode(0);
         $this->artisan('app:verify-novel-pipeline', ['--max-execution-count' => '0'])->assertExitCode(1);
         $this->assertSame(3, Novel::query()->count());

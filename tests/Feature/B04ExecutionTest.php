@@ -1479,15 +1479,11 @@ class B04ExecutionTest extends TestCase
     public function test_execution_increase_is_explicit_and_audited(): void
     {
         $novel = B04ContentTest::readyNovel(limit: 5);
-        try {
-            app(ContentGenerationService::class)->start($novel, User::firstOrFail());
-            $this->fail('剩余额度不足却启动');
-        } catch (InvalidArgumentException) {
-            $this->assertSame(0, $novel->chapters()->count());
-        }
-        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), executionLimit: 11);
-        $this->assertSame(11, $novel->fresh()->max_execution_count);
-        $this->assertSame('execution_limit', $run->control_history[1]['action']);
+        $before = $novel->max_execution_count;
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $this->assertSame($before, $novel->fresh()->max_execution_count);
+        $this->assertSame(1, $novel->chapters()->count());
+        $this->assertSame('pending', $run->status);
         Http::assertNothingSent();
     }
 
@@ -1697,9 +1693,6 @@ class B04ExecutionTest extends TestCase
         $fine = $run->fresh()->fine_stage_id;
         $novel = $run->chapter->novel;
         $novel->update(['max_execution_count' => $novel->fresh()->execution_count]);
-        $this->drain();
-        $this->assertSame('execution_limit', $run->fresh()->stop_reason);
-        app(ContentGenerationService::class)->continue($run->id, executionLimit: 11, reason: '明确补足原授权剩余总额度');
         $this->drain();
         $this->assertSame('awaiting_review', $run->fresh()->stop_reason);
         $this->assertSame($fine, $run->fresh()->fine_stage_id);

@@ -92,13 +92,15 @@ class A05PostgresTest extends TestCase
         $novel = Novel::factory()->create(['max_execution_count' => 1]);
         $peerResult = null;
         $executor = Mockery::mock(StageExecutorInterface::class);
-        $executor->shouldReceive('execute')->once()->andReturnUsing(function (Novel $snapshot, NovelStage $stage) use (&$peerResult): StageResult {
+        $executor->shouldReceive('execute')->andReturnUsing(function (Novel $snapshot, NovelStage $stage) use (&$peerResult): StageResult {
             $this->assertSame(0, $snapshot->getConnection()->transactionLevel());
-            $peer = Novel::on('a05_peer')->findOrFail($snapshot->id);
-            $this->assertSame(NovelStatus::Running, $peer->status);
-            $this->assertSame(1, $peer->execution_count);
-            $this->assertSame(StageStatus::Running, $peer->stages()->sole()->status);
-            $peerResult = app(NovelPipelineService::class)->run($peer);
+            if ($peerResult === null) {
+                $peer = Novel::on('a05_peer')->findOrFail($snapshot->id);
+                $this->assertSame(NovelStatus::Running, $peer->status);
+                $this->assertSame(1, $peer->execution_count);
+                $this->assertSame(StageStatus::Running, $peer->stages()->sole()->status);
+                $peerResult = app(NovelPipelineService::class)->run($peer);
+            }
 
             return (new FakeStageExecutor)->execute($snapshot, $stage);
         });
@@ -106,23 +108,22 @@ class A05PostgresTest extends TestCase
         $result = app(NovelPipelineService::class)->run($novel, true);
         $this->assertInstanceOf(PipelineResult::class, $peerResult);
         $this->assertSame('busy', $peerResult->reason);
-        $this->assertSame(NovelStatus::Paused, $result->status);
-        $this->assertSame(1, $novel->stages()->count());
-        $this->assertSame(1, $novel->fresh()->execution_count);
+        $this->assertSame(NovelStatus::Completed, $result->status);
+        $this->assertSame(6, $novel->stages()->count());
+        $this->assertSame(6, $novel->fresh()->execution_count);
     }
 
-    /** 暂停后提升额度并通过新连接恢复，不重复执行已完成阶段。 */
+    /** 完成后从另一连接再跑，不重复执行已完成阶段。 */
     public function test_resume_from_another_connection_preserves_completed_records(): void
     {
         config(['database.connections.a05_peer' => config('database.connections.pgsql')]);
         $novel = Novel::factory()->create(['max_execution_count' => 5]);
         $pipeline = app(NovelPipelineService::class);
-        $this->assertSame('execution_limit', $pipeline->run($novel, true)->reason);
+        $this->assertSame('completed', $pipeline->run($novel, true)->reason);
         $before = $novel->stages()->orderBy('id')->get()->map(fn (NovelStage $stage) => $stage->getRawOriginal())->all();
-        $novel->update(['max_execution_count' => 6]);
-        $result = $pipeline->resume(Novel::on('a05_peer')->findOrFail($novel->id));
+        $result = $pipeline->run(Novel::on('a05_peer')->findOrFail($novel->id));
         $this->assertSame(NovelStatus::Completed, $result->status);
         $this->assertSame(6, $result->executionCount);
-        $this->assertSame($before, $novel->stages()->orderBy('id')->limit(5)->get()->map(fn (NovelStage $stage) => $stage->getRawOriginal())->all());
+        $this->assertSame($before, $novel->stages()->orderBy('id')->get()->map(fn (NovelStage $stage) => $stage->getRawOriginal())->all());
     }
 }

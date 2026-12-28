@@ -34,9 +34,6 @@ final class RetrySettingService
             if ($novel->stages()->where('status', StageStatus::Running->value)->exists() || $novel->stages()->where('status', StageStatus::Completed->value)->exists()) {
                 throw new InvalidArgumentException('已有运行中或成功的阶段，拒绝重试');
             }
-            if ($novel->execution_count >= $novel->max_execution_count) {
-                throw new InvalidArgumentException('已达到执行次数上限，不能重试');
-            }
             $latest = $novel->stages()->latest('id')->first();
             if ($latest !== null && ($latest->stage !== Stage::Setting || $latest->status !== StageStatus::Failed)) {
                 throw new InvalidArgumentException('阶段历史不支持设定重试');

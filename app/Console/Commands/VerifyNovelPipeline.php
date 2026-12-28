@@ -21,7 +21,7 @@ use Throwable;
 
 /** 新建独立合成小说验证 A05；每次调用保留结果，不接管或删除既有小说。 */
 #[Signature('app:verify-novel-pipeline {--max-execution-count= : 本次合成小说的执行上限} {--disable-fine-outline : 本次空跑关闭细纲} {--json : 输出完整 JSON 结果} {--fail-stage= : 仅在本次新建模拟小说中制造指定阶段失败}')]
-#[Description('使用固定假数据验证阶段流转；完成退出0，额度暂停退出2，失败退出1')]
+#[Description('使用固定假数据验证阶段流转；完成退出0，失败退出1')]
 class VerifyNovelPipeline extends Command
 {
     /** 创建一条有明确标识的模拟小说，输出落库记录及停止原因。 */

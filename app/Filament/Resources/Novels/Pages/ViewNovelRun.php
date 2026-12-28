@@ -22,7 +22,6 @@ use Filament\Facades\Filament;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
-use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Concerns\InteractsWithRecord;
@@ -103,7 +102,7 @@ class ViewNovelRun extends Page implements HasTable
             Section::make('请求与费用记录')->collapsible()->collapsed()->compact()
                 ->description(fn (): string => implode(' · ', array_filter([
                     $this->automation() ? '本次运行真实请求 '.app(ProductionRunService::class)->requestCount($this->automation()).' 次' : null,
-                    '执行 '.$this->getRecord()->execution_count.' / '.$this->getRecord()->max_execution_count,
+                    '执行 '.$this->getRecord()->execution_count.' 次',
                     '阶段尝试 '.$this->getRecord()->stages()->count().' 次',
                 ])))
                 ->schema([
@@ -186,10 +185,10 @@ class ViewNovelRun extends Page implements HasTable
                 ->schema([Textarea::make('reason')->label('暂停原因')->required()])
                 ->action(fn (array $data) => $this->control(fn () => app(RunControlService::class)->pause($this->getRecord()->id, Filament::auth()->user(), $data['reason']))),
             Action::make('resumeRun')->label('重跑 / 继续模拟')->visible(fn (): bool => $this->getRecord()->generation_mode === GenerationMode::Simulation && in_array($this->getRecord()->status, [NovelStatus::Paused, NovelStatus::Error], true))
-                ->schema([TextInput::make('limit')->label('执行总上限')->integer()->minValue(1)->maxValue(2147483647)->default(fn (): int => $this->getRecord()->max_execution_count)->required(), Textarea::make('reason')->label('恢复原因')->required()])
-                ->action(fn (array $data) => $this->control(fn () => app(RunControlService::class)->resumeSimulation($this->getRecord()->id, Filament::auth()->user(), (int) $data['limit'], $data['reason']))),
+                ->schema([Textarea::make('reason')->label('恢复原因')->required()])
+                ->action(fn (array $data) => $this->control(fn () => app(RunControlService::class)->resumeSimulation($this->getRecord()->id, Filament::auth()->user(), $this->getRecord()->max_execution_count, $data['reason']))),
             Action::make('retrySetting')->label('重跑设定')->visible(fn (): bool => $this->automation() === null && $this->getRecord()->generation_mode === GenerationMode::SettingReal && in_array($this->getRecord()->status, [NovelStatus::Paused, NovelStatus::Error], true) && ! $this->getRecord()->stages()->whereIn('status', ['running', 'completed'])->exists())
-                ->modalDescription('按原冻结参数创建新尝试，保留旧结果和费用；将调用真实模型。执行上限不自动增加。')
+                ->modalDescription('按原冻结参数创建新尝试，保留旧结果和费用；将调用真实模型。')
                 ->schema([Checkbox::make('accept_request')->label('确认发送真实请求并产生费用')->accepted(), Checkbox::make('confirm_unknown')->label('已核查未知请求，接受可能重复计费')->default(false)])
                 ->action(fn (array $data) => $this->control(function () use ($data): void {
                     $result = app(RetrySettingService::class)->retry($this->getRecord()->id, (bool) ($data['confirm_unknown'] ?? false));

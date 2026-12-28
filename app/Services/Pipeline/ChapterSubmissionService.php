@@ -175,7 +175,7 @@ final class ChapterSubmissionService
             throw new InvalidArgumentException('STATE_INVALID');
         }
         $version = ChapterVersion::findOrFail($versionId);
-        [$run, $created] = DB::transaction(function () use ($version, $operator, $expectedState, $reason, $executionLimit, $retryOf, $modelOverride, $autoCommit): array {
+        [$run, $created] = DB::transaction(function () use ($version, $operator, $expectedState, $reason, $retryOf, $modelOverride, $autoCommit): array {
             $novel = Novel::lockForUpdate()->findOrFail($version->chapter->novel_id);
             $predecessor = null;
             if ($retryOf !== null) {
@@ -183,9 +183,6 @@ final class ChapterSubmissionService
                 if ($predecessor->version_id !== $version->id || $predecessor->expected_state_version !== $expectedState
                     || ! app(BookAuthorship::class)->allows($version->chapter->novel_id, $operator, $predecessor->config['operator_id']) || $predecessor->status !== 'failed') {
                     throw new InvalidArgumentException('RETRY_SOURCE_INVALID');
-                }
-                if ($executionLimit === null) {
-                    throw new InvalidArgumentException('EXECUTION_LIMIT_CONFIRMATION_REQUIRED');
                 }
             }
             $existingQuery = ChapterSubmissionRun::where('version_id', $version->id)->where('expected_state_version', $expectedState);
@@ -234,10 +231,7 @@ final class ChapterSubmissionService
             // 冻结了待核台账的正文：台账单独请求，准备多一步、多一次请求。
             $ledger = array_key_exists('open_items', $snapshot['content_sources']);
             $requestLimit = $ledger ? 3 : 2;
-            $limit = $executionLimit ?? $novel->max_execution_count;
-            if ($limit < $novel->max_execution_count || $limit < $novel->execution_count + $requestLimit || $limit > 2147483647) {
-                throw new InvalidArgumentException('EXECUTION_LIMIT_CONFIRMATION_REQUIRED');
-            }
+            $limit = $novel->max_execution_count;
             $config = ['version' => SubmissionContract::VERSION, 'model' => $model, 'temperature' => 0, 'request_limit' => $requestLimit,
                 'operator_id' => $operator->id, 'reason' => $reason, 'protocol' => array_map(fn (string $step): string => hash('sha256', SubmissionContract::instructions($step)), array_combine(self::steps($ledger), self::steps($ledger)))];
             if ($ledger) {
@@ -269,8 +263,7 @@ final class ChapterSubmissionService
                 'expected_state_version' => $expectedState, 'snapshot' => $snapshot, 'config' => $config, 'input_hash' => PlanningJson::hash([$snapshot, $config]),
                 'status' => 'pending', 'step' => 'review', 'invocation_id' => (string) Str::uuid7(), 'requests_used' => 0, 'request_limit' => $requestLimit,
                 'control_history' => [['action' => 'authorize_preparation', 'operator_id' => $operator->id, 'reason' => $reason, 'request_limit' => $requestLimit,
-                    'old_execution_limit' => $novel->max_execution_count, 'new_execution_limit' => $limit, 'at' => now()->toIso8601String()]]]);
-            $novel->update(['max_execution_count' => $limit]);
+                    'old_execution_limit' => $limit, 'new_execution_limit' => $limit, 'at' => now()->toIso8601String()]]]);
 
             return [$run, true];
         });
@@ -397,7 +390,7 @@ final class ChapterSubmissionService
                 if ($issues !== []) {
                     throw new InvalidArgumentException('STRUCTURE_BLOCKED:'.implode(',', $issues));
                 }
-                if ($run->requests_used >= $run->request_limit || $novel->execution_count >= $novel->max_execution_count) {
+                if ($run->requests_used >= $run->request_limit) {
                     throw new InvalidArgumentException('REQUEST_BUDGET_EXHAUSTED');
                 }
                 if (CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()

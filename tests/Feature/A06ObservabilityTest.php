@@ -78,17 +78,21 @@ class A06ObservabilityTest extends TestCase
     {
         $output = ['文本' => str_repeat('完整中文片段', 1200), '人物' => [['姓名' => '归舟', '关系' => ['师徒', '同门']]]];
         $executor = Mockery::mock(StageExecutorInterface::class);
-        $executor->shouldReceive('execute')->once()->andReturnUsing(function (Novel $novel, NovelStage $stage) use ($output): StageResult {
-            $this->assertNull($stage->fresh()->duration_ms);
-            $this->assertNull($stage->fresh()->cost);
-            usleep(2000);
+        $executor->shouldReceive('execute')->andReturnUsing(function (Novel $novel, NovelStage $stage) use ($output): StageResult {
+            if ($stage->stage === Stage::Setting) {
+                $this->assertNull($stage->fresh()->duration_ms);
+                $this->assertNull($stage->fresh()->cost);
+                usleep(2000);
 
-            return StageResult::completed($output);
+                return StageResult::completed($output);
+            }
+
+            return (new FakeStageExecutor)->execute($novel, $stage);
         });
         $this->app->instance(StageExecutorInterface::class, $executor);
         $novel = Novel::factory()->create(['max_execution_count' => 1]);
         app(NovelPipelineService::class)->run($novel, true);
-        $stage = $novel->stages()->sole();
+        $stage = $novel->stages()->where('stage', Stage::Setting->value)->sole();
         $this->assertSame($output, $stage->output['data']);
         $this->assertSame('unknown', $stage->cost['billing_status']);
         $this->assertNull($stage->cost['actual_cost']);
@@ -156,17 +160,16 @@ class A06ObservabilityTest extends TestCase
         $this->assertSame(['先前结果' => true], $stage->output);
     }
 
-    /** 额度暂停后显式恢复只写新阶段，既有快照、费用与耗时保持原样。 */
+    /** 完成后重复调用不改写既有快照、费用与耗时。 */
     public function test_paused_pipeline_preserves_observations_when_resumed(): void
     {
         $novel = Novel::factory()->create();
         $pipeline = app(NovelPipelineService::class);
-        $this->assertSame('execution_limit', $pipeline->run($novel, true)->reason);
+        $this->assertSame('completed', $pipeline->run($novel, true)->reason);
         $before = $novel->stages()->orderBy('id')->get()->map->getRawOriginal()->all();
-        $novel->update(['max_execution_count' => 6]);
-        $this->assertSame(NovelStatus::Completed, $pipeline->resume($novel)->status);
-        $this->assertSame($before, $novel->stages()->orderBy('id')->limit(5)->get()->map->getRawOriginal()->all());
-        $this->assertSame(6, $novel->stages()->orderByDesc('id')->first()->input['execution']['max_execution_count']);
+        $this->assertSame('already_completed', $pipeline->run($novel)->reason);
+        $this->assertSame($before, $novel->stages()->orderBy('id')->get()->map->getRawOriginal()->all());
+        $this->assertSame(5, $novel->stages()->orderByDesc('id')->first()->input['execution']['max_execution_count']);
     }
 
     /** 命令完整读取中文及旧指标空值，查询前后的原始数据库记录一致。 */

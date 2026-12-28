@@ -49,11 +49,6 @@ class NovelInfolist
                                 ->state(fn (Novel $record): string => '已完成 '.$record->chapters_done.' / '.$record->target_chapters.' 章'.(filled($record->expected_words) ? ' · 约 '.$record->expected_words.' 字' : '')),
                             TextEntry::make('length_overview')->hiddenLabel()->badge()->grow(false)->color('gray')
                                 ->state(fn (Novel $record): string => filled($record->chapter_length_policy['min_characters'] ?? null) ? '每章 '.$record->chapter_length_policy['min_characters'].'～'.$record->chapter_length_policy['max_characters'].' 字' : '每章字数未设置'),
-                            // 执行次数快用完时生成会停下，提前提醒；平时只在底部记录里显示。
-                            TextEntry::make('execution_overview')->hiddenLabel()->badge()->grow(false)
-                                ->visible(fn (Novel $record): bool => self::executionsLeft($record) <= self::EXECUTION_WARNING)
-                                ->state(fn (Novel $record): string => self::executionsLeft($record) === 0 ? '执行次数已用完（'.$record->execution_count.' / '.$record->max_execution_count.'）' : '执行次数仅剩 '.self::executionsLeft($record).' 次（'.$record->execution_count.' / '.$record->max_execution_count.'）')
-                                ->color(fn (Novel $record): string => self::executionsLeft($record) === 0 ? 'danger' : 'warning'),
                             // 请求与费用默认收起，顶部只在需要处理时出现提醒标签。
                             TextEntry::make('budget_overview')->hiddenLabel()->badge()->grow(false)
                                 ->visible(fn (Novel $record): bool => in_array(app(NovelBudget::class)->summary($record)['state'], ['exhausted', 'warning'], true))
@@ -152,7 +147,7 @@ class NovelInfolist
                     ]),
                 // 请求、费用、预算与执行次数统一收起在页面底部，标题描述给出一行摘要。
                 Section::make('请求与费用记录')->collapsible()->collapsed()->compact()->columnSpanFull()
-                    ->description(fn (Novel $record): string => app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->forNovel($record->id)).' · 执行 '.$record->execution_count.' / '.$record->max_execution_count)
+                    ->description(fn (Novel $record): string => app(NovelCostSummary::class)->brief(app(NovelCostSummary::class)->forNovel($record->id)).' · 执行 '.$record->execution_count.' 次')
                     ->schema([
                         TextEntry::make('budget_summary')->label('预算')->state(fn (Novel $record): string => app(NovelBudget::class)->describe($record))
                             ->color(fn (Novel $record): ?string => match (app(NovelBudget::class)->summary($record)['state']) {
@@ -162,8 +157,8 @@ class NovelInfolist
                         // 按步骤选模型时分开看：每个步骤的模型与费用，正式稿修订等其余请求归入其他。
                         TextEntry::make('cost_by_step')->label('按步骤')->listWithLineBreaks()
                             ->state(fn (Novel $record): array => self::stageCosts($record)),
-                        TextEntry::make('execution_count')->label('执行次数 / 上限')
-                            ->formatStateUsing(fn (Novel $record): string => $record->execution_count.' / '.$record->max_execution_count),
+                        TextEntry::make('execution_count')->label('执行次数')
+                            ->formatStateUsing(fn (Novel $record): string => (string) $record->execution_count),
                         RepeatableEntry::make('setting_attempts')->label('设定请求')->visible(fn (Novel $record): bool => $record->generation_mode === GenerationMode::SettingReal)
                             ->state(fn (Novel $record): array => self::attempts($record))->placeholder('任务尚未领取，请稍后刷新。')->schema([
                                 TextEntry::make('line')->hiddenLabel(),
@@ -177,15 +172,6 @@ class NovelInfolist
 
     /** 近期章节显示条数。 */
     private const RECENT_CHAPTERS = 5;
-
-    /** 剩余执行次数不超过此值时在顶部提醒。 */
-    private const EXECUTION_WARNING = 5;
-
-    /** 剩余执行次数，不小于0。 */
-    private static function executionsLeft(Novel $novel): int
-    {
-        return max(0, (int) $novel->max_execution_count - (int) $novel->execution_count);
-    }
 
     /** 最新作者确认设定；模拟流程或尚未确认时为空。 */
     private static function latestConfirmation(Novel $novel): ?NovelSettingConfirmation

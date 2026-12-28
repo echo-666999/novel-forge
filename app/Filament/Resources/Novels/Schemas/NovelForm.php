@@ -291,7 +291,7 @@ class NovelForm
             $production[] = ['label' => '各步骤', 'value' => $stages];
         }
         $production[] = ['label' => '评审严格度', 'value' => (ReviewStrictness::tryFrom((string) $get('review_strictness')) ?? ReviewStrictness::Loose)->label()];
-        $production[] = ['label' => '预算', 'value' => filled($get('budget_amount')) ? $get('budget_amount').' '.(self::CURRENCIES[$get('budget_currency')] ?? $get('budget_currency')) : '未设（只受执行次数上限约束）'];
+        $production[] = ['label' => '预算', 'value' => filled($get('budget_amount')) ? $get('budget_amount').' '.(self::CURRENCIES[$get('budget_currency')] ?? $get('budget_currency')) : '未设（金额只记录，不阻断请求）'];
         $requests = match ($mode) {
             'auto_first' => [2 + $batches + 5, 2 + $batches + 7],
             'auto_ten' => [2 + $batches + 50, 2 + $batches + 70],

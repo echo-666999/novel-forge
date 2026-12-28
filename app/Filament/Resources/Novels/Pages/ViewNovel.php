@@ -72,10 +72,10 @@ class ViewNovel extends ViewRecord
     }
 
     /** 请求预算由已冻结的细纲开关和当前修订设置共同决定。 */
-    /** 单章生成只确认本章请求上限；本书执行总上限不足时按本章上限补足，不会调低。 */
+    /** 单章生成只确认本章请求上限。 */
     private function executionLimitFor(int $requestLimit): int
     {
-        return max($this->getRecord()->max_execution_count, $this->getRecord()->execution_count + $requestLimit);
+        return $this->getRecord()->execution_count + $requestLimit;
     }
 
     private function contentRequestCap(): int
@@ -118,10 +118,10 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => ProductionRun::activeFor($this->getRecord()->id) !== null),
             Action::make('generateFirstChapter')->label('生成第1章')->modalHeading('生成首章候选并独立检查推进')
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->usable()->exists() && ! $this->getRecord()->chapters()->exists())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结；本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。请求总上限以下方数值为准，当前默认'.$this->contentRequestCap().'次；开启自动修订时同一运行最多修订'.ContentGenerationService::AUTO_REVISIONS.'次，关闭时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成首章候选并做独立推进检查；经你批准后才成为正式稿。', '仅生成首章候选，不代表正式稿。'.$this->chapterModels().'，启动时冻结。启用细纲时依次调用细纲、正文、独立推进检查；细纲和检查各4096输出Token，正文按模型冻结为'.$this->chapterOutputTokens().'（推理与正文共用这一上限）。请求总上限以下方数值为准，当前默认'.$this->contentRequestCap().'次；开启自动修订时同一运行最多修订'.ContentGenerationService::AUTO_REVISIONS.'次，关闭时不修订。篇幅或分段未通过时，在请求总上限内逐场景修复，并为推进检查保留一次请求；技术失败或额度不足立即停止。通用设置保持不变，金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
-                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('本书执行总上限不足时，按本章请求总上限自动补足。')->integer()->minValue(1)->maxValue(2147483647)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
-                    Textarea::make('reason')->label('本次覆盖通用额度的原因')->default('首章2500至3500字，不修改通用设置')->required(),
+                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('只限制本章这一次运行的请求次数。')->integer()->minValue(1)->maxValue(2147483647)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
+                    Textarea::make('reason')->label('本次生成原因')->default('首章2500至3500字，不修改通用设置')->required(),
                     $this->unknownConfirmation(),
                     Checkbox::make('accept_request')->label('我确认按上述请求上限使用真实模型并产生费用；当前首章候选尚未获得正式稿批准。')->accepted(),
                 ])->action(function (array $data): void {
@@ -137,9 +137,9 @@ class ViewNovel extends ViewRecord
             // 手动逐章：已正式提交的下一章，连续性与额度校验由正文服务再次执行。
             Action::make('generateNextChapter')->label(fn (): string => '生成第'.($this->getRecord()->chapters_done + 1).'章')->modalHeading(fn (): string => '生成第'.($this->getRecord()->chapters_done + 1).'章候选并独立检查推进')
                 ->visible(fn (): bool => $this->canContinueWriting())
-                ->modalDescription(fn (): HtmlString => $this->briefing('生成第'.($this->getRecord()->chapters_done + 1).'章候选并做独立推进检查；通过评审并经你批准后才正式提交。', '仅生成候选，通过评审并由你批准后才正式提交。'.$this->chapterModels().'，启动时冻结；正文输出上限'.$this->chapterOutputTokens().'（推理与正文共用）。本小说剩余执行额度'.max(0, $this->getRecord()->max_execution_count - $this->getRecord()->execution_count).'次。金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
+                ->modalDescription(fn (): HtmlString => $this->briefing('生成第'.($this->getRecord()->chapters_done + 1).'章候选并做独立推进检查；通过评审并经你批准后才正式提交。', '仅生成候选，通过评审并由你批准后才正式提交。'.$this->chapterModels().'，启动时冻结；正文输出上限'.$this->chapterOutputTokens().'（推理与正文共用）。金额未知不代表免费。'.$this->forecast($this->chapterRequestFloor(), $this->contentRequestCap())))
                 ->schema([
-                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('本书执行总上限不足时，按本章请求总上限自动补足。')->integer()->minValue(1)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
+                    TextInput::make('request_limit')->label('本章请求总上限（含细纲、检查及修订）')->helperText('只限制本章这一次运行的请求次数。')->integer()->minValue(1)->maxValue(fn (): int => $this->contentRequestCap())->default(fn (): int => $this->contentRequestCap())->required(),
                     Textarea::make('reason')->label('本次生成原因')->default(fn (): string => '手动生成第'.($this->getRecord()->chapters_done + 1).'章')->required(),
                     $this->unknownConfirmation(),
                     Checkbox::make('accept_request')->label('我确认按上述请求上限使用真实模型并产生费用；候选尚未获得正式稿批准。')->accepted(),
@@ -264,13 +264,13 @@ class ViewNovel extends ViewRecord
             Action::make('generateOutline')->label('生成大纲')->modalHeading('启动真实大纲生成')
                 ->visible(fn (): bool => $this->canStartOutline())
                 ->modalDescription(fn (): HtmlString => $this->briefing(MasterOutline::frozen($this->getRecord()->generation_config)
-                    ? '先生成全书大纲与分卷（1次请求），你审阅分卷后点“继续大纲”，再按卷生成章节大纲（每批10章，先生成前两卷）；额度不足会暂停，不自动增加。'
-                    : '按每批10章生成章节大纲（新书首批5章），约'.OutlineGenerationService::batchCount($this->getRecord()->target_chapters).'批；额度不足会暂停，不自动增加。', $this->startDescription()))
+                    ? '先生成全书大纲与分卷（1次请求），你审阅分卷后点“继续大纲”，再按卷生成章节大纲（每批10章，先生成前两卷）。'
+                    : '按每批10章生成章节大纲（新书首批5章），约'.OutlineGenerationService::batchCount($this->getRecord()->target_chapters).'批。', $this->startDescription()))
                 ->schema([
                     Select::make('confirmation_id')->label('确认设定版本')->required()->native()
                         ->options(fn (): array => $this->getRecord()->settingConfirmations()->orderByDesc('id')->get()->mapWithKeys(fn ($confirmation): array => [$confirmation->id => '确认记录 #'.$confirmation->id.' · '.mb_substr($confirmation->content_hash, 0, 12)])->all())
                         ->default(fn (): ?int => $this->getRecord()->settingConfirmations()->max('id')),
-                    Checkbox::make('accept_request')->label('我确认按上述批次数和剩余额度调用真实模型，产生费用；失败即停。')->accepted(),
+                    Checkbox::make('accept_request')->label('我确认按上述批次数调用真实模型，产生费用；失败即停。')->accepted(),
                 ])
                 ->action(function (array $data): void {
                     app(OutlineGenerationService::class)->start($this->getRecord(), (int) $data['confirmation_id'], Filament::auth()->user());
@@ -303,19 +303,17 @@ class ViewNovel extends ViewRecord
                 ->visible(fn (): bool => $this->getRecord()->outlinePlans()->whereIn('status', ['paused', 'error'])->exists())
                 ->modalDescription(fn (): string => $this->outlineResultUnknown()
                     ? '上一次请求没有返回结果，可能已经计费。勾选下面的确认后，只会重发这一次，已完成的全书大纲和章纲不会重跑。'
-                    : '已完成的全书大纲和章纲不会重跑。提高上限仅作用于本小说并记录原因。')
+                    : '已完成的全书大纲和章纲不会重跑。')
                 ->schema([
                     Checkbox::make('confirm_unknown')->label('已核查未知调用，接受可能重复计费。')
                         ->default(false)
                         ->rules(fn (): array => $this->outlineResultUnknown() ? ['accepted'] : [])
                         ->helperText(fn (): ?string => $this->outlineResultUnknown() ? '不勾选就不能继续。这一次可能已经计费。' : null),
-                    TextInput::make('max_execution_count')->label('本小说执行上限（不自动增加）')->numeric()->integer()->minValue(1)->maxValue(2147483647)->required()->default(fn (): int => $this->getRecord()->max_execution_count),
-                    Textarea::make('reason')->label('提高上限的原因')->rows(2),
                 ])
                 ->action(function (array $data): void {
                     $plan = $this->getRecord()->outlinePlans()->latest('id')->firstOrFail();
                     try {
-                        app(OutlineGenerationService::class)->continue($plan->id, (bool) ($data['confirm_unknown'] ?? false), (int) $data['max_execution_count'], $data['reason'] ?? null, Filament::auth()->id());
+                        app(OutlineGenerationService::class)->continue($plan->id, (bool) ($data['confirm_unknown'] ?? false), authorId: Filament::auth()->id());
                     } catch (ValidationException $exception) {
                         Notification::make()->danger()->title('还不能继续')->body(collect($exception->errors())->flatten()->first() ?? '请先核查后再继续。')->send();
 
@@ -478,7 +476,7 @@ class ViewNovel extends ViewRecord
         /** @var Novel $novel */
         $novel = $this->getRecord();
 
-        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多16384输出Token，剩余执行额度'.max(0, $novel->max_execution_count - $novel->execution_count).'次；不足则暂停，不自动增加。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
+        return '目标'.$novel->target_chapters.'章，共'.OutlineGenerationService::batchCount($novel->target_chapters).'批；'.(MasterOutline::frozen($novel->generation_config) ? '全书大纲模型'.StageModels::model($novel->generation_config, 'master_outline').'，' : '').'章节大纲模型'.StageModels::model($novel->generation_config, 'outline').'，在启动时冻结。每批最多16384输出Token。'.$this->forecast((int) ceil($novel->target_chapters / 10), (int) ceil($novel->target_chapters / 10));
     }
 
     /** 当前按段滚动的大纲计划的段落名称（单元或卷）。 */

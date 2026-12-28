@@ -388,7 +388,7 @@ class EditChapterDraft extends Page
                     try {
                         $run = $this->manualRun();
                         abort_if($run === null, 409);
-                        app(ContentGenerationService::class)->continue($run->id, executionLimit: max($this->getRecord()->max_execution_count, $this->getRecord()->execution_count + 1), reason: $data['reason'], authorId: Filament::auth()->id());
+                        app(ContentGenerationService::class)->continue($run->id, reason: $data['reason'], authorId: Filament::auth()->id());
                         $this->redirect(NovelResource::getUrl('content', ['record' => $this->getRecord(), 'chapter' => $this->chapterNumber]));
                     } catch (InvalidArgumentException $error) {
                         Notification::make()->danger()->title('检查未启动')->body($error->getMessage())->send();
@@ -439,13 +439,10 @@ class EditChapterDraft extends Page
         return $source['issues'] === [] ? '人工修改正文' : '按'.$source['title'].'意见人工修改';
     }
 
-    /** 执行上限不足时说明将自动调到多少。 */
+    /** 人工编辑弹窗不再提示全书执行上限。 */
     private function executionLimitNote(int $requests): string
     {
-        $novel = $this->getRecord();
-        $needed = $novel->execution_count + $requests;
-
-        return $needed > $novel->max_execution_count ? '；本书执行次数上限将从 '.$novel->max_execution_count.' 调到 '.$needed : '；本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count;
+        return '';
     }
 
     /** “查看改动”的对比对象：旧草稿对比当前候选；否则对比问题所来自的版本，没有时对比当前候选。

@@ -379,9 +379,8 @@ class AcceptanceBranchTest extends B04ExecutionTest
     {
         $novel = B04ContentTest::readyNovel(true, 50);
         $novel->update(['chapter_length_policy' => ['min_characters' => 2500, 'max_characters' => 3500], 'generation_config' => [...($novel->generation_config ?? []), 'acceptance_branch' => ['key' => 'test']]]);
-        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail());
+        $run = app(ContentGenerationService::class)->start($novel, User::firstOrFail(), requestLimit: 3);
         app(ContentExecutionService::class)->runStep($run->id, $run->invocation_id, app(AiTextGenerationService::class));
-        $novel->refresh()->update(['max_execution_count' => $novel->execution_count + 1]);
         $repairs = [];
         Http::swap(new Factory);
         Http::preventStrayRequests();

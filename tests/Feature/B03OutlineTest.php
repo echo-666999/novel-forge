@@ -249,7 +249,7 @@ class B03OutlineTest extends TestCase
         Http::assertSentCount(10);
     }
 
-    /** 默认五次包含设定一次，四批四十章后暂停；显式加额度后只生成剩余章节。 */
+    /** 默认记录上限不再让百章大纲中途暂停。 */
     public function test_allowance_pause_and_continuation_preserve_successful_chapters(): void
     {
         $confirmation = NovelSettingConfirmation::factory()->create();
@@ -258,18 +258,9 @@ class B03OutlineTest extends TestCase
         $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
         $this->fakeBatches();
         $this->drain();
-        $this->assertSame('paused', $plan->fresh()->status);
-        $this->assertSame(41, $plan->fresh()->next_chapter);
-        $before = $plan->chapters()->orderBy('chapter_number')->get()->map->getRawOriginal()->all();
-        Queue::fake();
-        $this->artisan('app:continue-outline', ['plan' => $plan->id])->assertExitCode(1);
-        $this->artisan('app:continue-outline', ['plan' => $plan->id, '--max-execution-count' => '11'])->assertExitCode(1);
-        $this->artisan('app:continue-outline', ['plan' => $plan->id, '--max-execution-count' => '11', '--reason' => '离线验证百章续跑'])->assertExitCode(0);
-        $this->drain();
         $this->assertSame('completed', $plan->fresh()->status);
-        $this->assertSame($before, $plan->chapters()->where('chapter_number', '<=', 40)->orderBy('chapter_number')->get()->map->getRawOriginal()->all());
-        $this->assertSame(11, $plan->fresh()->control_history[1]['new_limit']);
-        $this->assertNull($plan->fresh()->control_history[1]['author_id']);
+        $this->assertSame(101, $plan->fresh()->next_chapter);
+        $this->assertSame(range(1, 100), $plan->chapters()->orderBy('chapter_number')->pluck('chapter_number')->all());
         Http::assertSentCount(10);
     }
 
@@ -1039,10 +1030,10 @@ class B03OutlineTest extends TestCase
             $this->assertStringContainsString('未知', $exception->errors()['outline'][0]);
         }
         Livewire::test(ViewNovel::class, ['record' => $novel->id])
-            ->callAction('continueOutline', ['confirm_unknown' => false, 'max_execution_count' => $novel->max_execution_count])
+            ->callAction('continueOutline', ['confirm_unknown' => false])
             ->assertHasActionErrors(['confirm_unknown' => 'accepted']);
         Livewire::test(ViewNovel::class, ['record' => $novel->id])
-            ->callAction('continueOutline', ['confirm_unknown' => true, 'max_execution_count' => $novel->max_execution_count])
+            ->callAction('continueOutline', ['confirm_unknown' => true])
             ->assertNotified('正在调用模型：为第1至40章「灯塔卷」划分单元');
         $this->assertSame('pending', $plan->fresh()->status);
     }

@@ -73,7 +73,7 @@ class RunSettingJob implements ShouldQueue
                     $log->update(['status' => 'unknown', 'error_category' => 'queue_interrupted', 'error_message' => '队列执行中断，供应商结果无法确认；未自动重发。', 'finished_at' => now()]);
                 }
                 $stage->update(['status' => StageStatus::Failed, 'output' => ['simulation' => false, 'stage' => 'setting', 'data' => ['cost_log_id' => $log?->id, 'outcome' => 'unknown', 'error_category' => 'queue_interrupted']], 'error_message' => '设定任务中断，结果未知；请先核查费用记录。', 'finished_at' => now()]);
-                $novel->update(['status' => $novel->execution_count >= $novel->max_execution_count ? NovelStatus::Paused : NovelStatus::Error]);
+                $novel->update(['status' => NovelStatus::Error]);
             } elseif ($novel->status === NovelStatus::Pending && $stage === null) {
                 $novel->update(['status' => NovelStatus::Error]);
             }

@@ -48,7 +48,7 @@ final class NovelPipelineService
         throw new LogicException('固定阶段调用超过六次，拒绝继续执行');
     }
 
-    /** 明确恢复暂停或错误状态；保留历史次数和已完成阶段，额度不足不恢复。 */
+    /** 明确恢复暂停或错误状态；保留历史次数和已完成阶段。 */
     public function resume(Novel $novel): PipelineResult
     {
         $this->assertOutsideTransaction($novel);
@@ -66,11 +66,6 @@ final class NovelPipelineService
             $this->plan($locked, null);
             if ($locked->stages()->where('status', StageStatus::Running->value)->exists()) {
                 return PipelineResult::fromNovel($locked, 'busy');
-            }
-            if ($locked->execution_count >= $locked->max_execution_count) {
-                $locked->update(['status' => NovelStatus::Paused]);
-
-                return PipelineResult::fromNovel($locked, 'execution_limit');
             }
             $locked->update(['status' => NovelStatus::Running, 'pause_requested' => false]);
 
@@ -107,7 +102,7 @@ final class NovelPipelineService
             return PipelineResult::fromNovel($novel, 'user_paused');
         }
         if (in_array($novel->status, [NovelStatus::Paused, NovelStatus::Error], true)) {
-            return PipelineResult::fromNovel($novel, $novel->execution_count >= $novel->max_execution_count ? 'execution_limit' : 'resume_required');
+            return PipelineResult::fromNovel($novel, 'resume_required');
         }
         [$plan, $frozen] = $this->plan($novel, $fineOutline);
         $completed = $novel->stages()->where('status', StageStatus::Completed->value)->orderBy('id')->get();
@@ -124,11 +119,6 @@ final class NovelPipelineService
         }
         if ($novel->current_stage !== null && $novel->current_stage !== $next) {
             throw new LogicException('当前阶段与已完成历史不一致，拒绝跳跃执行');
-        }
-        if ($novel->execution_count >= $novel->max_execution_count) {
-            $novel->update(['current_stage' => $next, 'status' => NovelStatus::Paused]);
-
-            return PipelineResult::fromNovel($novel, 'execution_limit');
         }
         $previous = $completed->last();
         $ordinal = (int) $novel->stages()->where('stage', $next->value)->max('execution_count') + 1;
@@ -190,13 +180,8 @@ final class NovelPipelineService
                 return PipelineResult::fromNovel($novel, 'awaiting_outline');
             }
         }
-        if ($novel->execution_count >= $novel->max_execution_count) {
-            $novel->status = NovelStatus::Paused;
-            $reason = 'execution_limit';
-        } else {
-            $novel->status = $result->succeeded ? NovelStatus::Running : NovelStatus::Error;
-            $reason = $result->succeeded ? 'advanced' : 'failed';
-        }
+        $novel->status = $result->succeeded ? NovelStatus::Running : NovelStatus::Error;
+        $reason = $result->succeeded ? 'advanced' : 'failed';
         $novel->save();
 
         return PipelineResult::fromNovel($novel, $reason);

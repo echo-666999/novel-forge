@@ -618,7 +618,7 @@ class C01SequenceTest extends TestCase
         $this->runQueuedJobs();
         // 手动模式：全书大纲与分卷生成后暂停，作者审阅后继续生成章节大纲。
         $this->assertSame('全书大纲与分卷已生成', $this->progressHeadline($novel));
-        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('continueOutline', ['max_execution_count' => $novel->fresh()->max_execution_count])->assertHasNoActionErrors();
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('continueOutline')->assertHasNoActionErrors();
         $this->runQueuedJobs();
         $this->assertSame('可以开始写作', $this->progressHeadline($novel));
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->callAction('generateFirstChapter', ['accept_request' => true])->assertHasNoActionErrors();
@@ -634,12 +634,10 @@ class C01SequenceTest extends TestCase
         $this->assertContains($this->progressHeadline($novel), ['第1章：可以正式提交', '第1章：等你批准新实体并正式提交']);
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->callAction('commitChapter', ['approved_entities' => [], 'acknowledge' => true])->assertHasNoActionErrors();
         $this->assertSame(1, $novel->fresh()->chapters_done);
-        // 执行次数用完时标题追加需追加上限，说明给出调高入口；调高后恢复原标题。
+        // 已用次数达到旧记录上限时，标题仍提示可以继续写。
         $novel->update(['max_execution_count' => $novel->fresh()->execution_count]);
-        $this->assertSame('已正式提交1/10章，可以继续写（执行次数已用完，需追加上限）', $this->progressHeadline($novel));
-        $this->assertStringContainsString('先调高本书执行总上限', app(NovelProgressQuery::class)->for($novel->fresh())['detail']);
-        $novel->update(['max_execution_count' => $novel->fresh()->execution_count + 20]);
         $this->assertSame('已正式提交1/10章，可以继续写', $this->progressHeadline($novel));
+        $this->assertStringNotContainsString('先调高本书执行总上限', app(NovelProgressQuery::class)->for($novel->fresh())['detail']);
         Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertActionVisible('generateNextChapter')->assertActionVisible('extendProduction')
             ->assertSee('原始要求与覆盖')->assertSee('成品验收')->assertDontSee('B04');
     }

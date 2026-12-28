@@ -70,12 +70,6 @@ class ManageGeneralSettings extends SettingsPage
                             ->label('推进检查不通过时自动修订')
                             ->helperText('开启时，推进点或章末钩子不足会在同一运行内定点修订并复查，最多 3 次；每增加一次修订，每章请求上限增加 2 次。关闭时检查不通过即停下等你处理，也不能新建修订类恢复运行。在新运行创建时冻结。')
                             ->inline(false),
-                        TextInput::make('max_execution_count')
-                            ->label('新书执行次数上限')
-                            ->integer()
-                            ->minValue(1)
-                            ->helperText('新建小说时的初始执行次数上限，之后可在生成弹窗或续写授权中追加；不影响已有小说。')
-                            ->required(),
                         TextInput::make('request_margin_ratio')
                             ->label('请求余量')
                             ->numeric()
@@ -99,7 +93,7 @@ class ManageGeneralSettings extends SettingsPage
                         TextInput::make('continuation_max_chapters')->label('单次最多授权章数')->integer()->minValue(1)->maxValue(ProductionRun::MAX_RANGE)->suffix('章')
                             ->helperText('最多 '.ProductionRun::MAX_RANGE.' 章。')->required(),
                         TextInput::make('continuation_executions_per_chapter')->label('每章预留执行次数')->integer()->minValue(1)->maxValue(1000)->suffix('次')
-                            ->helperText('授权时按“章数 × 此值”自动追加本书执行次数上限，不会降低已有上限。')->required(),
+                            ->helperText('这项只写入已存设置，生成不再按全书执行次数停下。')->required(),
                     ]),
                 Section::make('前文检索')
                     ->description('生成细纲、正文和修订时，从已正式提交的前文中检索相关原文片段放入上下文；只在新运行创建时读取并冻结，不产生模型费用。')

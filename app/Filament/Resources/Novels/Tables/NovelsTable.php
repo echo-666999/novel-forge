@@ -43,8 +43,7 @@ class NovelsTable
                 TextColumn::make('progress')->label('下一步')->state(fn (Novel $record): string => app(NovelProgressQuery::class)->for($record)['headline'])->wrap()->lineClamp(2),
                 TextColumn::make('current_stage')->label('当前阶段')->placeholder('尚未开始')->toggleable(isToggledHiddenByDefault: true)
                     ->formatStateUsing(fn (?Stage $state): ?string => $state?->label()),
-                TextColumn::make('execution_count')->label('执行次数 / 上限')->toggleable(isToggledHiddenByDefault: true)
-                    ->formatStateUsing(fn (Novel $record): string => $record->execution_count.' / '.$record->max_execution_count),
+                TextColumn::make('execution_count')->label('执行次数')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('archived_at')->label('归档时间')->dateTime('Y-m-d H:i')->placeholder('未归档')->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('updated_at')->label('最近活动')->since()->dateTimeTooltip('Y-m-d H:i:s')->color('gray')->sortable(),
             ])

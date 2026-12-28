@@ -537,7 +537,7 @@ class ViewChapterContent extends Page implements HasTable
         $label = match ($this->run()?->stop_reason) {
             'b04_accepted' => ProductionRun::coveringChapter($this->getRecord()->id, $this->chapterNumber) !== null ? '自动授权下的推进检查已通过；不代表人工全文阅读，正式状态以提交回执为准' : $this->acceptedNextStep(true),
             'awaiting_review' => $this->acceptedNextStep(false),
-            'execution_limit' => '请求或小说执行额度耗尽，已停止；继续须显式调整额度并填写原因',
+            'execution_limit' => '本章请求次数已用完，已停止；可显式恢复并调整本次请求上限',
             'user_paused' => '作者已暂停，可在原额度内继续未执行步骤',
             'retry_limit' => $this->run() === null ? '推进修订已停止，已保留全部版本' : app(ContentExecutionService::class)->retryLimitDetail($this->run()),
             'unknown' => '调用结果未知，请先核查费用及已保存产物',
@@ -1323,28 +1323,25 @@ class ViewChapterContent extends Page implements HasTable
             $action();
         } catch (InvalidArgumentException $exception) {
             Notification::make()->danger()->title('操作未执行')->body(match ($exception->getMessage()) {
-                'EXECUTION_LIMIT_CONFIRMATION_REQUIRED' => '本书剩余执行次数不够完成本次操作。请刷新页面后重新确认，确认后会把执行上限补到够用。',
+                'EXECUTION_LIMIT_CONFIRMATION_REQUIRED' => '本次操作还不能开始，请刷新页面后重试。',
                 default => $exception->getMessage(),
             })->send();
         }
     }
 
-    /** 弹窗只确认本次请求上限；本书执行总上限不足时按本次所需补足，不会调低。按数据库里的当前次数计算，避免页面停留期间又产生了新请求。 */
+    /** 弹窗只确认本次请求上限。 */
     private function executionLimitFor(int $requests): int
     {
         $novel = $this->getRecord();
         $novel->refresh();
 
-        return max($novel->max_execution_count, $novel->execution_count + $requests);
+        return $novel->execution_count + $requests;
     }
 
-    /** 本书执行次数现状，提示不足时会自动补足。 */
+    /** 本次运行的请求上限说明。 */
     private function executionLimitHint(): string
     {
-        $novel = $this->getRecord();
-        $novel->refresh();
-
-        return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'，不足时按本次请求总上限自动补足。';
+        return '只限制本次运行的请求次数。';
     }
 
     /** 当前候选提交准备的请求数。正文冻结了待核台账时，评审和提取之外还要单独做一次台账。 */
@@ -1359,17 +1356,10 @@ class ViewChapterContent extends Page implements HasTable
         return $this->submissionRequestCount() === 3 ? '评审、事件提取、待核台账' : '评审、事件提取';
     }
 
-    /** 执行次数不够这次提交时，写明确认后会调到的上限。 */
+    /** 提交准备只说明本次请求次数。 */
     private function submissionLimitNote(): string
     {
-        $novel = $this->getRecord();
-        $novel->refresh();
-        $needed = $novel->execution_count + $this->submissionRequestCount();
-        if ($needed <= $novel->max_execution_count) {
-            return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'。';
-        }
-
-        return '本书执行次数已用 '.$novel->execution_count.' / '.$novel->max_execution_count.'，确认后上限调到 '.$needed.'。';
+        return '';
     }
 
     /** 根据保留产物显示预算，服务仍会重新校验选择的策略和全局修订设置。 */
@@ -1896,7 +1886,7 @@ class ViewChapterContent extends Page implements HasTable
                     }
                     $issues = array_values(array_filter(array_map('trim', explode("\n", $data['issues'])), fn (string $issue): bool => $issue !== ''));
                     app(ContentGenerationService::class)->recover($this->run()->id, Filament::auth()->user(), '作者指定问题修订', 3,
-                        // 本轮最多三次请求（修订、格式补发、复评），本书上限不足时自动补足。
+                        // 本轮最多三次请求（修订、格式补发、复评）。
                         $this->executionLimitFor(3), issues: $issues, expectedVersionId: (int) $data['version_id'], extraRound: (bool) ($data['extra_round'] ?? false));
                 });
                 $this->resolvedRun = null;

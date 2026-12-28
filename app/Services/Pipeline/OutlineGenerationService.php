@@ -25,7 +25,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Throwable;
 
-/** 固定范围大纲编排；沿用小说锁与次数额度，每批成功后才推进游标。 */
+/** 固定范围大纲编排；沿用小说锁，每批成功后才推进游标。全书执行次数只记账，不拦截请求。 */
 final class OutlineGenerationService
 {
     /** 带故事根基的新计划首批章数；之后每批10章。 */
@@ -47,9 +47,6 @@ final class OutlineGenerationService
             $this->validConfirmation($novel, $confirmation);
             if ($novel->status !== NovelStatus::Paused || $novel->current_stage !== Stage::Outline || $novel->outlinePlans()->exists() || $novel->stages()->where('status', StageStatus::Running->value)->exists()) {
                 $this->reject('小说不在可启动大纲的边界，或已有大纲计划。');
-            }
-            if ($novel->execution_count >= $novel->max_execution_count) {
-                $this->reject('剩余执行额度不足，不能发送大纲请求。');
             }
             $settings = app(GeneralSettings::class);
             // 按步骤选模型：章节大纲与全书大纲各自冻结；本书没单独指定时用本次指定或本书模型。
@@ -105,12 +102,12 @@ final class OutlineGenerationService
         return $plan->refresh();
     }
 
-    /** 显式续跑或重试；加额度必须有原因，未知费用必须明确确认。 */
+    /** 显式续跑或重试；未知费用必须明确确认。全书执行次数不再作为继续条件。 */
     public function continue(int $planId, bool $confirmUnknown = false, ?int $maxExecutionCount = null, ?string $reason = null, ?int $authorId = null): NovelOutlinePlan
     {
         $this->outsideTransaction();
         $reference = NovelOutlinePlan::query()->findOrFail($planId);
-        $plan = DB::transaction(function () use ($reference, $confirmUnknown, $maxExecutionCount, $reason, $authorId): NovelOutlinePlan {
+        $plan = DB::transaction(function () use ($reference, $confirmUnknown, $reason, $authorId): NovelOutlinePlan {
             $novel = Novel::query()->lockForUpdate()->findOrFail($reference->novel_id);
             $plan = NovelOutlinePlan::query()->lockForUpdate()->findOrFail($reference->id);
             $this->validConfirmation($novel, $plan->confirmation, $plan->outline_through !== null);
@@ -122,20 +119,13 @@ final class OutlineGenerationService
             if (! $confirmUnknown && ($uncertain || data_get($latest?->output, 'data.outcome') === 'unknown')) {
                 $this->reject('上次结果未知，核查后使用 --confirm-unknown 接受可能重复计费。');
             }
-            $oldLimit = $novel->max_execution_count;
-            $newLimit = $maxExecutionCount ?? $oldLimit;
-            if ($newLimit < $oldLimit || $newLimit > 2147483647 || $newLimit <= $novel->execution_count) {
-                $this->reject('执行上限不能减少，且必须大于已执行次数。');
-            }
-            if ($newLimit !== $oldLimit && (! is_string($reason) || preg_match('/(*UCP)\S/u', $reason) !== 1)) {
-                $this->reject('提高执行上限必须填写原因。');
-            }
+            $limit = $novel->max_execution_count;
             $switch = $this->switchModel($plan, $novel);
             // 全书大纲走 330 秒任务，章节批次也要等满计划里的 180 秒。手动继续若改回 60 秒，章纲会在模型还没写完时被掐断，并记成“结果无法确认”。
             $timeout = MasterOutline::frozen($plan->config) || ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60;
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $oldLimit, $newLimit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => $timeout, ...$switch]]]);
-            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'max_execution_count' => $newLimit]);
+                'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $limit, $limit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => $timeout, ...$switch]]]);
+            $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
 
             return $plan;
         });
@@ -187,12 +177,6 @@ final class OutlineGenerationService
         $accepted = $plan->chapters()->selectRaw('count(*) as count, min(chapter_number) as first_number, max(chapter_number) as last_number')->first();
         if ((int) $accepted->count !== $plan->next_chapter - 1 || ($plan->next_chapter > 1 && ((int) $accepted->first_number !== 1 || (int) $accepted->last_number !== $plan->next_chapter - 1))) {
             $this->reject('已接纳章节不连续，拒绝覆盖或跳章。');
-        }
-        if ($novel->execution_count >= $novel->max_execution_count) {
-            $plan->update(['status' => 'paused', 'stop_reason' => 'execution_limit']);
-            $novel->update(['status' => NovelStatus::Paused]);
-
-            return null;
         }
         // 冻结了全书大纲的计划：先单独生成总纲与分卷。
         if (MasterOutline::frozen($plan->config) && $plan->roadmap === null) {
@@ -354,10 +338,9 @@ final class OutlineGenerationService
             'output' => ['simulation' => false, 'stage' => 'outline', 'data' => $result->output], 'error_message' => $result->error,
             'cost' => $result->cost, 'duration_ms' => $durationMs, 'finished_at' => now()]);
         if (! $result->succeeded) {
-            $plan->status = $novel->execution_count >= $novel->max_execution_count ? 'paused' : 'error';
+            $plan->status = 'error';
             // 预算不足或未登记单价在请求前就被拦下，单独标出，作者补足预算后显式恢复。
-            $plan->stop_reason = $plan->status === 'paused' ? 'execution_limit'
-                : (in_array($result->output['error_category'] ?? null, ['budget_exhausted', 'budget_price_unknown'], true) ? 'budget_exhausted' : 'batch_failed');
+            $plan->stop_reason = in_array($result->output['error_category'] ?? null, ['budget_exhausted', 'budget_price_unknown'], true) ? 'budget_exhausted' : 'batch_failed';
         } elseif ($plan->next_chapter > $plan->target_chapters) {
             $plan->status = 'completed';
             $plan->stop_reason = 'awaiting_next_stage';
@@ -375,9 +358,6 @@ final class OutlineGenerationService
             // 当前批结果已保存，只暂停尚未执行的下一批。
             $plan->status = 'paused';
             $plan->stop_reason = 'user_paused';
-        } elseif ($novel->execution_count >= $novel->max_execution_count) {
-            $plan->status = 'paused';
-            $plan->stop_reason = 'execution_limit';
         } else {
             $plan->status = 'pending';
             $plan->stop_reason = null;
@@ -403,9 +383,6 @@ final class OutlineGenerationService
             $plan = NovelOutlinePlan::query()->lockForUpdate()->findOrFail($reference->id);
             if ($plan->status !== 'volume_ready' || $novel->status !== NovelStatus::Paused || $novel->stages()->where('status', StageStatus::Running->value)->exists()) {
                 $this->reject('只有已生成到下一卷、且小说在暂停边界时，才能生成后面一卷的章节大纲。');
-            }
-            if ($novel->execution_count >= $novel->max_execution_count) {
-                $this->reject('剩余执行额度不足，不能发送大纲请求。');
             }
             // 按单元滚动时生成下一个单元，否则生成下一卷。
             $next = MasterOutline::units($plan->config) ? app(StoryStructure::class)->unitAt($novel, $plan->next_chapter) : app(StoryStructure::class)->volumeAt($novel, $plan->next_chapter);
@@ -505,8 +482,8 @@ final class OutlineGenerationService
                 $stage->update(['status' => StageStatus::Failed, 'error_message' => '大纲任务中断，请核查费用后显式继续。',
                     'output' => ['simulation' => false, 'stage' => 'outline', 'data' => ['outcome' => 'unknown', 'cost_log_id' => $log?->id]], 'finished_at' => now()]);
             }
-            $plan->update(['status' => $novel->execution_count >= $novel->max_execution_count ? 'paused' : 'error', 'stop_reason' => 'queue_interrupted']);
-            $novel->update(['status' => $novel->execution_count >= $novel->max_execution_count ? NovelStatus::Paused : NovelStatus::Error]);
+            $plan->update(['status' => 'error', 'stop_reason' => 'queue_interrupted']);
+            $novel->update(['status' => NovelStatus::Error]);
         });
     }
 

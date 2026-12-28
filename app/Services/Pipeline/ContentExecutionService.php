@@ -1215,7 +1215,7 @@ final class ContentExecutionService
     /** 再发一次请求后仍够做一次推进检查。 */
     private function hasRepairQuota(ChapterGenerationRun $run, Novel $novel): bool
     {
-        return $run->requests_used + 2 <= $run->request_limit && $novel->execution_count + 2 <= $novel->max_execution_count;
+        return $run->requests_used + 2 <= $run->request_limit;
     }
 
     /** 本运行内该步骤最近一次需要补发的请求：返回其错误；$any 为真时返回任何一次已补发记录，用于限制每次运行只补发一次。 */
@@ -1285,7 +1285,7 @@ final class ContentExecutionService
             $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
             // 阅读重写和文风润色不占用那一次检查失败修订，也不增加修订计数，避免把后面真正的检查失败挡掉。
             $extraPass = $run->next_step === 'revise' && ! $reuse && ! $formatRetry && $this->pendingExtraPass($run);
-            if (! $reuse && ($run->requests_used >= $run->request_limit || $novel->execution_count >= $novel->max_execution_count)) {
+            if (! $reuse && $run->requests_used >= $run->request_limit) {
                 $this->stop($run, $novel, 'execution_limit');
 
                 return null;
@@ -1660,15 +1660,14 @@ final class ContentExecutionService
         return false;
     }
 
-    /** 额外修订不看修订次数，只看正文还能改、请求额度和本书额度还够一轮修订加复查。 */
+    /** 额外修订不看修订次数，只看正文还能改、本运行请求额度还够一轮修订加复查。 */
     private function canExtraPass(ChapterGenerationRun $run): bool
     {
         $id = $run->chapter->fresh()->current_candidate_version_id;
         $version = $id === null ? null : ChapterVersion::find($id);
 
         return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
-            && $run->request_limit - $run->requests_used >= 2
-            && $run->chapter->novel->max_execution_count - $run->chapter->novel->execution_count >= 2;
+            && $run->request_limit - $run->requests_used >= 2;
     }
 
     /** 所有修订共享同一运行计数，并为独立复查预留一次请求。 */
@@ -1678,8 +1677,7 @@ final class ContentExecutionService
         $version = $id === null ? null : ChapterVersion::find($id);
 
         return $version !== null && count(ContentSchema::anchors($version->body)) >= 2
-            && $run->retry_count < $run->config['max_retries'] && $run->request_limit - $run->requests_used >= 2
-            && (! $includeNovelLimit || $run->chapter->novel->max_execution_count - $run->chapter->novel->execution_count >= 2);
+            && $run->retry_count < $run->config['max_retries'] && $run->request_limit - $run->requests_used >= 2;
     }
 
     /** 推进修订停下时写出真正卡住的原因，并带上当前候选最近一次检查未通过的问题。 */
@@ -1689,7 +1687,6 @@ final class ContentExecutionService
         $novel = $run->chapter->novel;
         $maxRetries = (int) ($run->config['max_retries'] ?? 0);
         $remainingRequests = $run->request_limit - $run->requests_used;
-        $remainingBook = $novel->max_execution_count - $novel->execution_count;
         $candidateId = $run->chapter->current_candidate_version_id;
         $version = $candidateId === null ? null : ChapterVersion::find($candidateId);
         $formatRetry = $run->next_step === 'revise' && $this->inRunRetry($run, 'revise') !== null;
@@ -1698,15 +1695,13 @@ final class ContentExecutionService
             || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()) {
             $reason = '仍有进行中的模型请求，本次没有继续修订';
         } elseif ($formatRetry && ! $this->hasRepairQuota($run, $novel)) {
-            $reason = '修订格式补发需要再留 2 次请求，本章剩余 '.$remainingRequests.' 次，本书剩余 '.$remainingBook.' 次';
+            $reason = '修订格式补发需要再留 2 次请求，本章剩余 '.$remainingRequests.' 次';
         } elseif ($version === null || count(ContentSchema::anchors($version->body)) < 2) {
             $reason = '当前正文不足两段，不能定点修订';
         } elseif ($run->retry_count >= $maxRetries) {
             $reason = '推进修订次数已用完（已修订 '.$run->retry_count.'/'.$maxRetries.' 次）';
         } elseif ($remainingRequests < 2) {
             $reason = '本章剩余请求 '.$remainingRequests.' 次，再修订并复查需要 2 次';
-        } elseif ($remainingBook < 2) {
-            $reason = '本书剩余执行次数 '.$remainingBook.' 次，再修订并复查需要 2 次';
         } else {
             $reason = '当前不能继续自动修订';
         }

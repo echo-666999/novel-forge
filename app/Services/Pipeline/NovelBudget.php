@@ -52,7 +52,7 @@ final class NovelBudget
     {
         $s = $this->summary($novel);
         if ($s['budget'] === null) {
-            return '未设预算：请求不受金额限制，只受执行次数上限约束。'.($s['unknown'] > 0 ? '有'.$s['unknown'].'次请求金额未知（未登记单价），不代表免费。' : '');
+            return '未设预算：请求不受金额限制。'.($s['unknown'] > 0 ? '有'.$s['unknown'].'次请求金额未知（未登记单价），不代表免费。' : '');
         }
         $label = ['normal' => '正常', 'warning' => '已用超过80%', 'exhausted' => '已超出预算，请求仍会发送，这里只记录'][$s['state']];
 

@@ -11,7 +11,7 @@ use Throwable;
 
 /** 人工明确继续失败或暂停的大纲，不重跑成功章节或清零额度。 */
 #[Signature('app:continue-outline {plan : 大纲计划编号} {--confirm-unknown : 已核查并接受未知调用可能重复计费} {--max-execution-count= : 显式提高该小说执行上限} {--reason= : 提高上限的原因}')]
-#[Description('继续现有分批大纲；未知结果须额外确认，加额度须填写原因')]
+#[Description('继续现有分批大纲；未知结果须额外确认')]
 class ContinueOutline extends Command
 {
     /** 命令只入队，返回当前计划状态，不冒充模型生成完成。 */

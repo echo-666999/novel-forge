@@ -37,7 +37,6 @@ class ManageGeneralSettingsTest extends TestCase
             'temperature' => 0.25,
             'max_tokens_per_chapter' => 4000,
             'auto_revise_on_check_failure' => false,
-            'max_execution_count' => 8,
             'request_margin_ratio' => 0.2,
             'enable_fine_outline' => false,
             'default_target_chapters' => 30,
@@ -76,7 +75,9 @@ class ManageGeneralSettingsTest extends TestCase
 
         // 丢弃当前请求中的实例，确保读取的是已持久化数据。
         app()->forgetInstance(GeneralSettings::class);
-        $this->assertSame($values, app(GeneralSettings::class)->toArray());
+        $stored = app(GeneralSettings::class)->toArray();
+        $this->assertSame($values, array_intersect_key($stored, $values));
+        $this->assertSame(100, $stored['max_execution_count']);
         Livewire::test(ManageGeneralSettings::class)->assertSchemaStateSet($values);
         $this->assertSame(20, DB::table('settings')->where('group', 'general')->count());
     }
@@ -104,10 +105,8 @@ class ManageGeneralSettingsTest extends TestCase
             'zero token budget' => ['max_tokens_per_chapter', 0],
             'fractional token budget' => ['max_tokens_per_chapter', 1.5],
             'token budget above cap' => ['max_tokens_per_chapter', 8193],
-            'zero execution count' => ['max_execution_count', 0],
             'negative request margin' => ['request_margin_ratio', -0.1],
             'request margin above one' => ['request_margin_ratio', 1.5],
-            'fractional execution count' => ['max_execution_count', 1.5],
             'zero default chapters' => ['default_target_chapters', 0],
             'max below min characters' => ['default_max_characters', 100],
             'unknown currency' => ['default_budget_currency', 'EUR'],
