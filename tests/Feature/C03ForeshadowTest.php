@@ -13,7 +13,9 @@ use App\Models\ChapterVersion;
 use App\Models\Foreshadow;
 use App\Models\Novel;
 use App\Models\User;
+use App\Services\Pipeline\ContentSchema;
 use App\Services\Pipeline\ForeshadowLedger;
+use App\Services\Pipeline\FormalBodyEdit;
 use Filament\Facades\Filament;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
@@ -174,6 +176,57 @@ class C03ForeshadowTest extends TestCase
         DB::table('foreshadow_evidence')->where('id', $entry->id)->update(['evidence' => json_encode(['paragraph' => 1, 'start' => 0, 'end' => 2, 'quote' => '伪造'])]);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('伏笔证据已损坏');
+        $service->context($novel, 2);
+    }
+
+    /** 正式正文人工改过后，原句还在就按当前正文重定位，账本里的旧位置保持不动。 */
+    public function test_manual_formal_edit_relocates_surviving_foreshadow_quote(): void
+    {
+        [$novel, $version] = $this->formal();
+        $novel->update(['chapters_done' => 1]);
+        $service = app(ForeshadowLedger::class);
+        $plan = $service->plan($novel, auth()->user(), '旧信', '来源', 1, 4, (string) Str::uuid7());
+        $entry = $service->record($plan, auth()->user(), 0, 'planted', $version->id, 1, '旧信', '出现', (string) Str::uuid7());
+        $originalStart = $entry->evidence['start'];
+        $edited = app(FormalBodyEdit::class)->replace($version, $version->title, "灶上还温着。\n".$version->body);
+        $source = $service->context($novel->fresh(), 2)['items'][0]['sources'][0];
+        $this->assertSame($edited->body_hash, $source['body_hash']);
+        $this->assertSame('旧信', mb_substr($edited->body, $source['evidence']['start'], $source['evidence']['end'] - $source['evidence']['start']));
+        $this->assertNotSame($originalStart, $source['evidence']['start']);
+        $this->assertSame($originalStart, $entry->fresh()->evidence['start']);
+        $this->assertSame($entry->body_hash, $entry->fresh()->body_hash);
+    }
+
+    /** 人工改正式正文时不能把已登记的伏笔原句改没。 */
+    public function test_manual_formal_edit_cannot_drop_foreshadow_quote(): void
+    {
+        [$novel, $version] = $this->formal();
+        $novel->update(['chapters_done' => 1]);
+        $service = app(ForeshadowLedger::class);
+        $plan = $service->plan($novel, auth()->user(), '旧信', '来源', 1, 4, (string) Str::uuid7());
+        $service->record($plan, auth()->user(), 0, 'planted', $version->id, 1, '旧信', '出现', (string) Str::uuid7());
+        try {
+            app(FormalBodyEdit::class)->replace($version, $version->title, '桌上只剩一只空碗。');
+            $this->fail('伏笔原句被删后仍保存了正式正文');
+        } catch (InvalidArgumentException $error) {
+            $this->assertSame('保存后伏笔「旧信」的原文将不在正文中', $error->getMessage());
+        }
+        $this->assertSame($version->body, $version->fresh()->body);
+        $this->assertFalse($version->fresh()->manually_edited);
+    }
+
+    /** 已经改过的正式正文若丢掉伏笔原句，下一章重放要指出是哪一条。 */
+    public function test_missing_quote_after_manual_edit_names_the_foreshadow(): void
+    {
+        [$novel, $version] = $this->formal();
+        $service = app(ForeshadowLedger::class);
+        $plan = $service->plan($novel, auth()->user(), '旧信', '来源', 1, 4, (string) Str::uuid7());
+        $service->record($plan, auth()->user(), 0, 'planted', $version->id, 1, '旧信', '出现', (string) Str::uuid7());
+        $body = '桌上只剩一只空碗。';
+        $version->replaceFormalBody($version->title, $body, hash('sha256', $body), ContentSchema::count($body));
+        CanonicalCommit::query()->whereKey($version->chapter->canonical_commit_id)->firstOrFail()->replaceFormalBodyHash(hash('sha256', $body));
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('第1章伏笔「旧信」的原文已不在当前正式正文中');
         $service->context($novel, 2);
     }
 }

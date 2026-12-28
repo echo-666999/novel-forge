@@ -134,10 +134,10 @@ final class ForeshadowLedger
                 $version = ChapterVersion::findOrFail($entry->version_id);
                 $chapter = $this->formal(CanonicalCommit::findOrFail($entry->commit_id), $version);
                 $this->require($entry->chapter_number === $chapter->number && $entry->chapter_id === $chapter->id && $entry->novel_id === $novel->id && $entry->evidence['start'] >= 0 && $entry->evidence['end'] > $entry->evidence['start'], '伏笔证据来源不一致');
-                $this->require($entry->body_hash === $version->body_hash && mb_substr($version->body, $entry->evidence['start'], $entry->evidence['end'] - $entry->evidence['start']) === $entry->evidence['quote'], '伏笔证据已损坏');
+                [$bodyHash, $evidence] = $this->replayEvidence($entry, $version, $ledger);
                 $this->require($entry->from_status === $status, '伏笔证据链断裂');
                 $status = $entry->to_status;
-                $sources[] = $entry->only(['id', 'commit_id', 'version_id', 'chapter_number', 'body_hash', 'evidence', 'to_status']);
+                $sources[] = ['id' => $entry->id, 'commit_id' => $entry->commit_id, 'version_id' => $entry->version_id, 'chapter_number' => $entry->chapter_number, 'body_hash' => $bodyHash, 'evidence' => $evidence, 'to_status' => $entry->to_status];
             }
             if ($status === 'resolved' || ($status === 'planned' && $ledger->plant_chapter > $chapterNumber)) {
                 continue;
@@ -225,6 +225,137 @@ final class ForeshadowLedger
             return ['id' => $ledger->id, 'title' => $ledger->title, 'status' => Foreshadow::statusLabel($ledger->displayStatus($done)), 'window' => $ledger->hasWindow() ? '第'.$from.'～'.$to.'章' : '最迟第'.$to.'章',
                 'must' => $ledger->must_payoff, 'reinforced' => $reinforced, 'last' => $last, 'remaining' => max(0, $from - $done - 1), 'warnings' => $warnings];
         })->all();
+    }
+
+    /** 正式正文被原位改过后，已登记的伏笔原句必须仍能在新正文里定位。 */
+    public function assertQuotesSurvive(ChapterVersion $version, string $body): void
+    {
+        $novel = Novel::query()->findOrFail(Chapter::query()->findOrFail($version->chapter_id)->novel_id);
+        foreach (ForeshadowEvidence::query()->where('novel_id', $novel->id)->where('version_id', $version->id)->where('baseline_id', $novel->active_baseline_id)->orderBy('id')->get() as $entry) {
+            $ledger = Foreshadow::query()->findOrFail($entry->foreshadow_id);
+            $this->require($this->relocateEvidence($entry->evidence, $body) !== null, '保存后伏笔「'.$ledger->title.'」的原文将不在正文中');
+        }
+    }
+
+    /** 账本里的位置仍对得上就原样重放；正式正文被人工改过且原句还在时，按当前正文重新定位。
+     * @return array{0: string, 1: array<string, mixed>}
+     */
+    private function replayEvidence(ForeshadowEvidence $entry, ChapterVersion $version, Foreshadow $ledger): array
+    {
+        if ($this->evidenceMatches($version->body, $entry->body_hash, $version->body_hash, $entry->evidence)) {
+            return [$entry->body_hash, $entry->evidence];
+        }
+        $this->require((bool) $version->manually_edited, '伏笔证据已损坏');
+        $relocated = $this->relocateEvidence($entry->evidence, $version->body);
+        $this->require($relocated !== null, '第'.$entry->chapter_number.'章伏笔「'.$ledger->title.'」的原文已不在当前正式正文中');
+
+        return [$version->body_hash, $relocated];
+    }
+
+    /** 摘要和主引文、附带引文都还落在记录的位置上。
+     * @param  array<string, mixed>  $evidence
+     */
+    private function evidenceMatches(string $body, string $recordedHash, string $currentHash, array $evidence): bool
+    {
+        if ($recordedHash !== $currentHash || ! $this->pieceMatches($body, $evidence)) {
+            return false;
+        }
+        foreach ($evidence['all_evidence'] ?? [] as $piece) {
+            if (! is_array($piece) || ! $this->pieceMatches($body, $piece)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /** 一段引文是否仍等于正文指定起止位置。
+     * @param  array<string, mixed>  $piece
+     */
+    private function pieceMatches(string $body, array $piece): bool
+    {
+        $start = $this->offset($piece['start'] ?? null);
+        $end = $this->offset($piece['end'] ?? null);
+        $quote = $piece['quote'] ?? null;
+
+        return $start !== null && $end !== null && is_string($quote) && $start >= 0 && $end > $start && mb_substr($body, $start, $end - $start) === $quote;
+    }
+
+    /** 原句仍在原段或全文只出现一次时，写出当前正文中的位置。
+     * @param  array<string, mixed>  $evidence
+     * @return array<string, mixed>|null
+     */
+    private function relocateEvidence(array $evidence, string $body): ?array
+    {
+        $main = $this->relocatePiece($evidence, $body);
+        if ($main === null) {
+            return null;
+        }
+        $relocated = [...$evidence, ...$main];
+        if (! isset($evidence['all_evidence'])) {
+            return $relocated;
+        }
+        if (! is_array($evidence['all_evidence'])) {
+            return null;
+        }
+        $all = [];
+        foreach ($evidence['all_evidence'] as $piece) {
+            if (! is_array($piece) || ($moved = $this->relocatePiece($piece, $body)) === null) {
+                return null;
+            }
+            $all[] = [...$piece, ...$moved];
+        }
+        $relocated['all_evidence'] = $all;
+
+        return $relocated;
+    }
+
+    /** 优先留在原段；原段没有时，全文必须恰好出现一次。
+     * @param  array<string, mixed>  $piece
+     * @return array{paragraph: int, start: int, end: int, quote: string}|null
+     */
+    private function relocatePiece(array $piece, string $body): ?array
+    {
+        $quote = $piece['quote'] ?? null;
+        $paragraph = $this->offset($piece['paragraph'] ?? null);
+        if (! is_string($quote) || $quote === '' || $paragraph === null || $paragraph < 1) {
+            return null;
+        }
+        $parts = explode("\n", $body);
+        $text = $parts[$paragraph - 1] ?? null;
+        if (is_string($text) && mb_substr_count($text, $quote) === 1) {
+            $start = $this->paragraphStart($parts, $paragraph) + mb_strpos($text, $quote);
+
+            return ['paragraph' => $paragraph, 'start' => $start, 'end' => $start + mb_strlen($quote), 'quote' => $quote];
+        }
+        $found = [];
+        foreach ($parts as $index => $part) {
+            $offset = 0;
+            while (($position = mb_strpos($part, $quote, $offset)) !== false) {
+                $found[] = [$index + 1, $this->paragraphStart($parts, $index + 1) + $position];
+                $offset = $position + mb_strlen($quote);
+            }
+        }
+        if (count($found) !== 1) {
+            return null;
+        }
+        [$number, $start] = $found[0];
+
+        return ['paragraph' => $number, 'start' => $start, 'end' => $start + mb_strlen($quote), 'quote' => $quote];
+    }
+
+    /** JSON 里的段号和起止位置收成整数。 */
+    private function offset(mixed $value): ?int
+    {
+        return is_int($value) || (is_string($value) && ctype_digit($value)) ? (int) $value : null;
+    }
+
+    /** 段首在全文中的字符位置。
+     * @param  list<string>  $paragraphs
+     */
+    private function paragraphStart(array $paragraphs, int $number): int
+    {
+        return $number === 1 ? 0 : mb_strlen(implode("\n", array_slice($paragraphs, 0, $number - 1))) + 1;
     }
 
     /** 核验正式提交身份与正文摘要，候选版本不能成为事实来源。 */

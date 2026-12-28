@@ -7,6 +7,8 @@ use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelStage;
+use App\Services\Pipeline\ForeshadowLedger;
+use InvalidArgumentException;
 
 /** 从当前后台地址收集一本小说的生产状态，不读取正文、提示词或密钥。 */
 final class ProductionAssistantContext
@@ -134,6 +136,7 @@ final class ProductionAssistantContext
         }
         $lines[] = '大纲计划：'.($plan === null ? '还没有' : $plan->status.'，下一章 '.$plan->next_chapter.'，原因 '.$this->clip($plan->stop_reason, 200));
         $lines[] = '正文运行：'.$this->runLine($run, $chapter);
+        $lines[] = '伏笔核对：'.$this->foreshadowLine($novel);
         $lines[] = '最近异常调用：'.($cost === null ? '无' : $cost->status.'，模型 '.$cost->requested_model.'，'.$this->clip($cost->error_category, 80).'，'.$this->clip($cost->error_message, 400));
 
         return implode("\n", $lines);
@@ -167,6 +170,21 @@ final class ProductionAssistantContext
         }
 
         return '第'.($run->chapter->number ?? '?').'章，状态 '.$run->status.'，下一步 '.$this->clip($run->next_step, 80).'，原因 '.$this->clip($run->stop_reason, 200);
+    }
+
+    /** 下一章启动前要重放的前文伏笔证据；失败原因写进状态，不带正文。 */
+    private function foreshadowLine(Novel $novel): string
+    {
+        if ($novel->chapters_done < 1) {
+            return '还没有正式提交的章节';
+        }
+        try {
+            app(ForeshadowLedger::class)->context($novel, $novel->chapters_done + 1);
+
+            return '第'.($novel->chapters_done + 1).'章可以重放前文证据';
+        } catch (InvalidArgumentException $exception) {
+            return $this->clip($exception->getMessage(), 400);
+        }
     }
 
     /** 截断空文本和过长说明。 */

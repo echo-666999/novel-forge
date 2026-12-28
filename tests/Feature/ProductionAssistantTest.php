@@ -108,6 +108,7 @@ class ProductionAssistantTest extends TestCase
         $this->assertStringContainsString('助手验收书', $composed['prompt']);
         $this->assertStringContainsString('已暂停', $composed['prompt']);
         $this->assertStringContainsString('供应商请求结果无法确认，助手验收', $composed['prompt']);
+        $this->assertStringContainsString('伏笔核对：还没有正式提交的章节', $composed['prompt']);
 
         Livewire::test('production-assistant')
             ->set('draft', '为什么停了')

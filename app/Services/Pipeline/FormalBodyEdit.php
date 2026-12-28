@@ -47,6 +47,7 @@ final class FormalBodyEdit
             if ($commit->version_id !== $locked->id || $commit->chapter_id !== $chapter->id || $commit->novel_id !== $novel->id) {
                 throw new InvalidArgumentException('正式回执与当前正文不一致');
             }
+            app(ForeshadowLedger::class)->assertQuotesSurvive($locked, $body);
             if (! hash_equals($locked->body_hash, $hash)) {
                 DB::table('search_documents')->where('commit_id', $commit->id)->where('version_id', $locked->id)->delete();
             }
