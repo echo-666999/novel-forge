@@ -133,7 +133,7 @@ final class OutlineExecutor implements StageExecutorInterface
         $units = MasterOutline::units($config);
         // 两段生成：全书大纲只写总纲和粗卷纲。
         $coarse = MasterOutline::detail($config);
-        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows, units: $units, coarse: $coarse)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
+        $options = TextRequestOptions::masterOutline($config['temperature'], $total, $threads, $foreshadows, $this->timeout($config), units: $units, coarse: $coarse)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
         $prompt = '请规划全书总纲与分卷。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions'])->all());
         // 按步骤选模型：计划冻结了单独的全书大纲模型时用它。
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::VERSION, $options);
@@ -160,7 +160,7 @@ final class OutlineExecutor implements StageExecutorInterface
     {
         $threads = OutlineThreads::frozen($config);
         $volume = $stage->input['volume_detail']['volume'];
-        $options = TextRequestOptions::volumeDetail($config['temperature'], $volume, $threads)->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
+        $options = TextRequestOptions::volumeDetail($config['temperature'], $volume, $threads, $this->timeout($config))->withSocialOrder(SocialOrder::present($stage->input['confirmed_setting'] ?? null));
         $prompt = '请为这一卷划分剧情单元。冻结输入 JSON：'.PlanningJson::encode(collect($stage->input)->only(['novel', 'confirmed_setting', 'decisions', 'roadmap', 'handoff', 'previous_chapters', 'volume_detail'])->all());
         $log = $this->ai->generate($prompt, 'real', $config['master_model'] ?? $config['model'], $novel->id, $stage->id, MasterOutline::DETAIL_VERSION, $options);
         $units = MasterOutline::parseVolumeDetail($log->response_text, $volume, $threads);
@@ -179,6 +179,16 @@ final class OutlineExecutor implements StageExecutorInterface
         return NovelOutlineChapter::query()->where('outline_plan_id', $stage->input['outline_plan_id'])
             ->whereBetween('chapter_number', [(int) $stage->input['volume_plan']['current_volume']['start'], (int) $stage->input['range']['start'] - 1])
             ->orderBy('chapter_number')->get(['chapter_number', 'rhythm'])->map(fn (NovelOutlineChapter $chapter): array => $chapter->only(['chapter_number', 'rhythm']))->all();
+    }
+
+    /** 本批冻结的等待时间。旧计划的60秒、180秒仍然有效，新的长等待是300秒。
+     * @param  array<string, mixed>  $config
+     */
+    private function timeout(array $config): int
+    {
+        $timeout = (int) ($config['timeout_seconds'] ?? 60);
+
+        return in_array($timeout, [60, 180, TextRequestOptions::EXTENDED_TIMEOUT_SECONDS], true) ? $timeout : 60;
     }
 
     /** 将持久化计费可信度带回阶段，不把真实未知金额改为模拟零费用。

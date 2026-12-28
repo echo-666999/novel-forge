@@ -206,7 +206,7 @@ final readonly class TextRequestOptions
     public static function masterOutline(float $temperature, int $total, bool $threads, bool $foreshadows, int $timeoutSeconds = 180, bool $units = false, bool $coarse = false): self
     {
         self::setting($temperature);
-        if ($total < 1 || ! in_array($timeoutSeconds, [60, 180], true)) {
+        if ($total < 1 || ! in_array($timeoutSeconds, [60, 180, self::EXTENDED_TIMEOUT_SECONDS], true)) {
             throw new InvalidArgumentException('全书大纲参数不合法');
         }
 
@@ -219,7 +219,7 @@ final readonly class TextRequestOptions
     public static function volumeDetail(float $temperature, array $volume, bool $threads, int $timeoutSeconds = 180): self
     {
         self::setting($temperature);
-        if (! in_array($timeoutSeconds, [60, 180], true) || (int) ($volume['start'] ?? 0) < 1 || (int) ($volume['end'] ?? 0) < (int) $volume['start']) {
+        if (! in_array($timeoutSeconds, [60, 180, self::EXTENDED_TIMEOUT_SECONDS], true) || (int) ($volume['start'] ?? 0) < 1 || (int) ($volume['end'] ?? 0) < (int) $volume['start']) {
             throw new InvalidArgumentException('细卷纲参数不合法');
         }
 
@@ -273,7 +273,7 @@ final readonly class TextRequestOptions
     public static function outline(float $temperature, int $start, int $end, int $total, int $timeoutSeconds = 60): self
     {
         self::setting($temperature);
-        if (! in_array($timeoutSeconds, [60, 180], true) || $start < 1 || $end < $start || $end > $total || $end - $start >= 10) {
+        if (! in_array($timeoutSeconds, [60, 180, self::EXTENDED_TIMEOUT_SECONDS], true) || $start < 1 || $end < $start || $end > $total || $end - $start >= 10) {
             throw new InvalidArgumentException('大纲批次范围不合法');
         }
 

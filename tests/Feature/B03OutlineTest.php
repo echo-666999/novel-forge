@@ -705,7 +705,7 @@ class B03OutlineTest extends TestCase
         $bookModel = $plan->config['model'];
         $this->assertNotSame('gpt-4.1', $bookModel);
         $this->assertTrue($plan->config['pause_after_master']);
-        $this->assertSame(180, $plan->config['timeout_seconds']);
+        $this->assertSame(300, $plan->config['timeout_seconds']);
         Queue::assertPushed(RunOutlineBatchJob::class, fn (RunOutlineBatchJob $job): bool => $job->connection === 'redis_content_acceptance');
         $arc = fn (string $title, int $start, int $end): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'turning_point' => $title.'转折', 'climax' => $title.'高潮', 'ending_state' => $title.'结束'];
         $volume = fn (string $title, int $start, int $end, array $arcs): array => ['title' => $title, 'start' => $start, 'end' => $end, 'goal' => $title.'目标', 'opponent' => '篡改者', 'climax' => $title.'高潮', 'ending_state' => $title.'卷末', 'threads_in_play' => ['A'], 'arcs' => $arcs];
@@ -743,9 +743,9 @@ class B03OutlineTest extends TestCase
         app(OutlineGenerationService::class)->continue($plan->id);
         $this->drain();
         $plan->refresh();
-        // 手动继续不得把全书大纲计划的 180 秒等待改成 60 秒，否则章节批次会在模型写完前被掐断。
-        $this->assertSame(180, collect($plan->control_history)->last()['timeout_seconds']);
-        $this->assertSame(180, $novel->stages()->where('stage', 'outline')->where('input->range->start', 1)->sole()->input['generation_config']['timeout_seconds']);
+        // 手动继续使用300秒等待，DeepSeek、GPT、Grok 共用，不得改回60秒。
+        $this->assertSame(300, collect($plan->control_history)->last()['timeout_seconds']);
+        $this->assertSame(300, $novel->stages()->where('stage', 'outline')->where('input->range->start', 1)->sole()->input['generation_config']['timeout_seconds']);
         $this->assertSame(['volume_ready', 'awaiting_next_volume'], [$plan->status, $plan->stop_reason]);
         $this->assertSame(46, $plan->next_chapter);
         $ranges = $novel->stages()->where('stage', 'outline')->where('status', 'completed')->orderBy('id')->get()->map(fn ($stage): array => [$stage->input['range']['start'], $stage->input['range']['end']])->all();
@@ -987,6 +987,46 @@ class B03OutlineTest extends TestCase
         $this->assertSame(16384, CostLog::query()->where('novel_stage_id', $retry->id)->sole()->request_parameters['max_output_tokens']);
         Http::assertSent(fn (Request $request): bool => ($request['max_output_tokens'] ?? null) === 16384
             && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '本批输出上限为16384'));
+    }
+
+    /** 旧计划冻结180秒时，继续只把本批等待升到300秒，DeepSeek、GPT、Grok 共用，冻结配置不改。 */
+    public function test_continue_upgrades_frozen_180_timeout_to_300_without_rewriting_plan(): void
+    {
+        $confirmation = NovelSettingConfirmation::factory()->create(['confirmed_by' => auth()->id()]);
+        $novel = $confirmation->novel;
+        $novel->update(['target_chapters' => 40, 'generation_config' => [...$novel->generation_config,
+            'master_outline' => MasterOutline::VERSION, 'unit_rolling' => MasterOutline::UNIT_VERSION, 'volume_detail' => MasterOutline::DETAIL_VERSION]]);
+        $plan = app(OutlineGenerationService::class)->start($novel, $confirmation->id, auth()->user());
+        $master = [...self::masterOutline(40), 'volumes' => [['title' => '灯塔卷', 'start' => 1, 'end' => 40, 'goal' => '找到师父', 'opponent' => '篡改者', 'climax' => '对质', 'ending_state' => '拿到原档', 'threads_in_play' => ['A']]]];
+        $batch = function (int $start, int $end): string {
+            $data = self::batch($start, $end, 40);
+            unset($data['roadmap']);
+
+            return json_encode($data);
+        };
+        Http::fakeSequence('https://api.openai.com/v1/responses')
+            ->push(B02SettingTest::response(json_encode($master)))
+            ->push(B02SettingTest::response(json_encode(self::volumeDetail(1, 40))))
+            ->push(['error' => ['message' => '测试服务中断']], 503)
+            ->push(B02SettingTest::response($batch(1, 10)));
+        $this->drain();
+        $this->assertSame(['paused', 'master_ready'], [$plan->fresh()->status, $plan->fresh()->stop_reason]);
+        app(OutlineGenerationService::class)->continue($plan->id);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(['error', 'batch_failed', 1], [$plan->status, $plan->stop_reason, $plan->next_chapter]);
+        DB::table('novel_outline_plans')->where('id', $plan->id)->update(['config' => json_encode([...$plan->config, 'timeout_seconds' => 180])]);
+        $this->assertSame(180, $plan->fresh()->config['timeout_seconds']);
+        app(OutlineGenerationService::class)->continue($plan->id, true);
+        $this->assertSame(300, collect($plan->fresh()->control_history)->last()['timeout_seconds']);
+        $this->drain();
+        $plan->refresh();
+        $this->assertSame(180, $plan->config['timeout_seconds']);
+        $retry = $novel->stages()->where('stage', 'outline')->where('input->range->start', 1)->where('status', 'completed')->latest('id')->firstOrFail();
+        $this->assertSame(300, $retry->input['generation_config']['timeout_seconds']);
+        $this->assertSame(300, CostLog::query()->where('novel_stage_id', $retry->id)->sole()->request_parameters['timeout_seconds']);
+        $this->assertSame(1, $novel->stages()->where('stage', 'outline')->where('input->mode', 'master')->count());
+        $this->assertSame(1, $novel->stages()->where('stage', 'outline')->where('input->mode', 'volume_detail')->count());
     }
 
     /** 全书页在请求期间自己刷新，并写明正在调用的那一步；细卷纲连接失败时书保持暂停，说明失败的那一次，继续前必须确认未知结果。 */

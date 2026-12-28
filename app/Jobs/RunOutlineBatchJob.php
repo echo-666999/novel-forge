@@ -22,7 +22,7 @@ class RunOutlineBatchJob implements ShouldQueue
     /** 载荷只含计划和归属令牌，不保存创意或凭据。 */
     public function __construct(public int $planId, public string $invocationId, bool $extendedTimeout = false)
     {
-        // 全书大纲与按卷滚动的计划请求更长，用长超时连接：180秒请求 < 330秒任务 < 360秒重新可见。
+        // 全书大纲与按卷滚动的计划请求更长，用长超时连接：300秒请求 < 330秒任务 < 360秒重新可见。
         $this->onConnection($extendedTimeout ? 'redis_content_acceptance' : 'redis');
         if ($extendedTimeout) {
             $this->timeout = 330;

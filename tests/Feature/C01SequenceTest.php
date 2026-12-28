@@ -1139,7 +1139,7 @@ class C01SequenceTest extends TestCase
         $this->assertTrue(collect($run->history)->contains('action', 'automatic_recovery'));
     }
 
-    /** 恢复旧规划不覆盖60秒历史，新尝试冻结180秒且继续通过正常门禁。 */
+    /** 恢复旧规划不覆盖60秒历史，新尝试冻结300秒且继续通过正常门禁。 */
     public function test_outline_recovery_freezes_longer_timeout_without_overwriting_old_plan(): void
     {
         $service = app(ProductionRunService::class);
@@ -1163,7 +1163,7 @@ class C01SequenceTest extends TestCase
         $this->assertSame(60, CostLog::latest('id')->firstOrFail()->request_parameters['timeout_seconds']);
         $run = $service->advance($run->id);
         $this->assertSame('content', $run->step, $run->error ?? '');
-        $this->assertSame(180, CostLog::latest('id')->firstOrFail()->request_parameters['timeout_seconds']);
+        $this->assertSame(300, CostLog::latest('id')->firstOrFail()->request_parameters['timeout_seconds']);
         $this->assertSame($config, $plan->refresh()->config);
     }
 

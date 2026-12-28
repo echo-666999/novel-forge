@@ -55,11 +55,11 @@ final class OutlineGenerationService
             if ($model === '' || strlen($model) > 128 || $masterModel === '' || strlen($masterModel) > 128) {
                 $this->reject('默认模型标识不合法。');
             }
-            // 自动编排任务有210秒执行窗口；普通大纲队列仍保持60秒请求边界。
-            // 建书时冻结了全书大纲的新书：先生成总纲与分卷，再按卷滚动生成章节大纲；请求更长，统一用长超时队列。
+            // 普通大纲队列仍保持60秒请求边界。
+            // 建书时冻结了全书大纲的新书：先生成总纲与分卷，再按卷滚动生成章节大纲；请求等待300秒，统一用长超时队列。
             $production = ProductionRun::where('novel_id', $novel->id)->exists();
             $master = ($novel->generation_config['master_outline'] ?? null) === MasterOutline::VERSION;
-            $timeout = $master || $production ? 180 : 60;
+            $timeout = $master || $production ? TextRequestOptions::EXTENDED_TIMEOUT_SECONDS : 60;
             $config = TextRequestOptions::outline($settings->temperature, 1, min(10, $novel->target_chapters), $novel->target_chapters, $timeout)->toArray();
             unset($config['range']);
             $token = (string) Str::uuid7();
@@ -121,8 +121,8 @@ final class OutlineGenerationService
             }
             $limit = $novel->max_execution_count;
             $switch = $this->switchModel($plan, $novel);
-            // 全书大纲走 330 秒任务，章节批次也要等满计划里的 180 秒。手动继续若改回 60 秒，章纲会在模型还没写完时被掐断，并记成“结果无法确认”。
-            $timeout = MasterOutline::frozen($plan->config) || ProductionRun::where('novel_id', $novel->id)->exists() ? 180 : 60;
+            // 全书大纲走 330 秒任务。章节批次等待 300 秒，DeepSeek、GPT、Grok 共用这一上限，写完即返回。手动继续若改回 60 秒，章纲会在模型还没写完时被掐断，并记成“结果无法确认”。
+            $timeout = $this->liveTimeout($plan);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'invocation_id' => (string) Str::uuid7(),
                 'control_history' => [...$plan->control_history, [...$this->control('continue', $authorId, $limit, $limit, $reason ?? '显式继续现有大纲'), 'timeout_seconds' => $timeout, ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false]);
@@ -184,7 +184,7 @@ final class OutlineGenerationService
                 'stage' => Stage::Outline, 'status' => StageStatus::Running,
                 'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
                 'input' => [...$plan->snapshot, ...app(SocialOrderVersions::class)->outlineOverride($novel, $plan->snapshot), 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'master',
-                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $plan->config,
+                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $this->attemptConfig($plan),
                     'range' => ['start' => 0, 'end' => 0, 'total' => $plan->target_chapters],
                     'previous_stage_id' => $plan->confirmation->source_stage_id,
                     'execution' => ['execution_count' => $novel->execution_count + 1, 'max_execution_count' => $novel->max_execution_count]],
@@ -202,7 +202,7 @@ final class OutlineGenerationService
                 'stage' => Stage::Outline, 'status' => StageStatus::Running,
                 'execution_count' => (int) $novel->stages()->where('stage', Stage::Outline->value)->max('execution_count') + 1,
                 'input' => [...$plan->snapshot, ...app(SocialOrderVersions::class)->outlineOverride($novel, $plan->snapshot), 'simulation' => false, 'pipeline' => ['version' => OutlineSchema::VERSION], 'mode' => 'volume_detail',
-                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $plan->config,
+                    'outline_plan_id' => $plan->id, 'invocation_id' => $token, 'generation_config' => $this->attemptConfig($plan),
                     'range' => ['start' => $detail['volume']['start'], 'end' => $detail['volume']['end'], 'total' => $plan->target_chapters],
                     'roadmap' => $plan->roadmap, 'handoff' => $plan->handoff, 'volume_detail' => $detail,
                     'previous_chapters' => $plan->chapters()->where('chapter_number', '>=', max(1, $plan->next_chapter - 10))->orderBy('chapter_number')->get()
@@ -254,11 +254,7 @@ final class OutlineGenerationService
         $feedback = $rhythm ? (data_get($previous?->output, 'data.rhythm_issues') ?? []) : [];
         $threadFeedback = $threaded ? (data_get($previous?->output, 'data.thread_issues') ?? []) : [];
         // 旧计划配置不覆盖；显式恢复的等待时间单独冻结在新尝试与操作记录中。
-        $attemptConfig = $plan->config;
-        $latestControl = collect($plan->control_history)->last();
-        if (isset($latestControl['timeout_seconds'])) {
-            $attemptConfig['timeout_seconds'] = $latestControl['timeout_seconds'];
-        }
+        $attemptConfig = $this->attemptConfig($plan);
         // 作者在继续或生成下一卷时改了章节大纲模型：本批按变更后的模型请求，冻结进本批尝试。
         $attemptConfig['model'] = self::outlineModel($plan);
         // 旧计划冻结的章纲上限仍是8192；本批按当前上限请求。已完成的全书大纲和卷与单元不重跑，计划冻结配置本身不改。
@@ -394,7 +390,7 @@ final class OutlineGenerationService
             }
             $switch = $this->switchModel($plan, $novel);
             $plan->update(['status' => 'pending', 'stop_reason' => null, 'outline_through' => $through, 'invocation_id' => (string) Str::uuid7(),
-                'control_history' => [...$plan->control_history, [...$this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, $detail ? '为第'.$plan->next_chapter.'章起这一卷生成细卷纲，再生成第一个单元的章节大纲' : '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲'), ...$switch]]]);
+                'control_history' => [...$plan->control_history, [...$this->control('extend_volume', $authorId, $novel->max_execution_count, $novel->max_execution_count, $detail ? '为第'.$plan->next_chapter.'章起这一卷生成细卷纲，再生成第一个单元的章节大纲' : '生成第'.$plan->next_chapter.'至'.$through.'章的章节大纲'), 'timeout_seconds' => $this->liveTimeout($plan), ...$switch]]]);
             $novel->update(['status' => NovelStatus::Pending, 'pause_requested' => false, 'current_stage' => Stage::Outline]);
 
             return $plan;
@@ -485,6 +481,28 @@ final class OutlineGenerationService
             $plan->update(['status' => 'error', 'stop_reason' => 'queue_interrupted']);
             $novel->update(['status' => NovelStatus::Error]);
         });
+    }
+
+    /** 全书大纲或自动生产使用300秒等待；旧的60秒计划保持短等待。 */
+    private function liveTimeout(NovelOutlinePlan $plan): int
+    {
+        return MasterOutline::frozen($plan->config) || ProductionRun::where('novel_id', $plan->novel_id)->exists()
+            ? TextRequestOptions::EXTENDED_TIMEOUT_SECONDS
+            : 60;
+    }
+
+    /** 本批尝试沿用计划冻结配置，并采用最近一次操作写下的等待时间。
+     * @return array<string, mixed>
+     */
+    private function attemptConfig(NovelOutlinePlan $plan): array
+    {
+        $config = $plan->config;
+        $timeout = collect($plan->control_history)->last()['timeout_seconds'] ?? null;
+        if (is_int($timeout)) {
+            $config['timeout_seconds'] = $timeout;
+        }
+
+        return $config;
     }
 
     /** 显式投递并捕获回执不确定性，只能标记尚未被消费者领用的同令牌计划。 */

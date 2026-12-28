@@ -122,8 +122,11 @@ final class AiTextGenerationService
         } catch (AiGenerationException $exception) {
             $elapsed = (int) ((hrtime(true) - $started) / 1000000);
             if (! $this->emptyConnectionCanReplay($exception, $elapsed)) {
-                $this->recordProviderFailure($log, $exception, $started, $prices, $mode, $model, $exception->getMessage());
-                throw new AiGenerationException($exception->getMessage(), $exception->category, $exception->status, costLogId: $log->id);
+                $message = $exception->category === 'provider_connection' && $elapsed >= ($options->timeoutSeconds * 1000) - 2000
+                    ? '等待已到'.$options->timeoutSeconds.'秒，'.$exception->getMessage()
+                    : $exception->getMessage();
+                $this->recordProviderFailure($log, $exception, $started, $prices, $mode, $model, $message);
+                throw new AiGenerationException($message, $exception->category, $exception->status, costLogId: $log->id);
             }
             // 不到1秒、没有正文也没有用量：同一次费用记录里再发一次，不另开运行。
             $parameters['empty_connection_replay'] = ['after_ms' => $elapsed];
