@@ -139,6 +139,7 @@ class NovelResource extends Resource
         return [
             'index' => ListNovels::route('/'),
             'create' => CreateNovel::route('/create'),
+            'guide' => Pages\GuidedCreateNovel::route('/guide'),
             'view' => ViewNovel::route('/{record}'),
             // 所有小说共用的章节目录，避免只能从首章入口逐步寻找。
             'chapters' => Pages\ChapterDirectory::route('/{record}/chapters'),

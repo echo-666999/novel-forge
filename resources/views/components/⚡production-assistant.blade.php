@@ -6,6 +6,7 @@ use App\Services\Ai\ProductionAssistant as ProductionAssistantService;
 use App\Services\Ai\ProductionAssistantContext;
 use Filament\Notifications\Notification;
 use Illuminate\Support\Facades\RateLimiter;
+use Livewire\Attributes\On;
 use Livewire\Component;
 
 new class extends Component
@@ -66,6 +67,25 @@ new class extends Component
         $this->messages = $this->storedMessages();
     }
 
+    /** 引导建书页打开整理创意并带入已填内容，不自动发送。同一份草稿接着上次的对话；别的对话清掉，免得两本书混在一起。 */
+    #[On('open-premise-assistant')]
+    public function openForGuide(string $content = '', string $owner = ''): void
+    {
+        abort_unless(auth()->check(), 403);
+        $this->switchMode('premise');
+        $this->resetErrorBag();
+        $sameDraft = $owner !== '' && session(PremiseAssistant::ownerSessionKey()) === $owner;
+        session([PremiseAssistant::ownerSessionKey() => $owner]);
+        if ($sameDraft && $this->messages !== []) {
+            return;
+        }
+        if ($this->messages !== []) {
+            $this->clear();
+            Notification::make()->info()->title('已为这本书开始新对话')->body('之前的整理创意对话已清掉。')->send();
+        }
+        $this->draft = mb_substr(trim($content), 0, 2000);
+    }
+
     /** 按当前功能提问。生产问题用页面地址读这本书的状态；整理创意不读书。 */
     public function ask(string $pageUrl): void
     {
@@ -90,6 +110,9 @@ new class extends Component
         RateLimiter::hit($this->rateKey(), 60);
         $this->allowAssistantRequestTime();
         $history = $this->messages;
+        if ($this->mode === 'premise' && $history === [] && str_contains($pageUrl, '/novels/guide') && preg_match('/[?&]draft=(\d+)/', $pageUrl, $match) === 1) {
+            session([PremiseAssistant::ownerSessionKey() => 'draft-'.$match[1]]);
+        }
         $this->messages[] = ['role' => 'user', 'text' => $question];
         $this->draft = '';
         $this->pageUrl = $pageUrl;

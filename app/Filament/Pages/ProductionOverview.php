@@ -174,7 +174,8 @@ class ProductionOverview extends Dashboard implements HasTable
     /** 创建与书架入口。 */
     protected function getHeaderActions(): array
     {
-        return [Action::make('create')->label('创建小说')->url(NovelResource::getUrl('create')),
+        return [Action::make('create')->label('创建小说')->url(NovelResource::getUrl('guide')),
+            Action::make('quickCreate')->label('快速创建')->color('gray')->url(NovelResource::getUrl('create')),
             Action::make('novels')->label('小说书架')->color('gray')->url(NovelResource::getUrl('index'))];
     }
 }

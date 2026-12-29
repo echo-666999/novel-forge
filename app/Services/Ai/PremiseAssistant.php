@@ -35,6 +35,12 @@ final class PremiseAssistant
         return 'premise-draft.'.auth()->id();
     }
 
+    /** 记下整理创意的对话是为哪一份引导建书草稿开的。 */
+    public static function ownerSessionKey(): string
+    {
+        return 'premise-assistant-owner.'.auth()->id();
+    }
+
     /** 从助手回复里取出标记之间的最终稿。问答轮没有标记，不当成整理稿。 */
     public static function extract(string $message): string
     {
