@@ -9,6 +9,7 @@ use App\Filament\Resources\Novels\Pages\CreateNovel;
 use App\Filament\Resources\Novels\Pages\ListNovels;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
 use App\Filament\Resources\Novels\Pages\ViewNovelCosts;
+use App\Filament\Resources\Novels\Schemas\NovelInfolist;
 use App\Jobs\RunNovelPipelineJob;
 use App\Jobs\RunSettingJob;
 use App\Models\Chapter;
@@ -220,6 +221,30 @@ class B01NovelCreationTest extends TestCase
             ->assertDontSee('<script>unsafe()</script>', false)->callAction('refreshStatus');
         $this->assertSame(0, $novel->fresh()->execution_count);
         Queue::assertNothingPushed();
+    }
+
+    /** 概览里的原始创意按小标题、段落和列表显示，保存的原文不变。 */
+    public function test_overview_formats_premise_without_changing_stored_text(): void
+    {
+        $premise = "**背景与开局**\n守灯人每晚收到来信。\r\n\r\n她要找到师父。\n\n主要人物：\n- **师父：**十年前失踪。\n- <script>unsafe()</script>\n\n## 结局\n1. 暂不决定";
+        $novel = Novel::factory()->create(['premise_raw' => $premise]);
+
+        $html = NovelInfolist::premise($premise)->toHtml();
+        $this->assertSame(3, substr_count($html, '<h3'));
+        $this->assertSame(3, substr_count($html, '<p'));
+        $this->assertSame(1, substr_count($html, '<ul'));
+        $this->assertSame(2, substr_count($html, '<li'));
+        $this->assertStringContainsString('>背景与开局</h3>', $html);
+        $this->assertStringContainsString('>主要人物：</h3>', $html);
+        $this->assertStringContainsString('>师父：</strong>十年前失踪。', $html);
+        $this->assertStringContainsString('>1. 暂不决定</p>', $html);
+        $this->assertStringContainsString('&lt;script&gt;unsafe()&lt;/script&gt;', $html);
+        $this->assertStringNotContainsString('**', $html);
+        $this->assertStringContainsString('<p style="margin:0">只有一段。</p>', NovelInfolist::premise('只有一段。')->toHtml());
+
+        Livewire::test(ViewNovel::class, ['record' => $novel->id])->assertSuccessful()
+            ->assertSeeHtml('>背景与开局</h3>')->assertDontSeeHtml('**背景与开局**')->assertDontSeeHtml('<script>unsafe()</script>');
+        $this->assertSame($premise, $novel->fresh()->premise_raw);
     }
 
     /** 列表把题材与模式并入书名下方、章数带单位，可按题材搜索；次要操作收进菜单后仍可用。 */

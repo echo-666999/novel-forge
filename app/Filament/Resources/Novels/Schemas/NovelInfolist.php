@@ -28,11 +28,12 @@ use Filament\Schemas\Components\Flex;
 use Filament\Schemas\Components\Grid;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Support\HtmlString;
 
 /** 只读呈现作者原文与当前运行快照，不提供阶段恢复或正文编辑。 */
 class NovelInfolist
 {
-    /** 原始创意完整显示，作者内容按默认文本转义，不作为 HTML 执行。 */
+    /** 原始创意完整显示并按行排版，作者内容先转义，不作为 HTML 执行。 */
     public static function configure(Schema $schema): Schema
     {
         return $schema
@@ -126,7 +127,8 @@ class NovelInfolist
                             ->state(fn (Novel $record): ?string => data_get(self::latestConfirmation($record)?->setting, 'core_conflict'))->extraAttributes(['style' => 'line-height: 1.7']),
                         TextEntry::make('characters_overview')->label('主要人物')
                             ->visible(fn (Novel $record): bool => self::characterLine($record) !== null)->state(fn (Novel $record): ?string => self::characterLine($record)),
-                        TextEntry::make('premise_raw')->label('原始创意')->color('gray')->extraAttributes(['style' => 'line-height: 1.7']),
+                        TextEntry::make('premise_raw')->label('原始创意')->formatStateUsing(fn (?string $state): HtmlString => self::premise($state))
+                            ->extraAttributes(['style' => 'line-height: 1.8; overflow-wrap: anywhere;']),
                     ]),
                 Section::make('完整设定与创作要求')->collapsible()->collapsed()->compact()->columnSpanFull()
                     ->visible(fn (Novel $record): bool => filled($record->creative_brief) || ($record->generation_mode === GenerationMode::SettingReal && self::latestConfirmation($record) !== null))
@@ -178,6 +180,57 @@ class NovelInfolist
                             ->url(fn (Novel $record): string => NovelResource::getUrl('costs', ['record' => $record])),
                     ]),
             ]);
+    }
+
+    /** 原始创意按行排成小标题、段落和列表；只改显示，保存和交给模型的原文不变。 */
+    public static function premise(?string $premise): HtmlString
+    {
+        $lines = array_values(array_filter(array_map(fn (string $line): string => preg_replace('/^\s+|\s+$/u', '', $line) ?? trim($line), preg_split('/\R/u', $premise ?? '') ?: []), fn (string $line): bool => $line !== ''));
+        $bullet = '/^(?:[-*+]\s+|[•●]\s*)(.+)$/u';
+        $blocks = [];
+        $items = [];
+        foreach ($lines as $index => $line) {
+            if (preg_match($bullet, $line, $match) === 1) {
+                $items[] = '<li style="margin:0 0 .35em">'.self::premiseInline($match[1]).'</li>';
+
+                continue;
+            }
+            if ($items !== []) {
+                $blocks[] = self::premiseList($items);
+                $items = [];
+            }
+            $heading = match (true) {
+                preg_match('/^#{1,6}\s+(.+)$/u', $line, $match) === 1 => $match[1],
+                preg_match('/^\*\*([^*]+)\*\*([：:]?)$/u', $line, $match) === 1 => $match[1].$match[2],
+                preg_match('/^【[^【】]{1,30}】$/u', $line) === 1 => $line,
+                preg_match('/^[^，。；！？,;!?*]{1,20}[：:]$/u', $line) === 1 && preg_match($bullet, $lines[$index + 1] ?? '') === 1 => $line,
+                default => null,
+            };
+            $blocks[] = $heading !== null
+                ? '<h3 style="margin:'.($blocks === [] ? '0' : '.6em').' 0 -.25em;font-size:1em;font-weight:600">'.self::premiseInline($heading).'</h3>'
+                : '<p style="margin:0">'.self::premiseInline($line).'</p>';
+        }
+        if ($items !== []) {
+            $blocks[] = self::premiseList($items);
+        }
+
+        return new HtmlString('<div class="nf-premise" style="display:flex;flex-direction:column;gap:.6em">'.implode('', $blocks).'</div>');
+    }
+
+    /** 连续的列表项合成一组。
+     * @param  list<string>  $items
+     */
+    private static function premiseList(array $items): string
+    {
+        return '<ul style="margin:0;padding-left:1.4em;list-style:disc">'.implode('', $items).'</ul>';
+    }
+
+    /** 先转义再把 **文字** 显示成加粗；中文标点紧挨星号时也能识别。 */
+    private static function premiseInline(string $text): string
+    {
+        $escaped = e($text);
+
+        return preg_replace('/\*\*(\S(?:.*?\S)?)\*\*/u', '<strong style="font-weight:600">$1</strong>', $escaped) ?? $escaped;
     }
 
     /** 近期章节显示条数。 */
