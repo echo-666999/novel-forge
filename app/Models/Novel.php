@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /** 小说及其运行计数骨架，正式剧情由后续提交体系维护。 */
 #[Fillable(['title', 'genre', 'premise_raw', 'target_chapters', 'expected_words', 'chapter_length_policy', 'status', 'current_stage', 'execution_count', 'max_execution_count', 'progress', 'chapters_done', 'chapters_total', 'state_version', 'generation_mode', 'generation_config', 'pause_requested', 'run_control_history', 'creative_brief', 'budget_amount', 'budget_currency', 'budget_history', 'active_baseline_id', 'review_strictness', 'story_profile'])]
@@ -122,5 +123,25 @@ class Novel extends Model
     public function outlinePlans(): HasMany
     {
         return $this->hasMany(NovelOutlinePlan::class);
+    }
+
+    /** 引导建书的筹备记录；快速创建和旧书没有。
+     * @return HasOne<NovelPreparation, $this>
+     */
+    public function preparation(): HasOne
+    {
+        return $this->hasOne(NovelPreparation::class);
+    }
+
+    /** 是否还在筹备：未开书、未归档，也没有从别处开始写正文。 */
+    public function isPreparing(): bool
+    {
+        if ($this->archived_at !== null || $this->chapters_done > 0) {
+            return false;
+        }
+        $preparation = $this->preparation;
+
+        return $preparation !== null && $preparation->launched_at === null && ! $this->chapters()->exists()
+            && ! ProductionRun::query()->where('novel_id', $this->id)->exists();
     }
 }

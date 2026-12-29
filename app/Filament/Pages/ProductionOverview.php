@@ -98,7 +98,8 @@ class ProductionOverview extends Dashboard implements HasTable
             TextColumn::make('updated_at')->label('最近活动')->since()->dateTimeTooltip('Y-m-d H:i')->sortable()->color('gray'),
         ])->filters([SelectFilter::make('status')->label('状态')->options(collect(NovelStatus::cases())->mapWithKeys(fn ($status): array => [$status->value => $status->label()])->all())])
             ->recordActions([
-                Action::make('open')->label('打开工作台')->url(fn (Novel $record): string => NovelResource::getUrl('view', ['record' => $record])),
+                Action::make('open')->label(fn (Novel $record): string => $record->isPreparing() ? '继续筹备' : '打开工作台')
+                    ->url(fn (Novel $record): string => NovelResource::getUrl($record->isPreparing() ? 'prepare' : 'view', ['record' => $record])),
                 Action::make('chapters')->label('章节目录')->url(fn (Novel $record): string => NovelResource::getUrl('chapters', ['record' => $record])),
                 Action::make('recover')->label('运行与恢复')->url(fn (Novel $record): string => NovelResource::getUrl('run', ['record' => $record])),
             ])

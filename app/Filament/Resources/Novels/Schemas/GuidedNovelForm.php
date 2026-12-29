@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Novels\Schemas;
 use App\Filament\Resources\Novels\Pages\GuidedCreateNovel;
 use App\Services\Pipeline\GuidedPremise;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Textarea;
 use Filament\Schemas\Components\Callout;
@@ -15,7 +16,7 @@ use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\View;
 use Filament\Schemas\Components\Wizard\Step;
 
-/** 引导建书的步骤。题材、文风、篇幅、生产方式和确认摘要与快速创建共用。 */
+/** 引导建书的步骤。题材、文风、篇幅、模型和确认摘要与快速创建共用；生产方式和评审严格度留到确认开书时选。 */
 class GuidedNovelForm
 {
     /** 步骤键与名称，按填写顺序。
@@ -27,8 +28,8 @@ class GuidedNovelForm
         'conflict' => '冲突与走向',
         'readers' => '结局与读者',
         'style' => '文风',
-        'production' => '篇幅与生产',
-        'launch' => '确认启动',
+        'production' => '篇幅与模型',
+        'launch' => '生成设定',
     ];
 
     /** 整段粘贴时跳过的步骤。 */
@@ -51,7 +52,7 @@ class GuidedNovelForm
         $pasted = fn (Get $get): bool => $get('guide.mode') === GuidedPremise::PASTE;
         $content = [
             'idea' => [
-                NovelForm::titleField()->helperText('可以先起个暂定名，确认启动前都能回来改。'),
+                NovelForm::titleField()->helperText('开始生成设定前都能回来改，之后不能再改。'),
                 Radio::make('guide.mode')->label('填写方式')->inline()->required()->live()->default(GuidedPremise::GUIDED)
                     ->options([GuidedPremise::GUIDED => '按问题一步步填', GuidedPremise::PASTE => '直接粘贴完整创意']),
                 self::question('idea')->required()->visible($guided)->rows(3)
@@ -105,7 +106,8 @@ class GuidedNovelForm
             ],
             'production' => [
                 Grid::make(3)->schema(NovelForm::lengthFields()),
-                ...NovelForm::productionFields(),
+                ...array_slice(NovelForm::productionFields(), 1, 2),
+                Text::make('生产方式和评审严格度在审定设定和大纲之后、确认开书时再选。')->color('gray'),
             ],
             'launch' => [
                 Section::make('预览原始创意')->schema([
@@ -123,9 +125,11 @@ class GuidedNovelForm
                                 ->action(fn () => $page->recomposePremise()),
                         ]),
                 ]),
-                Section::make('即将启动')->schema([
+                Section::make('即将生成设定')->schema([
                     View::make('filament.resources.novels.partials.launch-summary')
-                        ->viewData(fn (Get $get): array => NovelForm::summary($get)),
+                        ->viewData(fn (Get $get): array => self::summary($get)),
+                    Checkbox::make('accept_setting_request')->label('我确认调用模型生成设定并产生费用。')->accepted()
+                        ->validationMessages(['accepted' => '请先勾选确认，再开始生成设定。']),
                 ]),
             ],
         ];
@@ -140,6 +144,21 @@ class GuidedNovelForm
         }
 
         return $steps;
+    }
+
+    /** 沿用快速创建的摘要，换成筹备流程的说明。
+     * @return array{groups: list<array{title: string, rows: list<array{label: string, value: string, note?: string}>}>, notice: string}
+     */
+    private static function summary(Get $get): array
+    {
+        $summary = NovelForm::summary($get, preparing: true);
+        $summary['groups'][1]['title'] = '模型与预算';
+        $summary['groups'][2]['title'] = '本次生成';
+        $summary['groups'][2]['rows'][0]['value'] = '只发送1次设定请求。之后依次回答待确认问题、审定设定、全书大纲和开头章纲，每次调用模型前都会先问你。';
+        $summary['groups'][2]['rows'][] = ['label' => '之后', 'value' => '生成成功的设定不能重新生成。要大改创意或篇幅，只能另起一份筹备。'];
+        $summary['notice'] = '点「开始生成设定」后会调用模型并产生费用。所有请求和失败都会记录在筹备页右上角的「费用明细」。';
+
+        return $summary;
     }
 
     private static function question(string $key): Textarea

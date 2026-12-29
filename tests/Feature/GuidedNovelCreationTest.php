@@ -25,7 +25,7 @@ use Livewire\Features\SupportTesting\Testable;
 use Livewire\Livewire;
 use Tests\TestCase;
 
-/** 引导建书：分步填写、草稿续填、预览创意、助手接入，确认后沿用原有建书流程。 */
+/** 引导建书：分步填写、草稿续填、预览创意、助手接入，确认后沿用原有建书流程并进入筹备。 */
 class GuidedNovelCreationTest extends TestCase
 {
     use DatabaseMigrations;
@@ -100,9 +100,15 @@ class GuidedNovelCreationTest extends TestCase
         $this->assertSame(0, CostLog::query()->count());
         Queue::assertNothingPushed();
 
-        $page->call('create')->assertHasNoFormErrors()->assertNotified('小说已创建，已提交启动请求');
+        $page->call('create')->assertHasFormErrors(['accept_setting_request']);
+        $this->assertSame(0, Novel::query()->count());
+        $page->set('data.accept_setting_request', true)->call('create')->assertHasNoFormErrors()->assertNotified('已开始生成设定');
         $novel = Novel::query()->sole();
-        $page->assertRedirect(NovelResource::getUrl('view', ['record' => $novel]));
+        $page->assertRedirect(NovelResource::getUrl('prepare', ['record' => $novel]));
+        $this->assertTrue($novel->isPreparing());
+        $this->assertSame($this->author->id, $novel->preparation->user_id);
+        $this->assertSame('阿禾，二十岁的守灯人。', $novel->preparation->draft['answers']['guide']['protagonist']);
+        $this->assertSame($expected, $novel->preparation->draft['composed_premise']);
         $this->assertSame($expected, $novel->premise_raw);
         $this->assertSame(['ending_preference' => '开放式结局'], $novel->creative_brief);
         $this->assertSame(12, $novel->target_chapters);
@@ -120,7 +126,7 @@ class GuidedNovelCreationTest extends TestCase
 
         $page = Livewire::withQueryParams(['draft' => $draft->id])->test(GuidedCreateNovel::class)
             ->assertSet('step', 'opening')->assertSet('data.guide.pressure', '灯油只够三天。')
-            ->assertSet('data.production_mode', 'manual');
+            ->assertSet('data.budget_currency', 'CNY');
         $this->assertSame(2, $page->instance()->getStartStep());
         $this->get('/admin/novels/guide?draft='.$draft->id)->assertOk()->assertSee('startStep: 2', false);
         $page->goToWizardStep(3)->assertSet('step', 'conflict');
@@ -157,7 +163,7 @@ class GuidedNovelCreationTest extends TestCase
         $page = Livewire::test(GuidedCreateNovel::class)->set('data.title', '归舟录')
             ->set('data.guide.mode', GuidedPremise::PASTE)->set('data.guide.pasted', $premise)
             ->goToNextWizardStep()->assertHasNoFormErrors()->assertSet('step', 'readers');
-        $page->call('create')->assertHasNoFormErrors();
+        $page->set('data.accept_setting_request', true)->call('create')->assertHasNoFormErrors();
         $this->assertSame($premise, Novel::query()->sole()->premise_raw);
     }
 
@@ -190,7 +196,7 @@ class GuidedNovelCreationTest extends TestCase
         session([PremiseAssistant::draftSessionKey() => '整理后的创意。']);
         $page->dispatch('premise-draft-accepted', premise: '整理后的创意。')->assertSet('data.premise_raw', '整理后的创意。');
         $this->assertNull(PremiseAssistant::storedDraft());
-        $page->call('create')->assertHasNoFormErrors();
+        $page->set('data.accept_setting_request', true)->call('create')->assertHasNoFormErrors();
         $this->assertSame('整理后的创意。', Novel::query()->sole()->premise_raw);
     }
 
@@ -201,13 +207,17 @@ class GuidedNovelCreationTest extends TestCase
             ->assertSet('data.guide.pasted', '助手整理稿。')->assertSet('data.premise_raw', '助手整理稿。');
     }
 
-    public function test_automatic_mode_and_rejected_launch_keep_existing_rules(): void
+    /** 旧草稿里的自动生产方式不再直接启动；没确认时保留草稿。 */
+    public function test_production_mode_waits_for_launch_and_unconfirmed_keeps_draft(): void
     {
-        $page = $this->started()->set('data.target_chapters', 5)->set('data.production_mode', 'auto_ten')
-            ->call('create')->assertHasFormErrors(['target_chapters'])->assertNotified('小说未创建');
+        $draft = NovelDraft::factory()->for($this->author, 'user')->create(['answers' => ['title' => '归舟录', 'guide' => ['mode' => 'guided', 'idea' => '守灯人。'], 'production_mode' => 'auto_first']]);
+        $page = Livewire::withQueryParams(['draft' => $draft->id])->test(GuidedCreateNovel::class)
+            ->assertFormFieldDoesNotExist('production_mode')->assertFormFieldDoesNotExist('review_strictness')
+            ->assertSee('本次生成')->assertDontSee('生产安排')
+            ->call('create')->assertHasFormErrors(['accept_setting_request']);
         $this->assertSame(1, NovelDraft::query()->count());
-        $page->set('data.production_mode', 'auto_first')->call('create')->assertHasNoFormErrors();
-        $this->assertSame(1, ProductionRun::query()->sole()->chapter_limit);
+        $page->set('data.accept_setting_request', true)->call('create')->assertHasNoFormErrors();
+        $this->assertSame(0, ProductionRun::query()->count());
         $this->assertSame(0, NovelDraft::query()->count());
     }
 
@@ -229,8 +239,8 @@ class GuidedNovelCreationTest extends TestCase
     {
         $first = $this->started();
         $second = Livewire::withQueryParams(['draft' => NovelDraft::query()->sole()->id])->test(GuidedCreateNovel::class);
-        $first->call('create')->assertHasNoFormErrors();
-        $second->call('create')->assertNotified('小说未创建');
+        $first->set('data.accept_setting_request', true)->call('create')->assertHasNoFormErrors();
+        $second->set('data.accept_setting_request', true)->call('create')->assertNotified('小说未创建');
         $this->assertSame(1, Novel::query()->count());
     }
 }

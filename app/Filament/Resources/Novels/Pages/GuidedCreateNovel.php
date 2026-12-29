@@ -9,6 +9,8 @@ use App\Models\StoryPreset;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Ai\PremiseAssistant;
 use App\Services\Pipeline\GuidedPremise;
+use App\Services\Pipeline\NovelCreationResult;
+use App\Services\Pipeline\NovelPreparationService;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Notifications\Notification;
@@ -27,7 +29,7 @@ use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 
-/** 引导建书：分步填写并自动存草稿，最后预览原始创意，再走与快速创建相同的建书流程。 */
+/** 引导建书：分步填写并自动存草稿，最后预览原始创意并确认生成设定，之后进入筹备页。 */
 class GuidedCreateNovel extends CreateNovel
 {
     protected static ?string $title = '引导建书';
@@ -37,7 +39,7 @@ class GuidedCreateNovel extends CreateNovel
     /** 草稿里保存的字段。 */
     private const DRAFT_FIELDS = ['guide', 'title', 'genre', 'genre_pack', 'story_elements', 'era_preset', 'premise_raw', 'creative_brief',
         'style_preset', 'style_intensity', 'style_layers', 'style_boosts', 'target_chapters', 'expected_words', 'chapter_length_policy',
-        'budget_amount', 'budget_currency', 'production_mode', 'automatic_model', 'stage_models', 'review_strictness'];
+        'budget_amount', 'budget_currency', 'automatic_model', 'stage_models'];
 
     /** 单份草稿的大小上限，防止异常输入写进库。 */
     private const DRAFT_BYTES = 500000;
@@ -124,7 +126,7 @@ class GuidedCreateNovel extends CreateNovel
     public function getSubheading(): string
     {
         return $this->draftId === null
-            ? '填写后自动保存草稿。点「创建并启动」之前不会生成小说。'
+            ? '填写后自动保存草稿。点「开始生成设定」之前不会生成小说。'
             : '草稿已自动保存，可以随时离开，之后在小说书架点「继续填写」。';
     }
 
@@ -140,7 +142,7 @@ class GuidedCreateNovel extends CreateNovel
     /** 去掉快捷键，避免顺手按保存就启动付费生成。 */
     protected function getCreateFormAction(): Action
     {
-        return parent::getCreateFormAction()->keyBindings(null);
+        return parent::getCreateFormAction()->label('开始生成设定')->keyBindings(null);
     }
 
     protected function getCancelFormAction(): Action
@@ -229,7 +231,7 @@ class GuidedCreateNovel extends CreateNovel
         $this->composedPremise = GuidedPremise::compose($data);
         $this->data['premise_raw'] = $premise;
         $this->persist();
-        Notification::make()->info()->title('整理稿已放进原始创意预览')->body('在最后一步「确认启动」里查看和修改。')->send();
+        Notification::make()->info()->title('整理稿已放进原始创意预览')->body('在最后一步「生成设定」里查看和修改。')->send();
     }
 
     #[Unexposed]
@@ -257,7 +259,7 @@ class GuidedCreateNovel extends CreateNovel
     #[Unexposed]
     public function premiseHint(): string
     {
-        $hint = '可以直接修改，建书后原样进入设定、大纲和正文。';
+        $hint = '可以直接修改，开始生成后原样进入设定、大纲和正文。';
         $data = (array) $this->data;
         if (GuidedPremise::isPasted($data) || $this->premiseWasEdited()) {
             return $hint;
@@ -295,7 +297,8 @@ class GuidedCreateNovel extends CreateNovel
      */
     protected function handleRecordCreation(array $data): Model
     {
-        unset($data['guide']);
+        unset($data['guide'], $data['accept_setting_request']);
+        $data['production_mode'] = 'manual';
         $this->draftId ??= $this->pageDraft()?->id;
         if ($this->draftId === null) {
             return $this->createNovel($data);
@@ -335,6 +338,25 @@ class GuidedCreateNovel extends CreateNovel
 
             throw ValidationException::withMessages($errors);
         }
+    }
+
+    protected function startCreation(array $data, ?string $model): NovelCreationResult
+    {
+        return app(NovelPreparationService::class)->begin($data, Filament::auth()->user(), [
+            'answers' => array_intersect_key((array) $this->data, array_flip(self::DRAFT_FIELDS)), 'composed_premise' => $this->composedPremise,
+        ], $model);
+    }
+
+    protected function getCreatedNotification(): ?Notification
+    {
+        return $this->startupConfirmed
+            ? Notification::make()->success()->title('已开始生成设定')->body('这本书现在是「筹备中」，确认开书后才开始写正文。')
+            : Notification::make()->warning()->title('筹备已保存，生成任务投递未确认')->body('请在筹备页查看状态，不必重新填写。');
+    }
+
+    protected function getRedirectUrl(): string
+    {
+        return NovelResource::getUrl('prepare', ['record' => $this->record]);
     }
 
     private function refuse(string $message): never

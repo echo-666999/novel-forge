@@ -312,10 +312,10 @@ class NovelForm
     /** 启动前的确认摘要：按组给出标签、值和补充说明。
      * @return array{groups: list<array{title: string, rows: list<array{label: string, value: string, note?: string}>}>, notice: string}
      */
-    public static function summary(Get $get): array
+    public static function summary(Get $get, bool $preparing = false): array
     {
         $chapters = (int) $get('target_chapters');
-        $mode = (string) ($get('production_mode') ?? 'manual');
+        $mode = $preparing ? 'manual' : (string) ($get('production_mode') ?? 'manual');
         $model = $get('automatic_model') ?: app(GeneralSettings::class)->default_model;
         $batches = OutlineGenerationService::batchCount(max(1, $chapters));
         $modeText = self::MODES[$mode] ?? $mode;
@@ -359,6 +359,10 @@ class NovelForm
             'auto_ten' => [2 + $batches + 50, 2 + $batches + 70],
             default => [1, 1],
         };
+        if ($preparing) {
+            $production = array_values(array_filter($production, fn (array $row): bool => ! in_array($row['label'], ['生产方式', '评审严格度'], true)));
+            $model = $get('stage_models.setting') ?: $model;
+        }
         $forecast = app(CostForecast::class)->range((string) $model, $requests[0], $requests[1], $mode === 'manual' ? 4096 : 8192);
         $requestNote = $requests[0] === $requests[1] ? $requests[0].'次请求' : '约'.$requests[0].'～'.$requests[1].'次请求';
         $cost = $forecast['known']

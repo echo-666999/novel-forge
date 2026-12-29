@@ -19,6 +19,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 /** 小说列表只读查看状态，通过轻量轮询显示后台消费者的最新结果。 */
 class NovelsTable
@@ -27,9 +28,10 @@ class NovelsTable
     public static function configure(Table $table): Table
     {
         return $table
+            ->modifyQueryUsing(fn (Builder $query): Builder => $query->with('preparation'))
             ->defaultSort('id', 'desc')->poll('5s')
             ->emptyStateHeading('还没有小说')->emptyStateDescription('点击“创建小说”，保存你的第一条创意。')
-            ->recordUrl(fn (Novel $record): string => NovelResource::getUrl('view', ['record' => $record]))
+            ->recordUrl(fn (Novel $record): string => NovelResource::getUrl($record->isPreparing() ? 'prepare' : 'view', ['record' => $record]))
             ->columns([
                 TextColumn::make('title')->label('小说')->searchable(['title', 'genre'])->weight('bold')->limit(35)
                     ->description(fn (Novel $record): string => collect([$record->genre ?: '题材未填写', $record->generation_mode === GenerationMode::SettingReal ? null : $record->generation_mode->label(), $record->archived_at ? '已归档' : null])->filter()->implode(' · ')),
@@ -53,7 +55,9 @@ class NovelsTable
                     ->options(collect(NovelStatus::cases())->mapWithKeys(fn (NovelStatus $status): array => [$status->value => NovelResource::statusLabel($status)])->all()),
             ])
             ->recordActions([
-                ViewAction::make()->label('打开工作台'),
+                Action::make('resumePreparation')->label('继续筹备')->visible(fn (Novel $record): bool => $record->isPreparing())
+                    ->url(fn (Novel $record): string => NovelResource::getUrl('prepare', ['record' => $record])),
+                ViewAction::make()->label('打开工作台')->hidden(fn (Novel $record): bool => $record->isPreparing()),
                 ActionGroup::make([
                     Action::make('copyInput')->label('复制创作输入')->url(fn (Novel $record): string => NovelResource::getUrl('create', ['copy_from' => $record->id])),
                     // 归档只是分类；弹窗明确不改变队列运行，避免作者误以为已经暂停。

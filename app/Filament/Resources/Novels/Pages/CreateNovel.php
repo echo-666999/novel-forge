@@ -9,6 +9,7 @@ use App\Models\Novel;
 use App\Models\ProductionRun;
 use App\Services\Ai\PremiseAssistant;
 use App\Services\Pipeline\CreateNovelService;
+use App\Services\Pipeline\NovelCreationResult;
 use App\Services\Pipeline\ProductionRunService;
 use App\Services\Pipeline\StageModels;
 use App\Services\Pipeline\StoryProfile;
@@ -39,7 +40,7 @@ class CreateNovel extends CreateRecord
     protected static bool $canCreateAnother = false;
 
     /** 本请求的投递确认状态不作为客户端可写的表单字段。 */
-    private bool $startupConfirmed = false;
+    protected bool $startupConfirmed = false;
 
     /** 复制仅预填作者输入；运行快照、正式正文及自动提交授权绝不继承。 */
     public function mount(): void
@@ -101,11 +102,19 @@ class CreateNovel extends CreateRecord
             return Novel::findOrFail($run->novel_id);
         }
         // 逐章确认：只生成真实设定候选，之后每一步由作者在工作台确认；模拟流程仅保留给命令行自检。
-        $result = app(CreateNovelService::class)->createAndStart([...$data, 'generation_mode' => GenerationMode::SettingReal->value], modelOverride: $model);
+        $result = $this->startCreation($data, $model);
         $this->startupConfirmed = $result->startupConfirmed;
         session()->forget(PremiseAssistant::draftSessionKey());
 
         return $result->novel;
+    }
+
+    /** 创建小说并投递设定生成。
+     * @param  array<string, mixed>  $data
+     */
+    protected function startCreation(array $data, ?string $model): NovelCreationResult
+    {
+        return app(CreateNovelService::class)->createAndStart([...$data, 'generation_mode' => GenerationMode::SettingReal->value], modelOverride: $model);
     }
 
     /** 助手把整理稿写入原始创意。作者仍可在框里再改。 */

@@ -11,6 +11,7 @@ use App\Models\Novel;
 use App\Services\Ai\PromptTemplateManager;
 use App\Services\Ai\TextRequestOptions;
 use App\Settings\GeneralSettings;
+use Closure;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -29,9 +30,12 @@ final class CreateNovelService
     public const BRIEF_FIELDS = ['target_readers' => '目标读者', 'selling_points' => '核心卖点', 'forbidden_content' => '禁用内容', 'style' => '文风', 'style_sample' => '文风参考片段', 'ending_preference' => '结局偏好'];
 
     /** 校验业务字段，先提交小说，再投递 Redis；投递失败仍保留原始创意。
+     * $onCreated 在保存小说的同一事务里执行，用于一并写入筹备记录。
+     *
      * @param  array<string, mixed>  $input
+     * @param  (Closure(Novel): void)|null  $onCreated
      */
-    public function createAndStart(array $input, bool $dispatch = true, ?string $modelOverride = null): NovelCreationResult
+    public function createAndStart(array $input, bool $dispatch = true, ?string $modelOverride = null, ?Closure $onCreated = null): NovelCreationResult
     {
         if (DB::connection()->transactionLevel() !== 0) {
             throw new LogicException('请在数据库事务之外创建并启动小说');
@@ -147,27 +151,34 @@ final class CreateNovelService
             throw new LogicException('默认模型标识不合法');
         }
         // 只写入白名单字段；创意原文不摘要、不改写，篇幅数值统一保存为整数。
-        $novel = DB::transaction(fn (): Novel => Novel::query()->create([
-            'generation_mode' => $mode,
-            'generation_config' => $config,
-            'title' => trim($data['title']),
-            // 没填题材文字时用题材包名称，旧的题材字段继续可读。
-            'genre' => filled($data['genre'] ?? null) ? trim($data['genre']) : ($profile['genre']['name'] ?? null),
-            'story_profile' => $profile,
-            'premise_raw' => $data['premise_raw'],
-            'target_chapters' => (int) $data['target_chapters'],
-            'expected_words' => filled($data['expected_words'] ?? null) ? (int) $data['expected_words'] : null,
-            'chapter_length_policy' => [
-                'min_characters' => (int) $data['chapter_length_policy']['min_characters'],
-                'max_characters' => (int) $data['chapter_length_policy']['max_characters'],
-            ],
-            'max_execution_count' => $limit,
-            'creative_brief' => $brief === [] ? null : $brief,
-            'budget_amount' => $budget,
-            'budget_currency' => $budget === null ? null : $data['budget_currency'],
-            'review_strictness' => $data['review_strictness'] ?? ReviewStrictness::Loose->value,
-            'budget_history' => $budget === null ? [] : [['from' => null, 'to' => $budget, 'to_currency' => $data['budget_currency'], 'reason' => '建书时设定', 'at' => now()->toIso8601String()]],
-        ]));
+        $novel = DB::transaction(function () use ($mode, $config, $data, $profile, $limit, $brief, $budget, $onCreated): Novel {
+            $novel = Novel::query()->create([
+                'generation_mode' => $mode,
+                'generation_config' => $config,
+                'title' => trim($data['title']),
+                // 没填题材文字时用题材包名称，旧的题材字段继续可读。
+                'genre' => filled($data['genre'] ?? null) ? trim($data['genre']) : ($profile['genre']['name'] ?? null),
+                'story_profile' => $profile,
+                'premise_raw' => $data['premise_raw'],
+                'target_chapters' => (int) $data['target_chapters'],
+                'expected_words' => filled($data['expected_words'] ?? null) ? (int) $data['expected_words'] : null,
+                'chapter_length_policy' => [
+                    'min_characters' => (int) $data['chapter_length_policy']['min_characters'],
+                    'max_characters' => (int) $data['chapter_length_policy']['max_characters'],
+                ],
+                'max_execution_count' => $limit,
+                'creative_brief' => $brief === [] ? null : $brief,
+                'budget_amount' => $budget,
+                'budget_currency' => $budget === null ? null : $data['budget_currency'],
+                'review_strictness' => $data['review_strictness'] ?? ReviewStrictness::Loose->value,
+                'budget_history' => $budget === null ? [] : [['from' => null, 'to' => $budget, 'to_currency' => $data['budget_currency'], 'reason' => '建书时设定', 'at' => now()->toIso8601String()]],
+            ]);
+            if ($onCreated !== null) {
+                $onCreated($novel);
+            }
+
+            return $novel;
+        });
 
         // 自动首章由独立编排器接管，避免旧队列重复领取。
         if (! $dispatch) {

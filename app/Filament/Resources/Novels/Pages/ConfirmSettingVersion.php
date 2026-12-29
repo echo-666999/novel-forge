@@ -43,6 +43,11 @@ class ConfirmSettingVersion extends Page
     {
         $this->record = $this->resolveRecord($record);
         abort_unless(NovelResource::canView($this->getRecord()), 403);
+        if ($this->getRecord()->isPreparing()) {
+            $this->redirect(NovelResource::getUrl('prepare', ['record' => $this->getRecord()]));
+
+            return;
+        }
         abort_unless($this->canConfirm(), 403);
         $this->form->fill(app(ConfirmSettingService::class)->draft($this->getRecord()));
     }
@@ -100,7 +105,7 @@ class ConfirmSettingVersion extends Page
     {
         $novel = $this->getRecord();
 
-        return $novel->generation_mode === GenerationMode::SettingReal && ! $novel->outlinePlans()->exists()
+        return $novel->generation_mode === GenerationMode::SettingReal && ! $novel->isPreparing() && ! $novel->outlinePlans()->exists()
             && $novel->stages()->where('stage', Stage::Setting->value)->where('status', StageStatus::Completed->value)->exists();
     }
 }

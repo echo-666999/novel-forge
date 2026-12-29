@@ -169,9 +169,11 @@ class BlueprintVersions extends Page implements HasTable
     protected function getHeaderActions(): array
     {
         return [
+            Action::make('resumePreparation')->label('继续筹备')->visible(fn (): bool => $this->getRecord()->isPreparing())
+                ->url(fn (): string => NovelResource::getUrl('prepare', ['record' => $this->getRecord()])),
             Action::make('confirm')->label('审阅并保存确认版本')
                 // 大纲一旦建立就绑定当时的确认记录，新确认版本既不能重启大纲，也不会进入正文，因此不再显示入口。
-                ->visible(fn (): bool => $this->getRecord()->generation_mode->value === 'setting_real' && ! $this->getRecord()->outlinePlans()->exists()
+                ->visible(fn (): bool => $this->getRecord()->generation_mode->value === 'setting_real' && ! $this->getRecord()->isPreparing() && ! $this->getRecord()->outlinePlans()->exists()
                     && $this->getRecord()->stages()->where('stage', 'setting')->where('status', 'completed')->exists())
                 ->url(fn (): string => NovelResource::getUrl('confirmSetting', ['record' => $this->getRecord()])),
             // 覆盖待办只服务于确认版本；大纲建立后确认入口已禁用，矩阵改从左侧导航“原始要求与覆盖”进入。
@@ -184,7 +186,7 @@ class BlueprintVersions extends Page implements HasTable
      * @param  list<array<string, mixed>>  $decisions
      * @return array{core_conflict: ?string, open_questions: list<array{question: string, impact: ?string, blocking: bool}>, decisions: list<array{question: ?string, answer: string, impact: ?string, blocking: bool}>, characters: list<array{name: string, role: ?string, fields: list<array{label: string, value: string}>}>, world: array{era: ?string, background: ?string, rules: list<string>}, tone: list<array{label: string, value: string}>, preserved: list<string>, situation: ?string, ladder: list<array{goal: string, done_when: ?string, tradeoff: ?string}>, premise_hook: ?string, opening: list<array{topic: string, chapter: ?int, content: ?string, technique: ?string}>, social: ?array<string, mixed>, advantages: list<array{edge: string, enables: ?string, cost: ?string}>, other: list<string>}
      */
-    private static function presentation(array $setting, array $decisions): array
+    public static function presentation(array $setting, array $decisions): array
     {
         $text = fn (mixed $value): ?string => is_scalar($value) && trim((string) $value) !== '' ? trim((string) $value) : null;
         $list = fn (mixed $value): array => is_array($value) ? array_values(array_filter(array_map(fn (mixed $item): ?string => is_scalar($item) ? $text($item) : implode('；', SettingVersionDiff::lines((array) $item)), $value))) : [];

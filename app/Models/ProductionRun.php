@@ -104,7 +104,7 @@ class ProductionRun extends Model
         $seen = [];
         for ($run = $this; $run !== null && $run->novel_id === $this->novel_id && ! isset($seen[$run->id]); $run = $run->predecessor_id === null ? null : self::find($run->predecessor_id)) {
             $seen[$run->id] = true;
-            array_push($ids, ...collect($run->history)->filter(fn (array $entry): bool => ($entry['action'] ?? null) === 'retry'
+            array_push($ids, ...collect($run->history)->filter(fn (array $entry): bool => in_array($entry['action'] ?? null, ['retry', 'authorized'], true)
                 && ($entry['confirm_unknown'] ?? false) === true && ($entry['operator_id'] ?? null) === $run->author_id)
                 ->flatMap(fn (array $entry): array => $entry['confirmed_unknown_log_ids'] ?? [])->all());
         }

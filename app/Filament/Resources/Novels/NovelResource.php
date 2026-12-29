@@ -67,6 +67,13 @@ class NovelResource extends Resource
     public static function statusLabel(NovelStatus $status, ?Novel $record = null): string
     {
         if ($record?->generation_mode === GenerationMode::SettingReal) {
+            if ($record->isPreparing()) {
+                return match ($status) {
+                    NovelStatus::Pending, NovelStatus::Running => '筹备中 · 生成中',
+                    NovelStatus::Error => '筹备中 · 需处理',
+                    default => '筹备中',
+                };
+            }
             if ($record->chapters_done > 0) {
                 return '已正式提交'.$record->chapters_done.'章';
             }
@@ -141,6 +148,7 @@ class NovelResource extends Resource
             'create' => CreateNovel::route('/create'),
             'guide' => Pages\GuidedCreateNovel::route('/guide'),
             'view' => ViewNovel::route('/{record}'),
+            'prepare' => Pages\PrepareNovel::route('/{record}/prepare'),
             // 所有小说共用的章节目录，避免只能从首章入口逐步寻找。
             'chapters' => Pages\ChapterDirectory::route('/{record}/chapters'),
             'reader' => Pages\ReadChapter::route('/{record}/reader'),

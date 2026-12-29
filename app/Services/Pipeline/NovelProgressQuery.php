@@ -41,6 +41,9 @@ final class NovelProgressQuery
         if ($novel->generation_mode === GenerationMode::Simulation) {
             return $this->result('idea', '模拟流程（仅用于自检，不生成正文）', '这本书使用模拟流程创建，不会调用模型。需要真实创作时请新建一本书。', running: in_array($novel->status->value, ['pending', 'running'], true));
         }
+        if ($novel->isPreparing()) {
+            return $this->preparing($novel);
+        }
         $run = ProductionRun::activeFor($novel->id);
         if ($run !== null) {
             $step = in_array($run->step, ProductionRunService::PLANNING_STEPS, true) ? ($run->step === 'outline' ? 'outline' : 'setting') : 'production';
@@ -94,6 +97,26 @@ final class NovelProgressQuery
         }
 
         return $this->result('acceptance', '全书'.$novel->target_chapters.'章已正式提交', '可以在“成品验收”逐章评分，在“导出中心”导出正文。', url: NovelResource::getUrl('acceptance', ['record' => $novel]));
+    }
+
+    /** 筹备中的书：推进都回到筹备页。
+     * @return array{step: string, headline: string, detail: string, action: ?string, url: ?string, running: bool}
+     */
+    private function preparing(Novel $novel): array
+    {
+        $service = app(NovelPreparationService::class);
+        $step = $service->currentStep($novel);
+        $progress = $service->progress($novel);
+        $bar = match ($step) {
+            'master', 'chapters' => 'outline', 'launch' => 'production', default => 'setting',
+        };
+        $url = NovelResource::getUrl('prepare', ['record' => $novel]);
+
+        return match ($progress['state']) {
+            'running' => $this->result($bar, $progress['headline'], '生成在后台进行，可以离开页面。点「继续筹备」查看进度。', 'resumePreparation', $url, running: true),
+            'stopped' => $this->result($bar, $progress['headline'], '生成停下了。点「继续筹备」查看原因并重试。', 'resumePreparation', $url),
+            default => $this->result($bar, '筹备中：'.NovelPreparationService::STEPS[$step], '这本书还在筹备，确认开书后才开始写正文。点「继续筹备」接着做。', 'resumePreparation', $url),
+        };
     }
 
     /** 尚未正式提交的章节：按正文运行与提交准备的状态给出下一步；正文工作台的一行结论复用此规则。
@@ -180,7 +203,7 @@ final class NovelProgressQuery
     /** 大纲停住时写出停在哪一步、模型原话，以及继续时会重做的那一次请求。
      * @return array{step: string, headline: string, detail: string, action: ?string, url: ?string, running: bool}
      */
-    private function stoppedOutline(Novel $novel, NovelOutlinePlan $plan): array
+    public function stoppedOutline(Novel $novel, NovelOutlinePlan $plan): array
     {
         $stage = $this->latestOutlineStage($novel, $plan);
         $what = $stage === null ? $this->outlineRequest($novel, $plan) : $this->stageRequest($stage);
@@ -210,7 +233,7 @@ final class NovelProgressQuery
     }
 
     /** 正在发出或即将发出的那一次大纲请求。阶段还没领用时按计划下一步推断。 */
-    private function outlineRequest(Novel $novel, NovelOutlinePlan $plan): string
+    public function outlineRequest(Novel $novel, NovelOutlinePlan $plan): string
     {
         $stage = $this->latestOutlineStage($novel, $plan);
         if ($stage !== null && $stage->status === StageStatus::Running) {

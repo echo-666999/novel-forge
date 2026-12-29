@@ -168,6 +168,7 @@ class ViewNovelCosts extends Page implements HasTable
                     echo $json;
                 }, 'novel-'.$this->getRecord()->id.'-costs.json', ['Content-Type' => 'application/json', 'Cache-Control' => 'private, no-store']);
             }), Action::make('refreshCosts')->label('刷新费用')->action(fn () => $this->getRecord()->refresh()),
-            Action::make('back')->label('返回小说')->url(fn (): string => NovelResource::getUrl('view', ['record' => $this->getRecord()]))];
+            Action::make('back')->label(fn (): string => $this->getRecord()->isPreparing() ? '继续筹备' : '返回小说')
+                ->url(fn (): string => NovelResource::getUrl($this->getRecord()->isPreparing() ? 'prepare' : 'view', ['record' => $this->getRecord()]))];
     }
 }

@@ -5,6 +5,7 @@ namespace App\Services\Pipeline;
 use App\Enums\GenerationMode;
 use App\Enums\NovelStatus;
 use App\Enums\ProductionFailure;
+use App\Enums\Stage;
 use App\Jobs\AdvanceProductionRunJob;
 use App\Jobs\RunSettingJob;
 use App\Models\CostLog;
@@ -110,6 +111,61 @@ final class ProductionRunService
                 'policy' => $policy, 'policy_hash' => PlanningJson::hash($policy), 'commit_key' => (string) Str::uuid7(), 'status' => 'pending', 'step' => 'content',
                 'artifacts' => ['chapter_number' => $start, 'cost_log_baseline' => (int) (CostLog::where('novel_id', $novel->id)->max('id') ?? 0)],
                 'history' => [['action' => 'authorized', 'operator_id' => $author->id, 'range' => [$start, $end], 'model' => $model, 'reason' => $reason, 'at' => now()->toIso8601String()]]]);
+        });
+        if ($dispatch) {
+            $this->dispatch($run);
+        }
+
+        return $run->refresh();
+    }
+
+    /** 开书时最多授权的章数：不超过十章和目标章数。 */
+    public static function launchLimit(Novel $novel): int
+    {
+        return max(1, min(ProductionRun::MAX_RANGE, $novel->target_chapters));
+    }
+
+    /** 开书授权：沿用作者确认过的设定和大纲，从第1章正文开始自动生成并正式提交。 */
+    public function startFromConfirmedPlan(int $novelId, User $author, int $count, string $reason, bool $confirmUnknown = false, bool $dispatch = true): ProductionRun
+    {
+        ContentSchema::text($reason);
+        $run = DB::transaction(function () use ($novelId, $author, $count, $reason, $confirmUnknown): ProductionRun {
+            $novel = Novel::lockForUpdate()->findOrFail($novelId);
+            if ($novel->generation_mode !== GenerationMode::SettingReal || $novel->archived_at !== null) {
+                throw new InvalidArgumentException('仅未归档的真实生成小说可以自动生成');
+            }
+            $limit = self::launchLimit($novel);
+            if ($count < 1 || $count > $limit) {
+                throw new InvalidArgumentException('开书时可以授权1至'.$limit.'章');
+            }
+            if ($novel->chapters_done !== 0 || $novel->chapters()->exists() || ProductionRun::where('novel_id', $novel->id)->exists()) {
+                throw new InvalidArgumentException('本书已经开始写正文，不能再从第1章授权');
+            }
+            $plan = $novel->outlinePlans()->usable()->latest('id')->first();
+            if ($plan === null || ! $plan->chapters()->where('chapter_number', 1)->exists()
+                || ($plan->outline_through === null && $plan->chapters()->whereBetween('chapter_number', [1, $count])->count() !== $count)) {
+                throw new InvalidArgumentException('开头章纲还没生成完，不能开始自动生成');
+            }
+            $boundary = ($plan->config['enable_fine_outline'] ?? false) ? Stage::FineOutline : Stage::Content;
+            if ($novel->status !== NovelStatus::Paused || $novel->current_stage !== $boundary
+                || $novel->stages()->where('status', 'running')->exists() || CostLog::where('novel_id', $novel->id)->storyRequests()->where('status', 'pending')->exists()
+                || ! app(CanonicalBaselines::class)->writable($novel, 1)) {
+                throw new InvalidArgumentException('小说当前不在可以开写第1章的暂停边界，请先处理在途任务');
+            }
+            $unknown = app(ContentGenerationService::class)->unacknowledgedUnknownIds($novel);
+            if ($unknown !== [] && ! $confirmUnknown) {
+                throw new InvalidArgumentException('存在尚未确认的未知调用');
+            }
+            // 大纲最后一批期间点过暂停时会留下暂停意图；作者明确开书即解除。
+            $novel->update(['pause_requested' => false, 'max_execution_count' => max($novel->max_execution_count, $novel->execution_count + app(GeneralSettings::class)->continuation_executions_per_chapter * $count)]);
+            $policy = ProductionRun::rangePolicy(1, $count);
+
+            return ProductionRun::create(['novel_id' => $novel->id, 'author_id' => $author->id, 'start_chapter' => 1, 'chapter_limit' => $count,
+                'policy' => $policy, 'policy_hash' => PlanningJson::hash($policy), 'commit_key' => (string) Str::uuid7(), 'status' => 'pending', 'step' => 'content',
+                'artifacts' => ['confirmation_id' => $plan->setting_confirmation_id, 'outline_plan_id' => $plan->id, 'chapter_number' => 1,
+                    'cost_log_baseline' => (int) (CostLog::where('novel_id', $novel->id)->max('id') ?? 0)],
+                'history' => [['action' => 'authorized', 'operator_id' => $author->id, 'range' => [1, $count], 'model' => null, 'reason' => $reason,
+                    ...($unknown === [] ? [] : ['confirm_unknown' => true, 'confirmed_unknown_log_ids' => $unknown]), 'at' => now()->toIso8601String()]]]);
         });
         if ($dispatch) {
             $this->dispatch($run);
