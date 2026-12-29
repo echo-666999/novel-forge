@@ -17,15 +17,38 @@ new class extends Component
     /** 生产问题，或整理创意。 */
     public string $mode = 'production';
 
+    /** 生产问题和整理创意共用的助手模型。 */
+    public string $model = '';
+
     /** @var list<array{role: string, text: string}> */
     public array $messages = [];
 
-    /** 恢复这个账号最近的对话和上次打开的功能。 */
+    /** 恢复这个账号最近的对话、上次打开的功能和上次选的模型。 */
     public function mount(): void
     {
         abort_unless(auth()->check(), 403);
         $this->mode = session($this->modeKey()) === 'premise' ? 'premise' : 'production';
+        $this->model = $this->storedModel();
         $this->messages = $this->storedMessages();
+    }
+
+    /** 改选模型后立刻记下，下次打开侧栏还用这一项。 */
+    public function updatedModel(): void
+    {
+        abort_unless(auth()->check(), 403);
+        $assistant = app(ProductionAssistantService::class);
+        if (! $assistant->accepts($this->model)) {
+            $this->model = $assistant->model() ?? '';
+        }
+        session([$this->modelKey() => $this->model]);
+    }
+
+    /** 侧栏里可选的助手模型。
+     * @return array<string, string>
+     */
+    public function modelOptions(): array
+    {
+        return app(ProductionAssistantService::class)->options($this->model !== '' ? $this->model : null);
     }
 
     /** 在生产问题和整理创意之间切换，两边的对话各自保留。 */
@@ -72,8 +95,8 @@ new class extends Component
         $this->pageUrl = $pageUrl;
         try {
             $answer = $this->mode === 'premise'
-                ? app(PremiseAssistant::class)->reply($question, $history)
-                : app(ProductionAssistantService::class)->reply($question, $history, $pageUrl);
+                ? app(PremiseAssistant::class)->reply($question, $history, $this->model)
+                : app(ProductionAssistantService::class)->reply($question, $history, $pageUrl, $this->model);
         } catch (AiGenerationException $exception) {
             $answer = $exception->getMessage();
         } catch (\Throwable) {
@@ -188,6 +211,24 @@ new class extends Component
         return 'assistant-mode.'.auth()->id();
     }
 
+    /** 每个账号一份助手模型。 */
+    private function modelKey(): string
+    {
+        return 'assistant-model.'.auth()->id();
+    }
+
+    /** 会话里记下的模型；没有或已不可用时回到默认模型。 */
+    private function storedModel(): string
+    {
+        $assistant = app(ProductionAssistantService::class);
+        $saved = session($this->modelKey());
+        if (is_string($saved) && $assistant->accepts($saved)) {
+            return $saved;
+        }
+
+        return $assistant->model() ?? '';
+    }
+
     /** 每个账号单独限流。 */
     private function rateKey(): string
     {
@@ -215,6 +256,8 @@ new class extends Component
         .dark .nf-assistant-msg-assistant { background: var(--gray-800, #3b4252); }
         .nf-assistant-form { display: flex; flex-direction: column; gap: 0.75rem; width: 100%; }
         .nf-assistant-actions { display: flex; justify-content: space-between; gap: 0.75rem; }
+        .nf-assistant-model { display: flex; flex-direction: column; gap: 0.35rem; }
+        .nf-assistant-model label { font-size: 0.875rem; color: var(--gray-600, #4c566a); }
         .nf-assistant-input { width: 100%; min-height: 5.5rem; resize: vertical; }
         .nf-assistant-error { color: var(--danger-600, #bf616a); font-size: 0.875rem; }
         .nf-assistant-empty { color: var(--gray-500, #4c566a); font-size: 0.875rem; line-height: 1.6; }
@@ -249,6 +292,17 @@ new class extends Component
 
         <x-slot name="footer">
             <form class="nf-assistant-form" x-data="{ failed: false }" x-on:submit.prevent="failed = false; $wire.ask(window.location.pathname + window.location.search).catch(() => failed = true)">
+                <div class="nf-assistant-model">
+                    <label for="nf-assistant-model">助手模型</label>
+                    <x-filament::input.wrapper>
+                        <x-filament::input.select id="nf-assistant-model" wire:model.live="model">
+                            @foreach ($this->modelOptions() as $id => $label)
+                                <option value="{{ $id }}">{{ $label }}</option>
+                            @endforeach
+                        </x-filament::input.select>
+                    </x-filament::input.wrapper>
+                    <p class="nf-assistant-empty">生产问题和整理创意都用这个模型。</p>
+                </div>
                 <x-filament::input.wrapper>
                     <textarea wire:model="draft" rows="3" class="fi-input nf-assistant-input" placeholder="{{ $mode === 'premise' ? '例如：重生回八十年代，摆摊卖卤味。或直接回答上面的问题。' : '例如：这一步为什么停了？' }}" maxlength="2000"></textarea>
                 </x-filament::input.wrapper>

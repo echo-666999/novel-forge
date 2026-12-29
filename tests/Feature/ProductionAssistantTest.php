@@ -10,6 +10,7 @@ use App\Models\CostLog;
 use App\Models\Novel;
 use App\Models\NovelStage;
 use App\Models\User;
+use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\PremiseAssistant;
 use App\Services\Ai\PremiseAssistantAgent;
 use App\Services\Ai\ProductionAssistant;
@@ -142,6 +143,41 @@ class ProductionAssistantTest extends TestCase
         Livewire::test('production-assistant')->call('ask', '/admin')->assertHasErrors(['draft']);
 
         $this->assertSame(0, CostLog::query()->where('prompt_version', 'assistant-v1')->count());
+    }
+
+    /** 侧栏可以改选助手模型，生产和整理创意共用，下次打开还在。 */
+    public function test_assistant_model_can_be_chosen_and_is_remembered(): void
+    {
+        config(['ai.providers.openai.key' => 'sk-assistant-isolated', 'ai.providers.openai.url' => 'https://api.openai.com/v1']);
+        $assistant = app(ProductionAssistant::class);
+        $this->assertSame('gpt-4.1-mini', $assistant->model());
+        $this->assertSame('gpt-4.1', $assistant->resolve('gpt-4.1'));
+        $this->assertArrayHasKey('gpt-4.1', $assistant->options());
+
+        $html = $this->get('/admin')->assertOk()->getContent();
+        $this->assertStringContainsString('助手模型', $html);
+        $this->assertStringContainsString('生产问题和整理创意都用这个模型。', $html);
+
+        Livewire::test('production-assistant')
+            ->assertSee('助手模型')
+            ->assertSet('model', 'gpt-4.1-mini')
+            ->set('model', 'gpt-4.1')
+            ->assertSet('model', 'gpt-4.1')
+            ->set('draft', '为什么停了')
+            ->call('ask', '/admin')
+            ->assertSee('A03 Fake Provider')
+            ->call('switchMode', 'premise')
+            ->assertSet('model', 'gpt-4.1');
+
+        $this->assertSame('gpt-4.1', session('assistant-model.'.auth()->id()));
+        Livewire::test('production-assistant')->assertSet('model', 'gpt-4.1');
+
+        try {
+            $assistant->resolve('not-a-model');
+            $this->fail('不可用的助手模型仍被接受');
+        } catch (AiGenerationException $error) {
+            $this->assertSame('请选择可用的助手模型。', $error->getMessage());
+        }
     }
 
     /** 最终稿取标记之间的原文。问答轮没有标记，不当成整理稿。 */

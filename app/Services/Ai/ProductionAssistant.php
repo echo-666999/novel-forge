@@ -30,9 +30,9 @@ final class ProductionAssistant
     /** 返回助手的回答。费用单独记账，不占这本书的预算，结果未知时也不挡住正文。
      * @param  list<array{role: string, text: string}>  $history
      */
-    public function reply(string $question, array $history, string $pageUrl): string
+    public function reply(string $question, array $history, string $pageUrl, ?string $chosen = null): string
     {
-        $model = $this->model();
+        $model = $this->resolve($chosen);
         if ($model === null) {
             throw new AiGenerationException('请先在「模型供应商」保存可用密钥。', 'missing_credentials');
         }
@@ -44,6 +44,20 @@ final class ProductionAssistant
         }
 
         return $text;
+    }
+
+    /** 有选定模型时必须当前可用；没选时回到默认模型。 */
+    public function resolve(?string $chosen = null): ?string
+    {
+        $chosen = trim((string) $chosen);
+        if ($chosen === '') {
+            return $this->model();
+        }
+        if (! $this->accepts($chosen)) {
+            throw new AiGenerationException('请选择可用的助手模型。', 'invalid_model');
+        }
+
+        return $chosen;
     }
 
     /** 已配置 Grok 时用 grok-4.7；否则用任一已配置密钥的可选模型。测试固定走离线模型。 */
@@ -58,6 +72,33 @@ final class ProductionAssistant
         $model = array_key_first(ModelProfiles::options());
 
         return is_string($model) && $model !== '' ? $model : null;
+    }
+
+    /** 侧栏可选模型：只列出已配置密钥的模型；当前值不在其中时仍保留。
+     * @return array<string, string>
+     */
+    public function options(?string $current = null): array
+    {
+        $options = ModelProfiles::options($current);
+        if (App::runningUnitTests() && ! isset($options['gpt-4.1-mini'])) {
+            $options = ['gpt-4.1-mini' => ModelProfiles::profile('gpt-4.1-mini')['label'].'（gpt-4.1-mini）', ...$options];
+        }
+
+        return $options;
+    }
+
+    /** 这个模型现在能不能给助手用。测试里的默认离线模型始终可用。 */
+    public function accepts(string $model): bool
+    {
+        $model = trim($model);
+        if ($model === '') {
+            return false;
+        }
+        if (array_key_exists($model, ModelProfiles::options())) {
+            return true;
+        }
+
+        return App::runningUnitTests() && $model === 'gpt-4.1-mini';
     }
 
     /** 只保留最近几轮，避免一次提问带上整段历史。

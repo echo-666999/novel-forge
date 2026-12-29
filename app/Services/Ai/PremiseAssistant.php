@@ -64,9 +64,9 @@ final class PremiseAssistant
     /** 返回这一轮的完整回复。费用单独记账，不占任何一本书的预算。
      * @param  list<array{role: string, text: string}>  $history
      */
-    public function reply(string $idea, array $history): string
+    public function reply(string $idea, array $history, ?string $chosen = null): string
     {
-        $model = $this->assistant->model();
+        $model = $this->assistant->resolve($chosen);
         if ($model === null) {
             throw new AiGenerationException('请先在「模型供应商」保存可用密钥。', 'missing_credentials');
         }
