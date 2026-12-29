@@ -1226,7 +1226,7 @@ class ViewChapterContent extends Page implements HasTable
                 TextEntry::make('title')->label('章名'), TextEntry::make('body')->label('历史正文')->extraAttributes(['style' => 'white-space: pre-wrap;']),
                 RepeatableEntry::make('checks')->label('该版检查历史')->schema([TextEntry::make('verdict')->label('结论'), TextEntry::make('source_stage_id')->label('检查阶段'), TextEntry::make('result')->label('完整检查证据')->formatStateUsing(fn ($state): string => is_array($state) ? json_encode($state, JSON_UNESCAPED_UNICODE) : (string) $state)]),
             ]),
-        ])->toolbarActions([]);
+        ])->emptyStateHeading('暂无候选版本')->toolbarActions([]);
     }
 
     /** 成本未知保持未知，阶段状态与正文推进通过分别展示。

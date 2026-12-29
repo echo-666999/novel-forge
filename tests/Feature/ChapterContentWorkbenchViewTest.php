@@ -80,6 +80,16 @@ class ChapterContentWorkbenchViewTest extends TestCase
         $this->assertSame(1, substr_count($html, 'wire:partial="action-modals"'));
     }
 
+    /** 还没有保存候选时，版本表空状态用中文，不露出模型英文名。 */
+    public function test_empty_version_table_uses_chinese_heading(): void
+    {
+        $run = $this->createRun();
+
+        Livewire::test(ViewChapterContent::class, ['record' => $run->chapter->novel_id])
+            ->assertSee('暂无候选版本')
+            ->assertDontSee('暂无 chapter version');
+    }
+
     /** 正式稿可能晚于候选再修订，正文标签须展示正式版本而非旧候选。 */
     public function test_formal_chapter_shows_formal_version_body(): void
     {
