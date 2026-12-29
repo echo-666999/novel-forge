@@ -246,7 +246,7 @@ final class CanonicalBaselines
                     $commit = $this->commitFor($candidate, $entry->chapter_number);
                     $version = ChapterVersion::findOrFail($entry->version_id);
                     if ($entry->revision !== $index + 1 || $entry->from_status !== $status || $commit?->id !== $entry->commit_id || $commit->version_id !== $version->id
-                        || $entry->body_hash !== $version->body_hash || mb_substr($version->body, $entry->evidence['start'], $entry->evidence['end'] - $entry->evidence['start']) !== $entry->evidence['quote']) {
+                        || ! app(ForeshadowLedger::class)->evidenceFitsVersion($entry, $version)) {
                         throw new InvalidArgumentException('候选基线伏笔证据不一致：'.$ledger->title);
                     }
                     $status = $entry->to_status;

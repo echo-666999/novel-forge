@@ -51,6 +51,7 @@ use App\Services\Pipeline\StoryProfile;
 use App\Services\Pipeline\StyleSignals;
 use App\Services\Pipeline\SubmissionPresenter;
 use App\Services\Pipeline\VolumeMilestones;
+use App\Settings\GeneralSettings;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
 use Filament\Forms\Components\Checkbox;
@@ -1754,10 +1755,14 @@ class ViewChapterContent extends Page implements HasTable
             ->schema([
                 Textarea::make('intent')->label('修订意图')->rows(6)->required()
                     ->default(fn (): string => StoryProfile::polishIntent($this->getRecord()->story_profile ?? [])),
+                Select::make('model')->label('修订模型')->native(false)->required()
+                    ->options(fn (?string $state): array => ModelProfiles::options($state ?? ($this->getRecord()->generation_config['model'] ?? null)))
+                    ->default(fn (): ?string => $this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model)
+                    ->helperText('生成建议和事实核对都用这个模型，发起后不能改。'),
                 Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
             ])->action(function (array $data): void {
                 $this->performContentAction(function () use ($data): void {
-                    app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent']);
+                    app(FormalRevisionService::class)->start($this->getRecord(), Filament::auth()->user(), $this->chapterNumber, $this->chapterNumber, $data['intent'], 0, $data['model'] ?? null);
                     Notification::make()->success()->title('已发起本章正式稿修订')->body('还没有发送模型请求。请打开正式稿修订页生成建议并取舍。当前正式稿还没改。')->send();
                 });
                 $this->resolvedRun = null;

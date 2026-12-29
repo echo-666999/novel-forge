@@ -121,6 +121,9 @@ class C01SequenceTest extends TestCase
     /** 正式稿修订核对的假结果：equivalent、not_equivalent，或 new_facts（声称等价但列出新增事实）。 */
     private string $formalVerdict = 'equivalent';
 
+    /** 下一次生成建议应带上上次核对失败结论。 */
+    private bool $expectRejectedCheck = false;
+
     /** 仅迁移项目业务表。 */
     protected function migrateFreshUsing(): array
     {
@@ -1379,6 +1382,7 @@ class C01SequenceTest extends TestCase
         $service = app(FormalRevisionService::class);
         $ai = app(AiTextGenerationService::class);
         $this->assertThrows(fn () => $service->start($novel, $author, 2, 5, '越界', 8), InvalidArgumentException::class);
+        $this->assertThrows(fn () => $service->start($novel, $author, 2, 3, '去掉重复开头', 8, 'not-a-model'), InvalidArgumentException::class);
         $revision = $service->start($novel, $author, 2, 3, '去掉重复开头', 8);
         $this->assertFalse(app(CanonicalBaselines::class)->writable($novel->refresh(), 5));
         [$two, $three] = $revision->chapters()->get()->all();
@@ -1436,6 +1440,43 @@ class C01SequenceTest extends TestCase
         $this->assertTrue(app(CanonicalBaselines::class)->writable($novel->refresh(), 5));
     }
 
+    /** 前章正式正文人工改过后，后续章的正式稿修订仍能提交候选基线；写入后验证失败也可以再提交。 */
+    public function test_formal_revision_commits_after_prior_manual_edit_and_retries_written_candidate(): void
+    {
+        $author = User::factory()->create();
+        $novel = $this->committedFour($author);
+        $first = Chapter::where('novel_id', $novel->id)->where('number', 1)->firstOrFail();
+        $formal = ChapterVersion::findOrFail($first->formal_version_id);
+        app(FormalBodyEdit::class)->replace($formal, $formal->title, "雨停了。\n".$formal->body);
+        $this->assertSame(2, app(StoryStateReplay::class)->atChapter($novel->fresh(), 2)['chapter']);
+        $service = app(FormalRevisionService::class);
+        $ai = app(AiTextGenerationService::class);
+        $revision = $service->start($novel->fresh(), $author, 2, 2, '只改表达');
+        $chapter = $revision->chapters()->sole();
+        $chapter = $service->suggest($chapter->id, $ai);
+        $chapter = $service->decide($chapter->id, $author, ['s1' => 'accept', 's2' => 'reject']);
+        $this->formalVerdict = 'equivalent';
+        $chapter = $service->verify($chapter->id, $ai);
+        $this->assertSame('verified', $chapter->status, (string) $chapter->error);
+        $baselines = app(CanonicalBaselines::class);
+        $candidate = CanonicalBaseline::findOrFail($revision->baseline_id);
+        $foreshadowEvidence = [];
+        foreach ($chapter->equivalence['foreshadow_evidence'] ?? [] as $key => $entry) {
+            $evidence = $entry['main'];
+            if (isset($entry['source']['all_evidence'])) {
+                $evidence['all_evidence'] = $entry['all'];
+            }
+            $foreshadowEvidence[(int) substr((string) $key, 1)] = $evidence;
+        }
+        $baselines->commitRevision($candidate, 2, ChapterVersion::findOrFail($chapter->candidate_version_id),
+            $chapter->equivalence['event_evidence'], $foreshadowEvidence, $author, '模拟验证前已写入');
+        $chapter->update(['status' => 'committed']);
+        $this->assertSame('candidate', $candidate->refresh()->status);
+        $this->assertSame('verified', $service->commitCandidate($revision->refresh(), $author)->status);
+        $this->assertSame('ready', $revision->refresh()->status);
+        $service->abandon($revision->refresh(), '测试放弃');
+    }
+
     /** 正式稿修订页面：发起、排队生成建议、逐条取舍并查看改动；修订进行中不能再发起新的修订。 */
     public function test_formal_revision_page_drives_suggest_and_decide(): void
     {
@@ -1444,13 +1485,14 @@ class C01SequenceTest extends TestCase
         Filament::setCurrentPanel(Filament::getPanel('admin'));
         $this->actingAs($author);
         $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertSuccessful()->assertSee('尚未发起');
-        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->assertActionDataSet(['from' => 1, 'to' => 4])
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->assertActionDataSet(['from' => 1, 'to' => 4, 'model' => $novel->generation_config['model']])
             ->assertDontSee('本次最多请求次数');
-        $page->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
+        $page->callAction('start', ['from' => 1, 'to' => 2, 'intent' => '去掉重复开头', 'model' => $novel->generation_config['model'], 'accept' => true])->assertHasNoActionErrors()->assertNotified('已发起正式稿修订');
         $revision = FormalRevision::sole();
+        $this->assertSame($novel->generation_config['model'], $revision->model);
         $first = $revision->chapters()->firstOrFail();
         $page = Livewire::test(FormalRevisions::class, ['record' => $novel->id])->assertActionHidden('start')
-            ->assertSee('第1～2章')->assertSee('已用请求 0 次')->assertDontSee('最近错误')
+            ->assertSee('第1～2章')->assertSee('已用请求 0 次')->assertSee('模型 '.$revision->model)->assertDontSee('最近错误')
             ->callTableAction('suggest', $first)->assertNotified('已排队生成建议');
         Queue::assertPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->chapterId === $first->id && $job->step === 'suggest');
         (new FormalRevisionStepJob($first->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
@@ -1497,6 +1539,7 @@ class C01SequenceTest extends TestCase
         $this->assertCount(13, $result);
         $this->assertSame('s13', $result[12]['id']);
         $this->assertStringNotContainsString('最多12条', FormalRevisionContract::instructions('suggest'));
+        $this->assertStringContainsString('rejected_check', FormalRevisionContract::instructions('suggest'));
     }
 
     /** 风格化润色：勾选后按本书文风填好修订意图；“全部采纳”只采纳能定位的建议。 */
@@ -1509,7 +1552,7 @@ class C01SequenceTest extends TestCase
         $this->actingAs($author);
         Livewire::test(FormalRevisions::class, ['record' => $novel->id])->mountAction('start')->setActionData(['style_polish' => true])
             ->assertActionDataSet(fn (array $data): bool => str_contains($data['intent'], '按本书文风「生活口语 · 泼辣」润色') && str_contains($data['intent'], '不改事实'))
-            ->setActionData(['from' => 1, 'to' => 1, 'accept' => true])->callMountedAction()->assertHasNoActionErrors();
+            ->setActionData(['from' => 1, 'to' => 1, 'model' => $novel->generation_config['model'], 'accept' => true])->callMountedAction()->assertHasNoActionErrors();
         $first = FormalRevision::sole()->chapters()->firstOrFail();
         (new FormalRevisionStepJob($first->id, 'suggest'))->handle(app(FormalRevisionService::class), app(AiTextGenerationService::class));
         Livewire::test(FormalRevisions::class, ['record' => $novel->id])->callTableAction('acceptAll', $first->refresh())->assertNotified('已采纳本章全部有效建议');
@@ -1527,7 +1570,7 @@ class C01SequenceTest extends TestCase
         $intent = StoryProfile::polishIntent($novel->fresh()->story_profile);
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])
             ->assertActionVisible('reduceAiFlavorCommitted')
-            ->callAction('reduceAiFlavorCommitted', ['intent' => $intent, 'accept' => true])
+            ->callAction('reduceAiFlavorCommitted', ['intent' => $intent, 'model' => 'gpt-4.1', 'accept' => true])
             ->assertHasNoActionErrors()
             ->assertNotified('已发起本章正式稿修订')
             ->assertSee('正式稿修订已发起')
@@ -1537,10 +1580,50 @@ class C01SequenceTest extends TestCase
         $revision = FormalRevision::sole();
         $this->assertSame([$novel->chapters_done, $novel->chapters_done], [$revision->from_chapter, $revision->to_chapter]);
         $this->assertSame($intent, $revision->intent);
+        $this->assertSame('gpt-4.1', $revision->model);
         $this->assertSame(0, $revision->requests_used);
         $this->assertSame('pending', $revision->chapters()->sole()->status);
         Livewire::test(ViewChapterContent::class, ['record' => $novel->id])->assertActionHidden('reduceAiFlavorCommitted')
             ->assertSee('正式稿修订已发起')->assertActionVisible('openFormalRevision');
+    }
+
+    /** 核对失败后可以带着失败原因重新生成建议，页面标出导致未通过的已接受建议。 */
+    public function test_failed_formal_revision_can_regenerate_suggestions_and_names_the_cause(): void
+    {
+        $author = User::factory()->create();
+        $novel = $this->committedFour($author);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $this->actingAs($author);
+        $service = app(FormalRevisionService::class);
+        $ai = app(AiTextGenerationService::class);
+        $revision = $service->start($novel, $author, 1, 1, '只改表达');
+        $this->assertSame($novel->generation_config['model'], $revision->model);
+        $chapter = $revision->chapters()->sole();
+        $chapter = $service->suggest($chapter->id, $ai);
+        $chapter = $service->decide($chapter->id, $author, ['s1' => 'accept', 's2' => 'reject']);
+        $this->formalVerdict = 'not_equivalent';
+        $chapter = $service->verify($chapter->id, $ai);
+        $this->assertSame('failed', $chapter->status);
+        $this->assertSame(['s1'], array_column($chapter->equivalence['implicated_suggestions'], 'id'));
+        $this->assertSame(['s1'], array_column($service->implicatedSuggestions($chapter), 'id'));
+        $legacy = $chapter->equivalence;
+        unset($legacy['implicated_suggestions']);
+        $chapter->update(['equivalence' => $legacy]);
+        $this->assertSame(['s1'], array_column($service->implicatedSuggestions($chapter->refresh()), 'id'));
+        Livewire::test(FormalRevisions::class, ['record' => $novel->id])
+            ->assertSee('导致未通过')
+            ->assertSee('s1 第1段')
+            ->assertTableActionVisible('suggest', $chapter)
+            ->mountTableAction('decide', $chapter)
+            ->assertSee('核对未通过');
+        $this->expectRejectedCheck = true;
+        $service->dispatch([$chapter->id], 'suggest');
+        Queue::assertPushed(FormalRevisionStepJob::class, fn (FormalRevisionStepJob $job): bool => $job->chapterId === $chapter->id && $job->step === 'suggest');
+        $chapter = $service->suggest($chapter->id, $ai);
+        $this->assertSame('suggested', $chapter->status);
+        $this->assertNull($chapter->equivalence);
+        $this->assertFalse($this->expectRejectedCheck);
+        $service->abandon($revision->refresh(), '测试放弃');
     }
 
     /** 正式稿修订的假供应商：建议把第1段整段加上开头语，并附一条引文不存在的建议；核对按设定给出结论并重新定位待定位证据。
@@ -1550,6 +1633,14 @@ class C01SequenceTest extends TestCase
     {
         $payload = self::requestPayload($request, '冻结输入：');
         if ($log->request_parameters['revision_purpose'] === 'suggest') {
+            if ($this->expectRejectedCheck) {
+                $this->assertArrayHasKey('rejected_check', $payload);
+                $this->assertNotSame([], $payload['rejected_check']['failed_events']);
+                $this->assertNotSame([], $payload['rejected_check']['implicated_suggestions']);
+                $this->expectRejectedCheck = false;
+            } else {
+                $this->assertArrayNotHasKey('rejected_check', $payload);
+            }
             $first = $payload['paragraphs'][0]['text'];
 
             return ['suggestions' => [['paragraph' => 1, 'quote' => $first, 'replacement' => '雨停了，'.$first, 'problem' => '开头与近章雷同'],

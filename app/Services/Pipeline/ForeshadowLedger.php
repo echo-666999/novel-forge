@@ -237,6 +237,25 @@ final class ForeshadowLedger
         }
     }
 
+    /** 证据是否仍能对上当前正文。人工改过的正式稿允许按原句重新定位，账本记录本身不改。 */
+    public function evidenceFitsVersion(ForeshadowEvidence $entry, ChapterVersion $version): bool
+    {
+        if ($this->evidenceMatches($version->body, $entry->body_hash, $version->body_hash, $entry->evidence)) {
+            return true;
+        }
+
+        return (bool) $version->manually_edited && $this->relocateEvidence($entry->evidence, $version->body) !== null;
+    }
+
+    /** 原句仍在原段或全文只出现一次时，返回当前正文中的位置。
+     * @param  array<string, mixed>  $piece
+     * @return array{paragraph: int, start: int, end: int, quote: string}|null
+     */
+    public function locateQuote(array $piece, string $body): ?array
+    {
+        return $this->relocatePiece($piece, $body);
+    }
+
     /** 账本里的位置仍对得上就原样重放；正式正文被人工改过且原句还在时，按当前正文重新定位。
      * @return array{0: string, 1: array<string, mixed>}
      */

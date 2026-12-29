@@ -9,9 +9,11 @@ use App\Models\ChapterVersion;
 use App\Models\FormalRevision;
 use App\Models\FormalRevisionChapter;
 use App\Models\NovelStage;
+use App\Services\Ai\ModelProfiles;
 use App\Services\Pipeline\BodyVersionDiff;
 use App\Services\Pipeline\FormalRevisionService;
 use App\Services\Pipeline\StoryProfile;
+use App\Settings\GeneralSettings;
 use Filament\Actions\Action;
 use Filament\Forms\Components\Checkbox;
 use Filament\Forms\Components\Select;
@@ -93,6 +95,8 @@ class FormalRevisions extends Page implements HasTable
                             ->state(fn (): string => '任务 #'.$this->revision()?->id.' · 候选基线 #'.$this->revision()?->baseline_id),
                         TextEntry::make('requests_badge')->hiddenLabel()->badge()->grow(false)->color('gray')->visible(fn (): bool => $this->revision() !== null)
                             ->state(fn (): string => '已用请求 '.$this->revision()?->requests_used.' 次'),
+                        TextEntry::make('model_badge')->hiddenLabel()->badge()->grow(false)->color('gray')->visible(fn (): bool => filled($this->revision()?->model))
+                            ->state(fn (): string => '模型 '.$this->revision()?->model),
                     ])->verticallyAlignCenter()->extraAttributes(['style' => 'flex-wrap: wrap']),
                     TextEntry::make('intent')->label('修订意图')->inlineLabel()->state(fn (): ?string => $this->revision()?->intent)->visible(fn (): bool => filled($this->revision()?->intent)),
                 ]),
@@ -122,9 +126,17 @@ class FormalRevisions extends Page implements HasTable
                 TextColumn::make('suggestion_count')->label('建议（合格 / 全部）')->state(fn (FormalRevisionChapter $record): string => $record->suggestions === null ? '—'
                     : count(array_filter($record->suggestions, fn (array $item): bool => $item['valid'])).' / '.count($record->suggestions)),
                 TextColumn::make('accepted')->label('接受')->state(fn (FormalRevisionChapter $record): int => count(array_filter($record->decisions ?? [], fn (string $choice): bool => $choice === 'accept'))),
+                TextColumn::make('implicated')->label('导致未通过')->wrap()->state(function (FormalRevisionChapter $record): string {
+                    $lines = array_map(fn (array $item): string => $item['id'].' 第'.$item['paragraph'].'段：'.Str::limit($item['quote'], 24).' → '.Str::limit($item['replacement'], 24),
+                        app(FormalRevisionService::class)->implicatedSuggestions($record));
+
+                    return $lines === [] ? '—' : implode('；', $lines);
+                }),
             ])->recordActions([
-                Action::make('suggest')->label('生成建议')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['pending', 'suggested', 'unchanged'], true))
-                    ->requiresConfirmation()->modalDescription('发送1次请求，重新生成会清空本章已有取舍。')
+                Action::make('suggest')->label('生成建议')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && in_array($record->status, ['pending', 'suggested', 'unchanged', 'failed'], true))
+                    ->requiresConfirmation()->modalDescription(fn (FormalRevisionChapter $record): string => $record->status === 'failed'
+                        ? '发送1次请求，会带上上次核对未通过的原因，并清空本章已有取舍。'
+                        : '发送1次请求，重新生成会清空本章已有取舍。')
                     ->action(fn (FormalRevisionChapter $record) => $this->perform(fn () => app(FormalRevisionService::class)->dispatch([$record->id], 'suggest'), '已排队生成建议')),
                 // 一键采纳本章所有有效建议，之后照常做事实核对。
                 Action::make('acceptAll')->label('全部采纳')->visible(fn (FormalRevisionChapter $record): bool => $this->open() && $record->suggestions !== null && in_array($record->status, ['suggested', 'decided', 'failed', 'unchanged'], true)
@@ -149,6 +161,7 @@ class FormalRevisions extends Page implements HasTable
                     ->schema(fn (FormalRevisionChapter $record): array => [
                         // 事实核对分项展示：新增事实与丢失约束是需要处理的问题，单独列出并标红。
                         TextEntry::make('check')->label('事实核对结论')->state($record->equivalence['summary'] ?? '尚未核对'),
+                        TextEntry::make('implicated')->label('导致未通过的建议')->state(array_map(fn (array $item): string => $item['id'].' 第'.$item['paragraph'].'段：'.Str::limit($item['quote'], 24).' → '.Str::limit($item['replacement'], 24), app(FormalRevisionService::class)->implicatedSuggestions($record)))->listWithLineBreaks()->bulleted()->color('danger')->visible(app(FormalRevisionService::class)->implicatedSuggestions($record) !== []),
                         TextEntry::make('new_facts')->label('新增事实')->state($record->equivalence['new_facts'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['new_facts'] ?? []) !== []),
                         TextEntry::make('lost_constraints')->label('丢失约束')->state($record->equivalence['lost_constraints'] ?? [])->listWithLineBreaks()->bulleted()->color('danger')->visible(($record->equivalence['lost_constraints'] ?? []) !== []),
                         TextEntry::make('literary_issues')->label('文字问题')->state($record->equivalence['literary_issues'] ?? [])->listWithLineBreaks()->bulleted()->color('warning')->visible(($record->equivalence['literary_issues'] ?? []) !== []),
@@ -174,8 +187,12 @@ class FormalRevisions extends Page implements HasTable
                         ->afterStateUpdated(fn (bool $state, Set $set) => $state ? $set('intent', $this->polishIntent()) : null)
                         ->helperText('自动填写修订意图：按本书文风改表达、去套话，不改事实。'),
                     Textarea::make('intent')->label('修订意图')->placeholder('例如：去掉反复出现的“按双人流程请小林到场”和清场倒计时式结尾')->required(),
+                    Select::make('model')->label('修订模型')->native(false)->required()
+                        ->options(fn (?string $state): array => ModelProfiles::options($state ?? $this->bookModel()))
+                        ->default(fn (): string => $this->bookModel())
+                        ->helperText('生成建议和事实核对都用这个模型，发起后不能改。'),
                     Checkbox::make('accept')->label('我知道修订期间不能写新章，请求按模型价格计费')->accepted(),
-                ])->action(fn (array $data) => $this->perform(fn () => app(FormalRevisionService::class)->start($this->getRecord(), auth()->user(), (int) $data['from'], (int) $data['to'], $data['intent']), '已发起正式稿修订')),
+                ])->action(fn (array $data) => $this->perform(fn () => app(FormalRevisionService::class)->start($this->getRecord(), auth()->user(), (int) $data['from'], (int) $data['to'], $data['intent'], 0, $data['model'] ?? null), '已发起正式稿修订')),
             Action::make('suggestAll')->label('为待建议章节生成建议')->visible(fn (): bool => $this->open())->requiresConfirmation()
                 ->modalDescription(fn (): string => '将为 '.$this->pending('pending').' 章各发送1次请求。')
                 ->action(fn () => $this->perform(fn () => app(FormalRevisionService::class)->dispatch($this->ids(['pending']), 'suggest'), '已排队')),
@@ -206,13 +223,21 @@ class FormalRevisions extends Page implements HasTable
 
     private function decisionFields(FormalRevisionChapter $record): array
     {
-        return array_map(fn (array $item): Section => Section::make($item['id'].' · 第'.$item['paragraph'].'段 · '.$item['problem'])->compact()->schema([
+        $implicated = array_column(app(FormalRevisionService::class)->implicatedSuggestions($record), 'id');
+
+        return array_map(fn (array $item): Section => Section::make($item['id'].' · 第'.$item['paragraph'].'段 · '.$item['problem'].(in_array($item['id'], $implicated, true) ? ' · 核对未通过' : ''))->compact()->schema([
             TextEntry::make('quote_'.$item['id'])->label('原句')->state($item['quote']),
             TextEntry::make('replacement_'.$item['id'])->label('改为')->state($item['replacement']),
             Select::make($item['id'])->label($item['valid'] ? '取舍' : '不合格：'.$item['invalid_reason'])->native()->required()
                 ->options($item['valid'] ? ['accept' => '接受', 'reject' => '拒绝', 'exception' => '有意保留'] : ['reject' => '拒绝'])
                 ->default($record->decisions[$item['id']] ?? 'reject'),
         ]), $record->suggestions ?? []);
+    }
+
+    /** 本书生成模型，作为修订模型的默认值。 */
+    private function bookModel(): string
+    {
+        return (string) ($this->getRecord()->generation_config['model'] ?? app(GeneralSettings::class)->default_model);
     }
 
     /** 当前任务是否进行中。 */

@@ -62,11 +62,7 @@ final class StoryStateReplay
                     throw new InvalidArgumentException('正式事件来源或顺序不一致');
                 }
                 $lastOrder = $event->narrative_order;
-                foreach ($event->evidence as $evidence) {
-                    if (mb_substr($body, $evidence['start'], $evidence['end'] - $evidence['start']) !== $evidence['quote']) {
-                        throw new InvalidArgumentException('事件证据与正式正文不一致');
-                    }
-                }
+                $evidence = $this->currentEvidence($version, $event->evidence);
                 $entityIds[] = $event->actor_entity_id;
                 foreach ($event->payload['target_refs'] as $ref) {
                     $entityIds[] = $this->entityId($ref);
@@ -93,7 +89,7 @@ final class StoryStateReplay
                     'time_scope' => match ($event->payload['time_scope']) {
                         'present' => '当前', 'memory' => '回忆', default => '预测'
                     },
-                    'evidence' => $event->evidence];
+                    'evidence' => $evidence];
             }
             $projection = StoryStateProjection::where('novel_id', $novel->id)->where('commit_id', $commit->id)->first();
             if ($projection === null || $projection->state_version !== $expected || PlanningJson::hash($projection->state) !== $projection->state_hash || PlanningJson::hash($state) !== $projection->state_hash) {
@@ -131,6 +127,32 @@ final class StoryStateReplay
         }
 
         return ['chapter' => $number, 'state_version' => $expected, 'state' => $state, 'entities' => $display, 'events' => $history, 'body' => $body];
+    }
+
+    /** 未改过的正文必须让证据落在原位置；人工改过的正式稿按当前正文重定位，原句已不在时保留原记录继续回放。
+     * @param  list<array<string, mixed>>  $evidence
+     * @return list<array<string, mixed>>
+     */
+    private function currentEvidence(ChapterVersion $version, array $evidence): array
+    {
+        $current = [];
+        foreach ($evidence as $piece) {
+            $start = $piece['start'] ?? null;
+            $end = $piece['end'] ?? null;
+            $quote = $piece['quote'] ?? null;
+            if (is_int($start) && is_int($end) && is_string($quote) && mb_substr($version->body, $start, $end - $start) === $quote) {
+                $current[] = $piece;
+
+                continue;
+            }
+            if (! $version->manually_edited) {
+                throw new InvalidArgumentException('事件证据与正式正文不一致');
+            }
+            $moved = app(ForeshadowLedger::class)->locateQuote($piece, $version->body);
+            $current[] = $moved === null ? $piece : [...$piece, ...$moved];
+        }
+
+        return $current;
     }
 
     /** 解析正式实体编号，拒绝候选编号及任意字符串。 */

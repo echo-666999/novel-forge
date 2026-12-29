@@ -18,6 +18,7 @@ use App\Models\StoryEvent;
 use App\Models\User;
 use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\AiTextGenerationService;
+use App\Services\Ai\ModelProfiles;
 use App\Services\Ai\TextRequestOptions;
 use App\Settings\GeneralSettings;
 use Illuminate\Support\Facades\Bus;
@@ -35,7 +36,11 @@ final class FormalRevisionService
         if ($from < 1 || $to < $from || $to > $novel->chapters_done || trim($intent) === '') {
             throw new InvalidArgumentException('修订范围须在已提交章节内，并填写修订意图');
         }
-        $model = trim($model ?? ($novel->generation_config['model'] ?? app(GeneralSettings::class)->default_model));
+        $bookModel = trim((string) ($novel->generation_config['model'] ?? app(GeneralSettings::class)->default_model));
+        $model = trim($model ?? $bookModel);
+        if ($model === '' || ! array_key_exists($model, ModelProfiles::options($bookModel))) {
+            throw new InvalidArgumentException('请选择可用的修订模型');
+        }
 
         return DB::transaction(function () use ($novel, $actor, $from, $to, $intent, $requestLimit, $model): FormalRevision {
             $baselines = app(CanonicalBaselines::class);
@@ -64,7 +69,7 @@ final class FormalRevisionService
         if ($chapterIds === []) {
             throw new InvalidArgumentException($step === 'verify' ? '没有待核对的章节' : '没有待生成建议的章节');
         }
-        $allowed = $step === 'verify' ? ['decided', 'failed'] : ['pending', 'suggested', 'unchanged'];
+        $allowed = $step === 'verify' ? ['decided', 'failed'] : ['pending', 'suggested', 'unchanged', 'failed'];
         $records = FormalRevisionChapter::query()->whereIn('id', $chapterIds)->get();
         if ($records->count() !== count(array_unique($chapterIds))) {
             throw new InvalidArgumentException('修订章节不存在');
@@ -92,11 +97,17 @@ final class FormalRevisionService
     /** 生成本章逐条润色建议：一次请求，结果逐条校验后保存，等待作者取舍。 */
     public function suggest(int $chapterId, AiTextGenerationService $ai): FormalRevisionChapter
     {
-        [$record, $stage] = $this->claim($chapterId, ['pending', 'suggested', 'unchanged'], 'formal_suggest');
+        [$record, $stage] = $this->claim($chapterId, ['pending', 'suggested', 'unchanged', 'failed'], 'formal_suggest');
         $body = ChapterVersion::findOrFail($record->source_version_id)->body;
         $novel = Novel::findOrFail($record->revision->novel_id);
         $payload = ['chapter_number' => $record->chapter_number, 'intent' => $record->revision->intent, 'style' => $novel->creative_brief['style'] ?? null,
             'paragraphs' => $this->paragraphs($body), 'signals' => $record->signals];
+        // 核对失败后重生成建议时，把上次未通过的结论和牵涉建议一并送回，避免再提出同样的事实变化。
+        if ($record->status === 'failed' && is_array($record->equivalence)) {
+            $payload['rejected_check'] = ['summary' => $record->equivalence['summary'] ?? '', 'failed_events' => $record->equivalence['failed_events'] ?? [],
+                'new_facts' => $record->equivalence['new_facts'] ?? [], 'lost_constraints' => $record->equivalence['lost_constraints'] ?? [],
+                'implicated_suggestions' => $this->implicatedSuggestions($record)];
+        }
         $options = TextRequestOptions::formalRevision('suggest', ['revision_id' => $record->formal_revision_id, 'chapter_number' => $record->chapter_number, 'paragraph_count' => count(explode("\n", $body))]);
 
         return $this->request($record, $stage, $ai, '正式稿修订建议；冻结输入：'.PlanningJson::encode($payload), $options, function (array $response) use ($record, $body): void {
@@ -204,7 +215,8 @@ final class FormalRevisionService
             $record->update(['status' => $passed ? 'verified' : 'failed', 'error' => $passed ? null : ($factChanges ? '核对发现事实变化，确认属有意修改后可由作者确认通过' : '事实等价核对未通过，请调整取舍后重新核对'),
                 'equivalence' => ['verdict' => $response['verdict'] ?? null, 'summary' => $response['summary'] ?? '', 'failed_events' => $failed, 'auto_held_events' => $autoHeld,
                     'new_facts' => $response['new_facts'] ?? [], 'lost_constraints' => $response['lost_constraints'] ?? [], 'literary_issues' => $response['literary_issues'] ?? [],
-                    'unrelocated' => array_column($missing, 'ref'), 'event_evidence' => $keepEvidence ? $eventEvidence : null, 'foreshadow_evidence' => $keepEvidence ? $foreshadowEvidence : null]]);
+                    'unrelocated' => array_column($missing, 'ref'), 'implicated_suggestions' => $this->implicatedSuggestions($record, $failed),
+                    'event_evidence' => $keepEvidence ? $eventEvidence : null, 'foreshadow_evidence' => $keepEvidence ? $foreshadowEvidence : null]]);
         });
     }
 
@@ -248,26 +260,36 @@ final class FormalRevisionService
     {
         $revision = FormalRevision::findOrFail($reference->id);
         $records = $revision->chapters()->get();
-        if ($revision->status !== 'open' || $records->contains(fn (FormalRevisionChapter $record): bool => ! in_array($record->status, ['verified', 'unchanged'], true))) {
-            throw new InvalidArgumentException('还有章节未取舍或未通过核对');
-        }
-        if (! $records->contains(fn (FormalRevisionChapter $record): bool => $record->status === 'verified')) {
-            throw new InvalidArgumentException('没有任何章节有改动，无需提交候选基线');
+        if ($revision->status !== 'open') {
+            throw new InvalidArgumentException('该修订已结束');
         }
         $baselines = app(CanonicalBaselines::class);
         $candidate = CanonicalBaseline::findOrFail($revision->baseline_id);
-        DB::transaction(function () use ($records, $baselines, $candidate, $actor, $revision): void {
-            foreach ($records as $record) {
-                if ($record->status === 'verified') {
-                    $baselines->commitRevision($candidate, $record->chapter_number, ChapterVersion::findOrFail($record->candidate_version_id),
-                        $record->equivalence['event_evidence'], $this->foreshadowKeys($record->equivalence['foreshadow_evidence']), $actor, '正式稿修订：'.$revision->intent);
-                } else {
-                    $baselines->carry($candidate, $record->chapter_number, $actor);
-                }
-                $record->update(['status' => $record->status === 'verified' ? 'committed' : 'unchanged']);
+        // 上次写入候选提交后若验证失败，章节会停在已进入候选基线；再次提交只重挂并验证，不再要求重新取舍。
+        $written = $records->every(fn (FormalRevisionChapter $record): bool => in_array($record->status, ['committed', 'unchanged'], true))
+            && $records->contains(fn (FormalRevisionChapter $record): bool => $record->status === 'committed');
+        if (! $written) {
+            if ($records->contains(fn (FormalRevisionChapter $record): bool => ! in_array($record->status, ['verified', 'unchanged'], true))) {
+                throw new InvalidArgumentException('还有章节未取舍或未通过核对');
             }
+            if (! $records->contains(fn (FormalRevisionChapter $record): bool => $record->status === 'verified')) {
+                throw new InvalidArgumentException('没有任何章节有改动，无需提交候选基线');
+            }
+            DB::transaction(function () use ($records, $baselines, $candidate, $actor, $revision): void {
+                foreach ($records as $record) {
+                    if ($record->status === 'verified') {
+                        $baselines->commitRevision($candidate, $record->chapter_number, ChapterVersion::findOrFail($record->candidate_version_id),
+                            $record->equivalence['event_evidence'], $this->foreshadowKeys($record->equivalence['foreshadow_evidence']), $actor, '正式稿修订：'.$revision->intent);
+                    } else {
+                        $baselines->carry($candidate, $record->chapter_number, $actor);
+                    }
+                    $record->update(['status' => $record->status === 'verified' ? 'committed' : 'unchanged']);
+                }
+                $baselines->rebase($candidate, $actor);
+            });
+        } else {
             $baselines->rebase($candidate, $actor);
-        });
+        }
         $baselines->verify($candidate);
         $revision->update(['status' => 'ready']);
 
@@ -337,6 +359,37 @@ final class FormalRevisionService
         }
 
         return $record->refresh();
+    }
+
+    /** 已接受且段落落在未通过事件证据里的建议。旧核对没有存这份名单时，按失败事件现场重算。
+     * @param  list<string>|null  $failedEvents
+     * @return list<array{id: string, paragraph: int, quote: string, replacement: string}>
+     */
+    public function implicatedSuggestions(FormalRevisionChapter $record, ?array $failedEvents = null): array
+    {
+        $equivalence = is_array($record->equivalence) ? $record->equivalence : [];
+        if ($failedEvents === null && array_key_exists('implicated_suggestions', $equivalence) && is_array($equivalence['implicated_suggestions'])) {
+            return array_values($equivalence['implicated_suggestions']);
+        }
+        $failed = $failedEvents ?? ($equivalence['failed_events'] ?? []);
+        if ($failed === [] || $record->suggestions === null) {
+            return [];
+        }
+        $paragraphs = [];
+        foreach (StoryEvent::where('commit_id', $record->source_commit_id)->whereIn('event_key', $failed)->get() as $event) {
+            foreach ($event->evidence as $evidence) {
+                $paragraphs[] = (int) ($evidence['paragraph'] ?? 0);
+            }
+        }
+        $result = [];
+        foreach ($record->suggestions as $suggestion) {
+            if (($record->decisions[$suggestion['id']] ?? null) !== 'accept' || ! in_array((int) $suggestion['paragraph'], $paragraphs, true)) {
+                continue;
+            }
+            $result[] = ['id' => $suggestion['id'], 'paragraph' => (int) $suggestion['paragraph'], 'quote' => (string) $suggestion['quote'], 'replacement' => (string) $suggestion['replacement']];
+        }
+
+        return $result;
     }
 
     /** 带段号的正文段落。
