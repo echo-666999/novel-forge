@@ -9,6 +9,7 @@ use App\Models\Novel;
 use App\Models\NovelOutlineChapter;
 use App\Models\NovelOutlinePlan;
 use App\Models\OutlineChapterRevision;
+use App\Models\SettingRevision;
 use App\Models\User;
 use App\Services\Pipeline\BookAuthorship;
 use App\Services\Pipeline\ContentGenerationService;
@@ -16,6 +17,7 @@ use App\Services\Pipeline\NovelPreparationService;
 use App\Services\Pipeline\OutlineRevisions;
 use App\Services\Pipeline\OutlineRhythm;
 use App\Services\Pipeline\ProductionRunService;
+use App\Services\Pipeline\SettingRevisionService;
 use Closure;
 use Filament\Actions\Action;
 use Filament\Facades\Filament;
@@ -67,8 +69,18 @@ class PrepareNovel extends Page
     #[Locked]
     public ?int $structureId = null;
 
+    /** 页面上显示的 AI 修改稿。 */
+    #[Locked]
+    public ?int $revisionId = null;
+
+    /** 页面上这份修改稿的状态。 */
+    #[Locked]
+    public ?string $revisionStatus = null;
+
     /** @var array<string, mixed>|null */
     public ?array $data = [];
+
+    private ?SettingRevision $resolvedRevision = null;
 
     /** 本次请求已经离开筹备页。 */
     private bool $left = false;
@@ -129,7 +141,7 @@ class PrepareNovel extends Page
             Action::make('costs')->label('费用明细')->color('gray')->icon('heroicon-m-banknotes')
                 ->url(fn (): string => NovelResource::getUrl('costs', ['record' => $this->getRecord()])),
             NovelSettingsActions::stageModels(fn (): Novel => $this->novel(),
-                '只影响之后新开始的请求：设定在重新生成时生效；全书大纲和单元划分在锁定设定时定下；章节大纲在开始或继续生成时生效；细纲、正文、检查与评审在开书后生效。')->color('gray'),
+                '只影响之后新开始的请求：设定在重新生成或让 AI 修改时生效；全书大纲和单元划分在锁定设定时定下；章节大纲在开始或继续生成时生效；细纲、正文、检查与评审在开书后生效。')->color('gray'),
             Action::make('restart')->label('另起一份筹备')->color('gray')->icon('heroicon-m-arrow-path')
                 ->modalHeading('另起一份筹备')->modalIcon('heroicon-o-arrow-path')
                 ->modalDescription('适合要大改创意或篇幅的时候。之前填写的内容会带回一份新草稿，由你修改后再开始生成。现在这份筹备会归档，已有内容和费用都保留，可以在书架的归档里找回。这一步不调用模型。')
@@ -205,10 +217,29 @@ class PrepareNovel extends Page
             return;
         }
         $this->forget();
+        if ($this->mode() === 'revising') {
+            if ($this->revision()?->id !== $this->revisionId || $this->revision()?->status !== $this->revisionStatus) {
+                $this->enter($this->step);
+            }
+
+            return;
+        }
         $state = $this->progress()['state'];
         if ($this->phase !== 'done' && $state !== $this->phase) {
             $this->enter($this->service()->currentStep($this->novel()));
         }
+    }
+
+    /** 采纳页面上的 AI 修改稿。 */
+    public function adoptRevision(): void
+    {
+        $this->settleRevision('没有采纳', '已采纳修改稿', fn (int $id) => $this->revisions()->adopt($this->novel(), $id));
+    }
+
+    /** 取消还在排队的修改请求。 */
+    public function cancelRevision(): void
+    {
+        $this->settleRevision('没有取消', '已取消，请求没有发出', fn (int $id) => $this->revisions()->cancel($this->novel(), $id));
     }
 
     /** 保存当前内容后去另一步。 */
@@ -268,6 +299,66 @@ class PrepareNovel extends Page
     public function retargetProfileAction(): Action
     {
         return NovelSettingsActions::retargetProfile(fn (): Novel => $this->novel());
+    }
+
+    #[Unexposed]
+    public function reviseSettingAction(): Action
+    {
+        return Action::make('reviseSetting')->label('让 AI 修改')->visible(fn (): bool => $this->mode() === 'setting')
+            ->beforeFormFilled(fn (Action $action) => $this->prepareModal($action, '这一段还没保存', fn () => $this->saveCurrent()))
+            ->modalHeading('让 AI 修改设定')->modalIcon('heroicon-o-sparkles')
+            ->modalDescription(fn (): HtmlString => $this->briefing(
+                'AI 按你的意见在当前设定上修改，生成一份修改稿。你看过对照并采纳后才会生效，采纳后还可以接着提意见。',
+                $this->service()->forecast($this->novel(), 'revision'),
+            ))
+            ->fillForm(function (): array {
+                $last = $this->revision();
+                $retry = $last !== null && in_array($last->status, ['failed', 'unchanged', 'cancelled', 'discarded'], true);
+
+                return ['feedback' => $retry ? $last->feedback : '', 'parts' => $retry ? $last->parts : array_keys(NovelPreparationService::PARTS), 'accept' => false, 'confirm_unknown' => false];
+            })
+            ->schema(fn (): array => [...NovelPreparationForm::settingRevision(),
+                ...($this->revisions()->resultUnknown($this->novel()) ? [NovelPreparationForm::unknownConfirmation()] : []),
+                NovelPreparationForm::acceptance('我确认调用模型生成修改稿并产生费用。')])
+            ->modalSubmitActionLabel('生成修改稿')
+            ->action(function (array $data): void {
+                $this->attempt('没有开始修改', function () use ($data): void {
+                    $this->saveCurrent();
+                    $this->announce($this->revisions()->start($this->novel(), $this->author(), (string) $data['feedback'], array_values((array) $data['parts']), (bool) ($data['confirm_unknown'] ?? false)), '已开始生成修改稿');
+                });
+                $this->enterCurrent();
+            });
+    }
+
+    #[Unexposed]
+    public function discardRevisionAction(): Action
+    {
+        return Action::make('discardRevision')->label('放弃修改稿')->visible(fn (): bool => $this->mode() === 'proposal')
+            ->requiresConfirmation()->color('danger')->modalHeading('放弃这份修改稿')
+            ->modalDescription('设定保持修改前的样子。这份修改稿放弃后不能再采纳，已产生的费用照常记录。')
+            ->modalSubmitActionLabel('放弃修改稿')
+            ->action(fn () => $this->settleRevision('没有放弃', '已放弃修改稿', fn (int $id) => $this->revisions()->discard($this->novel(), $id)));
+    }
+
+    #[Unexposed]
+    public function undoRevisionAction(): Action
+    {
+        return Action::make('undoRevision')->label('撤销上次采纳')->visible(fn (): bool => $this->mode() === 'setting')
+            ->requiresConfirmation()->color('warning')->modalHeading('撤销上次采纳的修改稿')
+            ->modalDescription(fn (): string => '设定会恢复到采纳「'.str($this->revisions()->undoable($this->novel())?->feedback ?? '')->limit(60).'」之前的样子。不调用模型。')
+            ->modalSubmitActionLabel('撤销')
+            ->action(function (): void {
+                $this->attempt('没有撤销', function (): void {
+                    $this->saveCurrent();
+                    $revision = $this->revisions()->undoable($this->novel());
+                    if ($revision === null) {
+                        throw ValidationException::withMessages(['preparation' => '采纳之后设定又改过，不能撤销。你刚才的修改已保存。']);
+                    }
+                    $this->revisions()->undo($this->novel(), $revision->id);
+                    Notification::make()->success()->title('已撤销上次采纳')->send();
+                });
+                $this->enterCurrent();
+            });
     }
 
     #[Unexposed]
@@ -389,7 +480,13 @@ class PrepareNovel extends Page
         $locked = $this->plan() !== null;
 
         return match ($this->step) {
-            'questions', 'setting' => $locked ? 'review' : $this->step,
+            'questions' => $locked ? 'review' : $this->step,
+            'setting' => match (true) {
+                $locked => 'review',
+                in_array($this->revisionStatus, ['pending', 'running'], true) => 'revising',
+                $this->revisionStatus === 'ready' => 'proposal',
+                default => 'setting',
+            },
             'master' => $this->service()->canEditVolumes($this->plan()) && $this->volumes() !== [] ? 'master' : 'review',
             'chapters', 'launch' => $this->step,
             default => 'review',
@@ -418,6 +515,9 @@ class PrepareNovel extends Page
         $this->phase = $step === end($reachable) ? $this->progress()['state'] : 'done';
         $this->sourceHash = null;
         $this->structureId = null;
+        $revision = $step === 'setting' && $this->plan() === null ? $this->revision() : null;
+        $this->revisionId = $revision?->id;
+        $this->revisionStatus = $revision?->status;
         $this->resetErrorBag();
         $state = [];
         switch ($this->mode()) {
@@ -554,11 +654,25 @@ class PrepareNovel extends Page
         $plan = $this->plan();
 
         return match ($mode) {
+            'revising' => [View::make(self::VIEWS.'preparation-progress')->viewData(fn (): array => [
+                'progress' => $this->revisions()->progress($this->revision()), 'action' => '', 'workbench' => null,
+                'feedback' => $this->revision()->feedback, 'cancellable' => $this->revisionStatus === 'pending',
+            ])],
+            'proposal' => [
+                View::make(self::VIEWS.'preparation-revision')->viewData(fn (): array => [
+                    'feedback' => $this->revision()->feedback, 'summary' => (string) $this->revision()->summary,
+                    'kept' => (array) ($this->revision()->input['kept_parts'] ?? []),
+                ]),
+                Section::make('修改对照')->compact()->schema([View::make(self::VIEWS.'field-diff')->viewData(fn (): array => [
+                    'diff' => $this->revisions()->diff($this->revision()->base_setting, $this->revision()->setting), 'oldLabel' => '当前设定', 'newLabel' => 'AI 修改稿',
+                ])]),
+            ],
             'questions' => [EmbeddedSchema::make('form')],
             'setting' => [
                 View::make(self::VIEWS.'preparation-parts')->viewData(fn (): array => [
                     'parts' => array_map(fn (array $part): string => $part[0], NovelPreparationService::PARTS), 'current' => $this->part,
                     'profile' => NovelPreparationForm::profile($this->novel()), 'editable' => $this->novel()->settingConfirmations()->doesntExist(),
+                    'revision' => $this->revisionPanel(),
                 ]),
                 ...$this->answersReminder(),
                 EmbeddedSchema::make('form'),
@@ -608,7 +722,7 @@ class PrepareNovel extends Page
         }
 
         return [Section::make('你对问题的回答（'.count($rows).'）')->compact()->collapsible()->collapsed($this->part !== 'world')
-            ->description('回答不会自动改写设定，相关内容请在下面改好。')
+            ->description('回答不会自动改写设定。相关内容可以在下面改，也可以点「让 AI 修改」。')
             ->schema([View::make(self::VIEWS.'field-list')->viewData(['groups' => [['title' => null, 'rows' => $rows]]])])];
     }
 
@@ -667,7 +781,8 @@ class PrepareNovel extends Page
         $hasQuestions = $this->plan() === null && $this->step === 'setting' && $this->service()->questions($this->novel()) !== [];
 
         return match ($this->mode()) {
-            'progress' => ['back' => null, 'actions' => []],
+            'progress', 'revising' => ['back' => null, 'actions' => []],
+            'proposal' => ['back' => ['label' => '放弃修改稿', 'click' => $modal('discardRevision')], 'actions' => [$primary('采纳修改稿', 'adoptRevision')]],
             'questions' => ['back' => null, 'actions' => [$primary('下一步：审定设定', $go('setting'))]],
             'setting' => [
                 'back' => $index > 0 ? $back($goPart($parts[$index - 1])) : ($hasQuestions ? $back($go('questions')) : null),
@@ -727,6 +842,49 @@ class PrepareNovel extends Page
         return [...$content, 'progression_points' => array_values($content['progression_points'])];
     }
 
+    /** @param  Closure(int): mixed  $operation */
+    private function settleRevision(string $failure, string $success, Closure $operation): void
+    {
+        if ($this->revisionId === null) {
+            return;
+        }
+        if ($this->attempt($failure, fn () => $operation($this->revisionId))) {
+            Notification::make()->success()->title($success)->send();
+        }
+        $this->enterCurrent();
+        $this->js('window.scrollTo({ top: 0 })');
+    }
+
+    /** 审定设定页上的 AI 修改入口：上一轮的结果和历次意见。
+     * @return array{notice: ?array{failed: bool, title: string, detail: string}, undoable: bool, history: list<array{label: string, feedback: string, detail: string}>}
+     */
+    private function revisionPanel(): array
+    {
+        $last = $this->revision();
+        $notice = match ($last?->status) {
+            'failed' => ['failed' => true, 'title' => '修改稿没有生成', 'detail' => rtrim((string) $last->error, '。').'。设定没有改动。'
+                .($last->outcome_unknown ? '这次可能已经计费，可以先点右上角「费用明细」核对。' : '').'点「让 AI 修改」可以再试一次。'],
+            'unchanged' => ['failed' => false, 'title' => 'AI 这次没有改动设定', 'detail' => (filled($last->summary) ? rtrim($last->summary, '。').'。' : '').'点「让 AI 修改」可以换个说法或放开更多部分。'],
+            default => null,
+        };
+
+        return ['notice' => $notice, 'undoable' => $last !== null && $this->revisions()->undoable($this->novel()) !== null,
+            'history' => $last === null ? [] : $this->revisions()->history($this->novel())->map(fn (SettingRevision $revision): array => [
+                'label' => (SettingRevision::LABELS[$revision->status] ?? $revision->status).' · '.$revision->created_at->format('m-d H:i'),
+                'feedback' => $revision->feedback, 'detail' => (string) ($revision->error ?? $revision->summary),
+            ])->all()];
+    }
+
+    private function revision(): ?SettingRevision
+    {
+        return $this->resolvedRevision ??= $this->revisions()->latest($this->novel());
+    }
+
+    private function revisions(): SettingRevisionService
+    {
+        return app(SettingRevisionService::class);
+    }
+
     /** @return list<Component> */
     private function unknownFields(): array
     {
@@ -766,6 +924,7 @@ class PrepareNovel extends Page
         $this->planResolved = false;
         $this->resolvedPlan = null;
         $this->resolvedProgress = null;
+        $this->resolvedRevision = null;
     }
 
     private function service(): NovelPreparationService

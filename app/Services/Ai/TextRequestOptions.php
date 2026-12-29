@@ -6,6 +6,7 @@ use App\Services\Pipeline\ContentExecutionContract;
 use App\Services\Pipeline\FormalRevisionContract;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\PlanReview;
+use App\Services\Pipeline\SettingRevisionService;
 use App\Services\Pipeline\StorySummaries;
 use App\Services\Pipeline\SubmissionContract;
 use InvalidArgumentException;
@@ -24,7 +25,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false, public bool $styleSamples = false, public bool $premiseAssistant = false, public bool $protagonistAdvantage = false, public array $advantageEdges = []) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false, public bool $styleSamples = false, public bool $premiseAssistant = false, public bool $protagonistAdvantage = false, public array $advantageEdges = [], public ?array $settingRevision = null) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -126,6 +127,20 @@ final readonly class TextRequestOptions
     {
         // 冻结了社会秩序的书，修订后的设定更长，输出上限放到16384。
         return new self($long ? self::SETTING_LONG_OUTPUT : 8192, 180, 0.0, true, settingDecision: true);
+    }
+
+    /** 按作者意见修改设定：只输出允许修改的字段和一段修改说明。
+     * @param  list<string>  $fields  允许修改的设定字段
+     * @param  array{norms: int, institutions: int}  $socialLimits  社会秩序条数上限，容纳作者已保存的条目
+     */
+    public static function settingRevision(float $temperature, array $fields, array $socialLimits): self
+    {
+        self::setting($temperature);
+        if ($fields === []) {
+            throw new InvalidArgumentException('设定修改至少要有一个字段');
+        }
+
+        return new self(self::SETTING_LONG_OUTPUT, self::EXTENDED_TIMEOUT_SECONDS, $temperature, true, settingRevision: ['fields' => array_values($fields), ...$socialLimits]);
     }
 
     /** 冻结了社会秩序的书：设定与设定决策的输出上限。 */
@@ -292,6 +307,10 @@ final readonly class TextRequestOptions
     public function toArray(): array
     {
         $parameters = ['max_output_tokens' => $this->maxOutputTokens, 'timeout_seconds' => $this->timeoutSeconds, 'attempt_limit' => 1];
+
+        if ($this->settingRevision !== null) {
+            return [...$parameters, 'temperature' => $this->temperature, 'schema_version' => SettingRevisionService::VERSION, 'strict' => true, 'fields' => $this->settingRevision['fields']];
+        }
 
         if ($this->settingDecision) {
             return [...$parameters, 'temperature' => 0.0, 'schema_version' => 'b10-setting-decision-v1', 'strict' => true];

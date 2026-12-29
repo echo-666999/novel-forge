@@ -70,6 +70,7 @@ final class AiTextGenerationService
         $schema = null;
         if ($options->isStructured()) {
             $agent = match (true) {
+                $options->settingRevision !== null => new SettingRevisionAgent($options),
                 $options->settingDecision => new SettingDecisionAgent($options),
                 $options->formalRevisionPurpose !== null => new FormalRevisionAgent($options),
                 $options->submissionPurpose !== null => new SubmissionAgent($options),
@@ -83,7 +84,7 @@ final class AiTextGenerationService
             };
             $schema = (new JsonSchemaTypeFactory)->object($agent->schema(new JsonSchemaTypeFactory))->withoutAdditionalProperties()->toArray();
         }
-        if ($schema !== null && ($options->settingDecision || $options->chapterStep !== null || $options->submissionPurpose !== null || $options->formalRevisionPurpose !== null || $options->templateSnapshot !== null)) {
+        if ($schema !== null && ($options->settingDecision || $options->settingRevision !== null || $options->chapterStep !== null || $options->submissionPurpose !== null || $options->formalRevisionPurpose !== null || $options->templateSnapshot !== null)) {
             // 写入失败时绝不发送HTTP。
             // C04先组装并持久化清单，阻塞时不建立成本流水、不发送供应商请求。
             $context = $options->submissionContext ?? $options->executionContext;

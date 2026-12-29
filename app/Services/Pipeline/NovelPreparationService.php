@@ -14,10 +14,12 @@ use App\Models\NovelDraft;
 use App\Models\NovelOutlinePlan;
 use App\Models\NovelPreparation;
 use App\Models\NovelStage;
+use App\Models\SettingRevision;
 use App\Models\StoryStructureVersion;
 use App\Models\User;
 use App\Services\Ai\CostForecast;
 use App\Services\Ai\ModelProfiles;
+use App\Services\Ai\TextRequestOptions;
 use App\Settings\GeneralSettings;
 use Closure;
 use Illuminate\Support\Facades\Cache;
@@ -137,6 +139,7 @@ final class NovelPreparationService
     public function isBusy(Novel $novel): bool
     {
         return in_array($novel->status, [NovelStatus::Pending, NovelStatus::Running], true)
+            || SettingRevision::query()->where('novel_id', $novel->id)->whereIn('status', ['pending', 'running'])->exists()
             || $novel->stages()->where('status', StageStatus::Running->value)->exists()
             || $novel->outlinePlans()->whereIn('status', ['pending', 'running'])->exists();
     }
@@ -277,6 +280,7 @@ final class NovelPreparationService
     public function savePart(Novel $novel, string $part, array $changes, ?string $next = null): void
     {
         $this->assertReviewable($novel);
+        $this->assertNoOpenRevision($novel);
         if (! array_key_exists($part, self::PARTS)) {
             $this->reject('没有这一段设定。');
         }
@@ -291,11 +295,44 @@ final class NovelPreparationService
         $this->store($novel, [...$review, 'setting' => $setting, 'part' => array_key_exists((string) $next, self::PARTS) ? $next : $part]);
     }
 
+    /** 在独占操作里读取审定中的设定，供 AI 修改稿使用。
+     * @template T
+     *
+     * @param  Closure(Novel, array{source_hash: string, setting: array<string, mixed>, answers: list<string>, part: string}): T  $operation
+     * @return T
+     */
+    public function withReview(Novel $novel, Closure $operation): mixed
+    {
+        return $this->exclusive($novel, function (Novel $novel) use ($operation): mixed {
+            $this->assertReviewable($novel);
+
+            return $operation($novel, $this->review($novel));
+        });
+    }
+
+    /** 整份替换审定中的设定；只在 withReview 里调用。
+     * @param  array<string, mixed>  $setting
+     */
+    public function replaceSetting(Novel $novel, array $setting): void
+    {
+        $this->store($novel, [...$this->review($novel), 'setting' => SettingSchema::parse(PlanningJson::encode($setting))]);
+    }
+
+    /** AI 修改稿还在生成或等作者处理时，不能改设定或锁定。 */
+    public function assertNoOpenRevision(Novel $novel): void
+    {
+        $status = SettingRevision::query()->where('novel_id', $novel->id)->whereIn('status', SettingRevision::OPEN)->value('status');
+        if ($status !== null) {
+            $this->reject($status === 'ready' ? '还有一份 AI 修改稿没处理，请先在「审定设定」里采纳或放弃。' : 'AI 正在修改设定，请等它结束后再操作。');
+        }
+    }
+
     /** 锁定设定并开始生成全书大纲。 */
     public function lock(Novel $novel, User $author): NovelOutlinePlan
     {
         return $this->exclusive($novel, function (Novel $novel) use ($author): NovelOutlinePlan {
             $this->assertReviewable($novel);
+            $this->assertNoOpenRevision($novel);
             if ($this->hasUnanswered($novel)) {
                 $this->reject('还有阻塞问题没回答，请回到「回答待确认问题」补上。');
             }
@@ -498,6 +535,7 @@ final class NovelPreparationService
         $plan = $this->plan($novel);
         [$model, $min, $max, $tokens] = match ($what) {
             'setting' => [StageModels::model($config, 'setting'), 1, 1, 4096],
+            'revision' => [StageModels::model($config, 'setting'), 1, 1, TextRequestOptions::SETTING_LONG_OUTPUT],
             'master' => [(string) ($plan?->config['master_model'] ?? $plan?->config['model'] ?? StageModels::model($config, 'master_outline')), 1, 1, 16384],
             'chapters' => [$plan === null ? StageModels::model($config, 'outline') : (StageModels::explicit($config, 'outline') ?? OutlineGenerationService::outlineModel($plan)), ...$this->chapterRequests($novel, $plan), 16384],
             default => [StageModels::model($config, 'draft'), ...$this->contentRequests($novel, $plan, $mode, $count), ModelProfiles::extendedOutputTokens(StageModels::model($config, 'draft')) ?? self::bodyTokens()],

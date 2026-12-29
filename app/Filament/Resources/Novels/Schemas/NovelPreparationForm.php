@@ -10,9 +10,11 @@ use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\NovelBudget;
 use App\Services\Pipeline\NovelPreparationService;
 use App\Services\Pipeline\OutlineThreads;
+use App\Services\Pipeline\SettingRevisionService;
 use App\Services\Pipeline\StageModels;
 use App\Services\Pipeline\StoryProfile;
 use Filament\Forms\Components\Checkbox;
+use Filament\Forms\Components\CheckboxList;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Radio;
 use Filament\Forms\Components\Repeater;
@@ -47,7 +49,7 @@ final class NovelPreparationForm
                 ]);
         }
 
-        return [Text::make('回答会和设定一起交给大纲和正文，但不会自动改写设定。下一步审定设定时，请把相关内容一并改好。创意里已经写明的选择，按创意回答。')->color('gray'), ...$fields];
+        return [Text::make('回答会和设定一起交给大纲和正文，但不会自动改写设定。下一步审定设定时，请把相关内容改好，也可以点「让 AI 修改」请 AI 代改。创意里已经写明的选择，按创意回答。')->color('gray'), ...$fields];
     }
 
     /** @return list<Component> */
@@ -125,6 +127,20 @@ final class NovelPreparationForm
                     Textarea::make('after')->label('变化后状态')->required()->rows(2)->maxLength(2000),
                     Textarea::make('verification')->label('正文完成条件')->required()->rows(2)->maxLength(2000),
                 ]),
+        ];
+    }
+
+    /** @return list<Component> */
+    public static function settingRevision(): array
+    {
+        return [
+            Textarea::make('feedback')->label('修改意见')->required()->rows(4)->maxLength(SettingRevisionService::MAX_FEEDBACK)->regex('/(*UCP)\S/u')
+                ->placeholder('例如：反派太单薄，给他一个说得过去的动机；节奏再快一些。')
+                ->validationMessages(['required' => '请写下修改意见。', 'regex' => '请写下修改意见。']),
+            CheckboxList::make('parts')->label('允许 AI 修改的部分')->columns(2)->required()
+                ->options(array_map(fn (array $part): string => $part[0], NovelPreparationService::PARTS))
+                ->helperText('没勾选的部分保持原样。改人名这类牵涉多处的意见，建议全部勾选。')
+                ->validationMessages(['required' => '至少选一部分让 AI 修改。']),
         ];
     }
 

@@ -68,14 +68,14 @@ final class SocialOrder
     }
 
     /** 设定结构新增的 social_order。 */
-    public static function schema(JsonSchema $schema): mixed
+    public static function schema(JsonSchema $schema, int $maxNorms = self::MAX_NORMS, int $maxInstitutions = self::MAX_INSTITUTIONS): mixed
     {
         $text = fn () => $schema->string()->required();
 
         return $schema->object([
-            'era_norms' => $schema->array()->items($schema->string())->min(self::MIN_NORMS)->max(self::MAX_NORMS)->required(),
+            'era_norms' => $schema->array()->items($schema->string())->min(self::MIN_NORMS)->max($maxNorms)->required(),
             'institutions' => $schema->array()->items($schema->object(['who' => $text(), 'can' => $text(), 'cannot' => $text(), 'channel' => $text()])->withoutAdditionalProperties())
-                ->min(self::MIN_INSTITUTIONS)->max(self::MAX_INSTITUTIONS)->required(),
+                ->min(self::MIN_INSTITUTIONS)->max($maxInstitutions)->required(),
             'language' => $schema->object([
                 'address' => $schema->array()->items($schema->object(['say' => $text(), 'avoid' => $text()])->withoutAdditionalProperties())->required(),
                 'avoid_words' => $schema->array()->items($schema->string())->required(),

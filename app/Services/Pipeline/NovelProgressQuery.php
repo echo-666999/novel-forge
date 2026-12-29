@@ -111,6 +111,15 @@ final class NovelProgressQuery
             'master', 'chapters' => 'outline', 'launch' => 'production', default => 'setting',
         };
         $url = NovelResource::getUrl('prepare', ['record' => $novel]);
+        if ($bar === 'setting' && $progress['state'] === 'done') {
+            $revisions = app(SettingRevisionService::class);
+            $revision = $revisions->latest($novel);
+            if ($revision?->isGenerating()) {
+                $progress = $revisions->progress($revision);
+            } elseif ($revision?->status === 'ready') {
+                return $this->result($bar, '筹备中：AI 修改稿等你处理', '点「继续筹备」查看修改内容，决定采纳还是放弃。', 'resumePreparation', $url);
+            }
+        }
 
         return match ($progress['state']) {
             'running' => $this->result($bar, $progress['headline'], '生成在后台进行，可以离开页面。点「继续筹备」查看进度。', 'resumePreparation', $url, running: true),

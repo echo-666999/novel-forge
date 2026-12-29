@@ -44,6 +44,8 @@
         .nf-prep-badge { display: inline-block; margin-inline-start: .4rem; padding: 0 .5rem; border-radius: .375rem; background: var(--nf-soft); font-size: .75rem; font-weight: 500; }
         .nf-prep-badge-on { background: var(--nf-tint); }
         .nf-prep-more summary { cursor: pointer; color: var(--gray-500); width: fit-content; }
+        .nf-prep-ai { padding: .75rem 1rem; }
+        .nf-prep-text { white-space: pre-line; overflow-wrap: anywhere; }
         .nf-prep-point { margin-top: .5rem; padding: .6rem .8rem; border-radius: .5rem; background: var(--nf-soft); }
         @media (max-width: 40rem) { .nf-prep-dl { grid-template-columns: 1fr; gap: 0; } .nf-prep-dl dd { margin-bottom: .5rem; } }
     </style>

@@ -34,6 +34,7 @@ final class GrokTextProvider implements TextProvider
         try {
             $this->manager->textProvider('xai')->useTextGateway(new SingleAttemptXaiGateway($this->events));
             $agent = match (true) {
+                $options->settingRevision !== null => new SettingRevisionAgent($options),
                 $options->settingDecision => new SettingDecisionAgent($options),
                 $options->formalRevisionPurpose !== null => new FormalRevisionAgent($options),
                 $options->submissionPurpose !== null => new SubmissionAgent($options),

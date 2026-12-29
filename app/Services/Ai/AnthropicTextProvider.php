@@ -34,6 +34,7 @@ final class AnthropicTextProvider implements TextProvider
             $effort = $options->executionContext['deepseek_reasoning_effort'] ?? $options->submissionContext['deepseek_reasoning_effort'] ?? 'none';
             $this->manager->textProvider('anthropic')->useTextGateway(new SingleAttemptAnthropicGateway($this->events, $effort));
             $agent = match (true) {
+                $options->settingRevision !== null => new SettingRevisionAgent($options),
                 $options->settingDecision => new SettingDecisionAgent($options),
                 $options->formalRevisionPurpose !== null => new FormalRevisionAgent($options),
                 $options->submissionPurpose !== null => new SubmissionAgent($options),

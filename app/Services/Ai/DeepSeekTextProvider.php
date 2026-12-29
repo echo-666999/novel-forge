@@ -33,6 +33,7 @@ final class DeepSeekTextProvider implements TextProvider
         try {
             $this->manager->textProvider('deepseek')->useTextGateway(new SingleAttemptDeepSeekGateway($this->events, $options->executionContext['deepseek_reasoning_effort'] ?? $options->submissionContext['deepseek_reasoning_effort'] ?? 'none'));
             $agent = match (true) {
+                $options->settingRevision !== null => new SettingRevisionAgent($options),
                 $options->settingDecision => new SettingDecisionAgent($options),
                 $options->formalRevisionPurpose !== null => new FormalRevisionAgent($options),
                 $options->submissionPurpose !== null => new SubmissionAgent($options),

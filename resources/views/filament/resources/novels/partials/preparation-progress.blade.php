@@ -1,4 +1,4 @@
-{{-- 筹备页的生成进度。参数：$progress、$action、$workbench --}}
+{{-- 筹备页的生成进度。参数：$progress、$action、$workbench，可选 $feedback、$cancellable --}}
 <section @class(['nf-prep nf-prep-card nf-prep-stack', 'nf-prep-stopped' => $progress['state'] === 'stopped']) aria-live="polite" @if ($progress['state'] === 'running') wire:poll.5s="refreshProgress" @endif>
     <div class="nf-prep-group">
         @if ($progress['state'] === 'running')
@@ -17,7 +17,15 @@
             <p class="nf-prep-muted" style="margin-top:.4rem">开头章纲已生成 {{ $progress['done'] }} / {{ $progress['total'] }} 章</p>
         </div>
     @endif
+    @if (isset($feedback))
+        <p class="nf-prep-text"><span class="nf-prep-muted">修改意见：</span>{{ $feedback }}</p>
+    @endif
     <p>{{ $progress['detail'] }}</p>
+    @if ($cancellable ?? false)
+        <div class="nf-prep-group">
+            <x-filament::button color="gray" type="button" wire:click="cancelRevision">取消这次修改</x-filament::button>
+        </div>
+    @endif
     @if ($progress['state'] === 'stopped')
         <div class="nf-prep-group">
             <x-filament::button type="button" wire:click="mountAction('resume')">{{ $action }}</x-filament::button>

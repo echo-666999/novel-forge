@@ -13,6 +13,7 @@ use App\Filament\Resources\Novels\Pages\PrepareNovel;
 use App\Filament\Resources\Novels\Pages\ViewNovel;
 use App\Filament\Resources\Novels\Pages\ViewNovelCosts;
 use App\Filament\Resources\Novels\Pages\ViewNovelRun;
+use App\Jobs\ReviseSettingJob;
 use App\Jobs\RunOutlineBatchJob;
 use App\Jobs\RunSettingJob;
 use App\Models\ChapterGenerationRun;
@@ -22,16 +23,21 @@ use App\Models\Novel;
 use App\Models\NovelDraft;
 use App\Models\OutlineChapterRevision;
 use App\Models\ProductionRun;
+use App\Models\SettingRevision;
 use App\Models\StoryStructureVersion;
 use App\Models\User;
+use App\Services\Ai\NovelCostSummary;
 use App\Services\Pipeline\CreateNovelService;
 use App\Services\Pipeline\GuidedPremise;
 use App\Services\Pipeline\MasterOutline;
 use App\Services\Pipeline\NovelPreparationService;
 use App\Services\Pipeline\NovelProgressQuery;
 use App\Services\Pipeline\PlanningJson;
+use App\Services\Pipeline\SettingRevisionService;
+use App\Services\Pipeline\StageModels;
 use App\Services\Pipeline\StorySummaries;
 use App\Settings\GeneralSettings;
+use Closure;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
@@ -58,6 +64,9 @@ class NovelPreparationTest extends TestCase
 
     /** 清除前每次请求的故障：failed 或 unknown。 */
     private ?string $fault = null;
+
+    /** AI 修改稿的响应：收到修改前的设定，返回修改后的字段。 */
+    private ?Closure $proposal = null;
 
     /** @var list<object> */
     private array $handledJobs = [];
@@ -107,6 +116,7 @@ class NovelPreparationTest extends TestCase
         $parameters = CostLog::latest('id')->firstOrFail()->request_parameters;
         $data = match ($parameters['schema_version']) {
             'b02-setting-v1' => $this->setting,
+            SettingRevisionService::VERSION => ['setting' => ($this->proposal)(SettingRevision::latest('id')->firstOrFail()->base_setting), 'summary' => '按意见改了一处。'],
             MasterOutline::VERSION => B03OutlineTest::masterOutline($parameters['total']),
             MasterOutline::DETAIL_VERSION => B03OutlineTest::volumeDetail($parameters['volume']['start'], $parameters['volume']['end']),
             StorySummaries::VERSION => ['summary' => '主角找到原档。', 'ending_state' => '拿到新线索', 'carry_over' => ['篡改者还没露面']],
@@ -339,6 +349,22 @@ class NovelPreparationTest extends TestCase
             $page->call('goToPart', $part)->assertHasNoFormErrors()->assertSet('part', $part);
         }
         $this->assertSame(PlanningJson::hash($before), PlanningJson::hash($this->service()->review($novel->refresh())['setting']));
+
+        $this->proposal = function (array $setting): array {
+            $setting['social_order']['institutions'][0]['can'] = 'AI 改过的职权';
+            $setting['protagonist_advantages'][0]['cost'] = 'AI 改过的代价';
+            $setting['characters'][0]['tier'] = 'core';
+            unset($setting['open_questions']);
+
+            return $setting;
+        };
+        $page->callAction('reviseSetting', ['feedback' => '调整职权', 'accept' => true])->assertHasNoActionErrors();
+        $this->runQueuedJobs();
+        $log = CostLog::where('prompt_version', SettingRevisionService::VERSION)->sole();
+        $this->assertArrayNotHasKey('_schema_validation', $log->raw_response);
+        $page->call('refreshProgress')->assertSee('社会秩序 / 机构与身份 / 1 / 管得了什么')->assertSee('主角优势 / 1 / 代价')->assertSee('核心配角')
+            ->call('adoptRevision')->call('goToPart', 'characters')->assertHasNoFormErrors()->call('goToPart', 'goals')->assertHasNoFormErrors();
+        $this->assertNotNull(app(SettingRevisionService::class)->undoable($novel->refresh()));
     }
 
     public function test_setting_without_questions_opens_review_and_lock_needs_answers(): void
@@ -391,6 +417,112 @@ class NovelPreparationTest extends TestCase
         Livewire::test(ConfirmSettingVersion::class, ['record' => $novel->id])->assertRedirect($url);
         $this->page($plain)->assertRedirect(NovelResource::getUrl('view', ['record' => $plain]));
         $this->assertSame('等你确认设定', app(NovelProgressQuery::class)->for($plain->refresh())['headline']);
+    }
+
+    public function test_ai_revision_rounds_are_adopted_only_by_the_author(): void
+    {
+        $novel = $this->reviewed();
+        $this->proposal = fn (array $setting): array => [...$setting, 'core_conflict' => 'AI 改过的核心矛盾。', 'tone' => [...$setting['tone'], 'pacing' => '不该生效的节奏']];
+        $page = $this->page($novel)->call('goTo', 'setting')->set('data.setting.world.era', '作者手改的时代')
+            ->callAction('reviseSetting', ['feedback' => '矛盾再尖锐一些', 'parts' => ['world', 'goals']])->assertHasActionErrors(['accept']);
+        Queue::assertNotPushed(ReviseSettingJob::class);
+        $page->setActionData(['accept' => true])->callMountedAction()->assertHasNoActionErrors()->assertSee('修改请求已排队');
+        $revision = SettingRevision::sole();
+        $this->assertSame('作者手改的时代', $revision->base_setting['world']['era']);
+        $this->assertSame('来信不能改变已经发生的过去。', $revision->input['decisions'][0]['answer']);
+        $this->assertThrows(fn () => $this->service()->lock($novel->refresh(), $this->author), ValidationException::class);
+        $this->assertThrows(fn () => $this->service()->restart($novel->refresh(), $this->author), ValidationException::class);
+
+        $this->runQueuedJobs();
+        app(SettingRevisionService::class)->generate($revision->id);
+        $log = CostLog::where('prompt_version', SettingRevisionService::VERSION)->sole();
+        $this->assertSame(['world', 'core_conflict', 'preserved_details'], array_keys($log->request_parameters['prompt_audit']['response_schema']['properties']['setting']['properties']));
+        $this->assertStringContainsString('修改意见', $log->request_parameters['prompt_audit']['system_prompt']);
+        $this->assertSame('setting', NovelCostSummary::stageOf($log->prompt_version));
+        $this->assertSame($this->setting['core_conflict'], $this->service()->review($novel->refresh())['setting']['core_conflict']);
+        $this->assertStringContainsString('AI 修改稿', app(NovelProgressQuery::class)->for($novel)['headline']);
+
+        $page->call('refreshProgress')->assertSee('AI 修改稿已生成')->assertSee('AI 改过的核心矛盾。')->assertDontSee('不该生效的节奏');
+        $this->page($novel)->call('goTo', 'setting')->assertSee('AI 修改稿已生成')->call('adoptRevision')->assertNotified('已采纳修改稿')->assertSee('撤销上次采纳');
+        $page->call('adoptRevision')->assertNotified('没有采纳');
+        $this->assertSame('AI 改过的核心矛盾。', $this->service()->review($novel->refresh())['setting']['core_conflict']);
+
+        // 第二轮在采纳后的设定上继续改，放弃后不影响第一轮。
+        $this->proposal = fn (array $setting): array => [...$setting, 'tone' => [...$setting['tone'], 'pacing' => '第二轮节奏']];
+        $page->callAction('reviseSetting', ['feedback' => '节奏快一点', 'accept' => true])->assertHasNoActionErrors();
+        $second = SettingRevision::latest('id')->firstOrFail();
+        $this->assertSame(['矛盾再尖锐一些'], $second->input['adopted_feedback']);
+        $this->assertSame('AI 改过的核心矛盾。', $second->base_setting['core_conflict']);
+        $this->runQueuedJobs();
+        $page->call('refreshProgress')->callAction('discardRevision')->assertNotified('已放弃修改稿')->assertSee('修改记录（2）');
+        $page->callAction('undoRevision')->assertNotified('已撤销上次采纳');
+        $this->assertSame($this->setting['core_conflict'], $this->service()->review($novel->refresh())['setting']['core_conflict']);
+
+        $page->callAction('reviseSetting', ['feedback' => '节奏再快一点', 'accept' => true]);
+        $this->runQueuedJobs();
+        $page->call('refreshProgress')->call('adoptRevision');
+        $this->service()->lock($novel->refresh(), $this->author);
+        $this->assertSame('第二轮节奏', $novel->settingConfirmations()->sole()->setting['tone']['pacing']);
+        $this->assertThrows(fn () => app(SettingRevisionService::class)->start($novel->refresh(), $this->author, '再改', ['tone']), ValidationException::class);
+    }
+
+    public function test_ai_revision_failures_keep_the_setting_and_can_be_retried(): void
+    {
+        $novel = $this->reviewed();
+        $revisions = app(SettingRevisionService::class);
+        $page = $this->page($novel)->call('goTo', 'setting')->callAction('reviseSetting', ['feedback' => '改一下', 'accept' => true])
+            ->call('cancelRevision')->assertNotified('已取消，请求没有发出');
+        $this->runQueuedJobs();
+        $this->assertSame(0, CostLog::where('prompt_version', SettingRevisionService::VERSION)->count());
+
+        $this->proposal = fn (array $setting): array => $setting;
+        $revisions->start($novel, $this->author, '改一下', ['tone']);
+        $this->runQueuedJobs();
+        $this->page($novel)->assertSee('AI 这次没有改动设定');
+
+        $this->proposal = fn (array $setting): array => ['tone' => ['pov' => '']];
+        $revisions->start($novel, $this->author, '改一下', ['tone']);
+        $this->runQueuedJobs();
+        $this->page($novel)->assertSee('修改稿没有生成')->assertSee('不符合设定要求');
+
+        $this->fault = 'unknown';
+        $revisions->start($novel, $this->author, '改一下', ['tone']);
+        $this->runQueuedJobs();
+        $this->fault = null;
+        $this->assertThrows(fn () => $revisions->start($novel, $this->author, '改一下', ['tone']), ValidationException::class);
+        $this->page($novel)->callAction('reviseSetting', ['accept' => true])->assertHasActionErrors(['confirm_unknown'])
+            ->setActionData(['accept' => true, 'confirm_unknown' => true])->callMountedAction()->assertHasNoActionErrors();
+
+        // 后台进程中途消失：留下的在途请求记为未知，不挡住之后的流程。
+        $stale = $revisions->latest($novel);
+        $stale->update(['status' => 'running', 'started_at' => now()]);
+        $log = CostLog::factory()->create(['novel_id' => $novel->id, 'prompt_version' => SettingRevisionService::VERSION, 'status' => 'pending', 'started_at' => now()]);
+        $this->travel(10)->minutes();
+        $this->assertSame('failed', $revisions->latest($novel)->status);
+        $this->assertSame('unknown', $log->refresh()->status);
+        $this->assertFalse($this->service()->isBusy($novel->refresh()));
+        $this->assertEquals($this->setting['tone'], $this->service()->review($novel)['setting']['tone']);
+    }
+
+    public function test_ai_revision_works_with_deepseek_and_grok(): void
+    {
+        config(['ai.providers.deepseek.key' => 'sk-deepseek-test-secret', 'ai.providers.deepseek.url' => 'https://api.deepseek.com/v1',
+            'ai.providers.xai.key' => 'xai-grok-test-secret', 'ai.providers.xai.url' => 'https://api.x.ai/v1', 'ai.providers.xai.driver' => 'xai']);
+        $novel = $this->reviewed();
+        $revisions = app(SettingRevisionService::class);
+        foreach (['deepseek' => 'deepseek-flash', 'xai' => 'grok-4.7'] as $provider => $model) {
+            $novel->update(['generation_config' => StageModels::store($novel->generation_config, ['setting' => $model])]);
+            $this->proposal = fn (array $setting): array => ['tone' => [...$setting['tone'], 'pacing' => $provider.' 的节奏']];
+            $revisions->start($novel, $this->author, '换个节奏', ['tone']);
+            $this->runQueuedJobs();
+            $revision = $revisions->latest($novel);
+            $this->assertSame('ready', $revision->status, (string) $revision->error);
+            $log = CostLog::findOrFail($revision->cost_log_id);
+            $this->assertSame($provider, $log->requested_provider);
+            $revisions->adopt($novel, $revision->id);
+        }
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'api.deepseek.com') && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '你是中文小说设定编辑'));
+        Http::assertSent(fn (Request $request): bool => str_contains($request->url(), 'api.x.ai') && str_contains(json_encode($request->data(), JSON_UNESCAPED_UNICODE), '你是中文小说设定编辑'));
     }
 
     public function test_another_account_cannot_launch(): void
