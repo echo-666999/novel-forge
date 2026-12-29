@@ -18,6 +18,7 @@ use Filament\Schemas\Components\Wizard\Step;
 use Filament\Schemas\Schema;
 use Filament\Support\Components\Attributes\Unexposed;
 use Filament\Support\Exceptions\Halt;
+use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Js;
@@ -51,7 +52,7 @@ class GuidedCreateNovel extends CreateNovel
     #[Locked]
     public string $composedPremise = '';
 
-    /** 用来区分助手里的对话属于哪一次填写。 */
+    /** 这一次填写的固定编号：同一页的并发保存只建一份草稿，也用来区分助手里的对话。 */
     #[Locked]
     public string $assistantKey = '';
 
@@ -66,7 +67,7 @@ class GuidedCreateNovel extends CreateNovel
         if (request()->has('draft')) {
             $draft = NovelDraft::query()->ownedBy(Filament::auth()->id())->findOrFail(request()->integer('draft'));
             $this->draftId = $draft->id;
-            $this->assistantKey = 'draft-'.$draft->id;
+            $this->assistantKey = $draft->client_key ?? 'draft-'.$draft->id;
             $this->composedPremise = (string) $draft->composed_premise;
             $this->form->fill($this->restored((array) $draft->answers));
             $this->step = in_array($draft->step, $this->visibleSteps(), true) ? $draft->step : 'idea';
@@ -94,7 +95,14 @@ class GuidedCreateNovel extends CreateNovel
     {
         return parent::getWizardComponent()
             ->startOnStep(fn (): int => $this->getStartStep())
+            ->extraAttributes(['class' => 'nf-guide'])
             ->extraAlpineAttributes(['x-effect' => "if (step && step.split('guide-')[1] !== \$wire.step) { \$wire.\$set('step', step.split('guide-')[1], false) }"]);
+    }
+
+    #[Unexposed]
+    public function getFooter(): ?View
+    {
+        return view('filament.resources.novels.partials.guide-steps');
     }
 
     /** @return list<Step> */
@@ -185,7 +193,7 @@ class GuidedCreateNovel extends CreateNovel
         }
     }
 
-    /** 打开助手侧栏并带入已填内容，由作者决定是否发送。 */
+    /** 交给助手带入已填内容，助手切到「整理创意」后自己打开侧栏，由作者决定是否发送。 */
     public function openPremiseAssistant(): void
     {
         $this->syncPremise();
@@ -196,7 +204,6 @@ class GuidedCreateNovel extends CreateNovel
             Notification::make()->warning()->title('只带入了前 2000 字')->body('助手一次最多接收 2000 字，其余内容请在对话里补充。')->send();
         }
         $this->dispatch('open-premise-assistant', content: $content, owner: $this->assistantKey);
-        $this->dispatch('open-modal', id: 'production-assistant');
     }
 
     /** 助手整理稿写进预览，之后改前面的回答也不会覆盖它。 */
@@ -289,6 +296,7 @@ class GuidedCreateNovel extends CreateNovel
     protected function handleRecordCreation(array $data): Model
     {
         unset($data['guide']);
+        $this->draftId ??= $this->pageDraft()?->id;
         if ($this->draftId === null) {
             return $this->createNovel($data);
         }
@@ -370,16 +378,20 @@ class GuidedCreateNovel extends CreateNovel
 
             return true;
         }
-        $this->draftId = NovelDraft::query()->create([...$values, 'user_id' => Filament::auth()->id()])->id;
-        $ownerKey = PremiseAssistant::ownerSessionKey();
-        $previous = $this->assistantKey;
-        $this->assistantKey = 'draft-'.$this->draftId;
-        if (session($ownerKey) === $previous) {
-            session([$ownerKey => $this->assistantKey]);
+        $draft = NovelDraft::query()->firstOrCreate(['client_key' => $this->assistantKey, 'user_id' => Filament::auth()->id()], $values);
+        if (! $draft->wasRecentlyCreated) {
+            $draft->update($values);
         }
+        $this->draftId = $draft->id;
         $this->js('history.replaceState(history.state, "", '.Js::from(NovelResource::getUrl('guide', ['draft' => $this->draftId])).')');
 
         return true;
+    }
+
+    /** 同一页的另一个请求刚建好的草稿。 */
+    private function pageDraft(): ?NovelDraft
+    {
+        return NovelDraft::query()->ownedBy(Filament::auth()->id())->where('client_key', $this->assistantKey)->first();
     }
 
     /** 在默认值上盖回草稿；已经停用的预设和模型不再带回。

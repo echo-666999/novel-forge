@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /** 引导建书草稿；只保存作者输入，不触发任何生成。 */
-#[Fillable(['user_id', 'title', 'step', 'answers', 'composed_premise'])]
+#[Fillable(['user_id', 'client_key', 'title', 'step', 'answers', 'composed_premise'])]
 class NovelDraft extends Model
 {
     /** @use HasFactory<NovelDraftFactory> */

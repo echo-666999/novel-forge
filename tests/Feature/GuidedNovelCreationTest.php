@@ -174,13 +174,14 @@ class GuidedNovelCreationTest extends TestCase
     public function test_assistant_receives_answers_and_writes_back_to_preview(): void
     {
         $page = $this->started()->assertActionVisible(TestAction::make('openAssistant_idea')->schemaComponent(true))->call('openPremiseAssistant');
-        $owner = 'draft-'.NovelDraft::query()->sole()->id;
+        $owner = NovelDraft::query()->sole()->client_key;
         $page->assertDispatched('open-premise-assistant', content: '守灯人每晚收到未来的来信。', owner: $owner)
-            ->assertDispatched('open-modal', id: 'production-assistant');
+            ->assertNotDispatched('open-modal');
 
         session(['premise-assistant.'.$this->author->id => [['role' => 'user', 'text' => '上一本书']]]);
         $assistant = Livewire::test('production-assistant')->dispatch('open-premise-assistant', content: '守灯人', owner: $owner)
-            ->assertSet('mode', 'premise')->assertSet('draft', '守灯人')->assertSet('messages', []);
+            ->assertSet('mode', 'premise')->assertSet('draft', '守灯人')->assertSet('messages', [])
+            ->assertDispatched('open-modal', id: 'production-assistant');
         $turns = [['role' => 'user', 'text' => '守灯人'], ['role' => 'assistant', 'text' => "【原始创意】\n整理后的创意。\n【原始创意结束】"]];
         $assistant->set('messages', $turns)->set('draft', '')->dispatch('open-premise-assistant', content: '守灯人', owner: $owner)
             ->assertSet('messages', $turns)->assertSet('draft', '');
@@ -208,6 +209,20 @@ class GuidedNovelCreationTest extends TestCase
         $page->set('data.production_mode', 'auto_first')->call('create')->assertHasNoFormErrors();
         $this->assertSame(1, ProductionRun::query()->sole()->chapter_limit);
         $this->assertSame(0, NovelDraft::query()->count());
+    }
+
+    /** 另一个保存请求先建好草稿时，这一页沿用同一份。 */
+    public function test_concurrent_first_saves_share_one_draft(): void
+    {
+        $page = Livewire::test(GuidedCreateNovel::class);
+        $key = $page->get('assistantKey');
+        $draft = NovelDraft::factory()->create(['user_id' => $this->author->id, 'client_key' => $key]);
+        $page->set('data.title', '同一份草稿')->assertSet('draftId', $draft->id);
+        $this->assertSame('同一份草稿', NovelDraft::query()->sole()->title);
+        Livewire::withQueryParams(['draft' => $draft->id])->test(GuidedCreateNovel::class)->assertSet('assistantKey', $key);
+
+        Livewire::test('production-assistant')->call('switchMode', 'premise')->set('draft', '守灯人')->call('ask', '/admin/novels/guide?draft='.$draft->id);
+        $this->assertSame($key, session(PremiseAssistant::ownerSessionKey()));
     }
 
     public function test_same_draft_cannot_create_twice(): void

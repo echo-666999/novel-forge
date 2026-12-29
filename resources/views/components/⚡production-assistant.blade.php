@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\NovelDraft;
 use App\Services\Ai\AiGenerationException;
 use App\Services\Ai\PremiseAssistant;
 use App\Services\Ai\ProductionAssistant as ProductionAssistantService;
@@ -67,12 +68,15 @@ new class extends Component
         $this->messages = $this->storedMessages();
     }
 
-    /** 引导建书页打开整理创意并带入已填内容，不自动发送。同一份草稿接着上次的对话；别的对话清掉，免得两本书混在一起。 */
+    /** 引导建书页打开整理创意并带入已填内容，不自动发送。同一份草稿接着上次的对话；别的对话清掉，免得两本书混在一起。
+     * 切换完成后才打开侧栏，避免和打开侧栏的请求互相覆盖。
+     */
     #[On('open-premise-assistant')]
     public function openForGuide(string $content = '', string $owner = ''): void
     {
         abort_unless(auth()->check(), 403);
         $this->switchMode('premise');
+        $this->dispatch('open-modal', id: 'production-assistant');
         $this->resetErrorBag();
         $sameDraft = $owner !== '' && session(PremiseAssistant::ownerSessionKey()) === $owner;
         session([PremiseAssistant::ownerSessionKey() => $owner]);
@@ -111,7 +115,10 @@ new class extends Component
         $this->allowAssistantRequestTime();
         $history = $this->messages;
         if ($this->mode === 'premise' && $history === [] && str_contains($pageUrl, '/novels/guide') && preg_match('/[?&]draft=(\d+)/', $pageUrl, $match) === 1) {
-            session([PremiseAssistant::ownerSessionKey() => 'draft-'.$match[1]]);
+            $guideDraft = NovelDraft::query()->ownedBy(auth()->id())->find((int) $match[1]);
+            if ($guideDraft !== null) {
+                session([PremiseAssistant::ownerSessionKey() => $guideDraft->client_key ?? 'draft-'.$guideDraft->id]);
+            }
         }
         $this->messages[] = ['role' => 'user', 'text' => $question];
         $this->draft = '';
@@ -269,7 +276,7 @@ new class extends Component
 };
 ?>
 
-<div x-data x-on:open-modal.window="if ($event.detail?.id === 'production-assistant') { $wire.set('pageUrl', window.location.pathname + window.location.search) }">
+<div x-data x-on:open-modal.window="if ($event.detail?.id === 'production-assistant' && $wire.mode !== 'premise') { $wire.set('pageUrl', window.location.pathname + window.location.search) }">
     <style>
         .nf-assistant-log { display: flex; flex-direction: column; gap: 0.75rem; max-height: min(60vh, 36rem); overflow: auto; }
         .nf-assistant-msg { border-radius: 0.75rem; padding: 0.75rem 0.9rem; white-space: pre-wrap; line-height: 1.65; font-size: 0.875rem; }
