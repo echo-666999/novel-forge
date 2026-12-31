@@ -6,6 +6,8 @@ use App\Filament\Resources\Novels\NovelResource;
 use App\Filament\Resources\Novels\Schemas\GuidedNovelForm;
 use App\Models\NovelDraft;
 use App\Models\StoryPreset;
+use App\Services\Ai\AiGenerationException;
+use App\Services\Ai\GuidedFieldDraft;
 use App\Services\Ai\ModelProfiles;
 use App\Services\Ai\PremiseAssistant;
 use App\Services\Pipeline\GuidedPremise;
@@ -23,6 +25,7 @@ use Filament\Support\Exceptions\Halt;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Js;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -193,6 +196,39 @@ class GuidedCreateNovel extends CreateNovel
         } elseif ($this->draftId !== null && ! NovelDraft::query()->ownedBy(Filament::auth()->id())->whereKey($this->draftId)->exists()) {
             Notification::make()->warning()->title('草稿未保存')->body('这份草稿已经用来建书或已被删除。')->send();
         }
+    }
+
+    /** 按已填内容起草一个输入框，并写回这一项。框里已有的文字会被替换。 */
+    public function generateField(string $field): void
+    {
+        $path = GuidedFieldDraft::path($field);
+        if ($path === null) {
+            Notification::make()->danger()->title('没有生成')->body('没有这一项可以生成。')->send();
+
+            return;
+        }
+        $rateKey = 'guided-field-draft.'.Filament::auth()->id();
+        if (RateLimiter::tooManyAttempts($rateKey, 20)) {
+            Notification::make()->warning()->title('没有生成')->body('生成得太频繁，请稍后再试。')->send();
+
+            return;
+        }
+        try {
+            $text = app(GuidedFieldDraft::class)->draft($field, (array) $this->data);
+        } catch (ValidationException $exception) {
+            Notification::make()->warning()->title('没有生成')->body(collect($exception->errors())->flatten()->implode(' '))->send();
+
+            return;
+        } catch (AiGenerationException $exception) {
+            Notification::make()->danger()->title('没有生成')->body($exception->getMessage())->send();
+
+            return;
+        }
+        RateLimiter::hit($rateKey, 60);
+        data_set($this->data, $path, $text);
+        $this->syncPremise();
+        $this->persist();
+        Notification::make()->success()->title('已填入「'.GuidedFieldDraft::FIELDS[$field][0].'」')->body('可以继续修改。这次调用已记入费用。')->send();
     }
 
     /** 交给助手带入已填内容，助手切到「整理创意」后自己打开侧栏，由作者决定是否发送。 */

@@ -47,6 +47,7 @@ final class GrokTextProvider implements TextProvider
                 $options->structuredSetting => new SettingGenerationAgent($options),
                 $options->productionAssistant => new ProductionAssistantAgent,
                 $options->premiseAssistant => new PremiseAssistantAgent,
+                $options->guidedField => new GuidedFieldDraftAgent,
                 $options->styleSamples => new StyleSamplesAgent,
                 default => new TextGenerationAgent,
             };

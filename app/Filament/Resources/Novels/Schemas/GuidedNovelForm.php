@@ -35,7 +35,7 @@ class GuidedNovelForm
     /** 整段粘贴时跳过的步骤。 */
     public const SPLIT_STEPS = ['opening', 'conflict'];
 
-    private const LEAVE_BLANK = '没想好的可以留空，交给 AI 在生成设定时起草。';
+    private const LEAVE_BLANK = '没想好的可以留空，交给 AI 在生成设定时起草。也可以点输入框旁的「AI 生成」，按已填内容写这一项；框里已有的文字会被替换。每次生成都会调用模型并产生费用。';
 
     /** @return list<string> */
     public static function visibleSteps(bool $pasted): array
@@ -60,8 +60,8 @@ class GuidedNovelForm
                     ->validationMessages(['required' => '请先写一句话创意。', 'max' => '一句话创意请写在2000字以内。']),
                 Textarea::make('guide.pasted')->label('完整创意')->required()->visible($pasted)->rows(12)->regex('/(*UCP)\S/u')
                     ->placeholder('写下故事背景、人物目标和主要矛盾，保留你希望实现的具体细节。')
-                    ->helperText('原样作为原始创意，跳过「主角与开篇」和「冲突与走向」两步。')
-                    ->hintAction(self::assistantAction('pasted'))
+                    ->helperText('原样作为原始创意，跳过「主角与开篇」和「冲突与走向」两步。点「AI 生成」会按书名和题材起草一版，并替换框里已有的文字。')
+                    ->hintActions([self::generateAction('pasted'), self::assistantAction('pasted')])
                     ->validationMessages(['required' => '请粘贴完整创意。', 'regex' => '完整创意不能只包含空白。']),
                 Grid::make(2)->schema([
                     NovelForm::genrePackField(),
@@ -86,12 +86,12 @@ class GuidedNovelForm
                 self::question('milestones')->rows(4),
             ],
             'readers' => [
-                Text::make('都是选填。结局偏好、目标读者、核心卖点和禁用内容会作为补充创作要求交给模型。')->color('gray'),
+                Text::make('都是选填。结局偏好、目标读者、核心卖点和禁用内容会作为补充创作要求交给模型。点输入框旁的「AI 生成」会按已填内容写这一项，并替换框里已有的文字。')->color('gray'),
                 Grid::make(2)->schema([
-                    NovelForm::briefField('ending_preference')->columnSpanFull(),
-                    NovelForm::briefField('target_readers'),
-                    NovelForm::briefField('selling_points'),
-                    NovelForm::briefField('forbidden_content')->columnSpanFull(),
+                    NovelForm::briefField('ending_preference')->columnSpanFull()->hintAction(self::generateAction('ending_preference')),
+                    NovelForm::briefField('target_readers')->hintAction(self::generateAction('target_readers')),
+                    NovelForm::briefField('selling_points')->hintAction(self::generateAction('selling_points')),
+                    NovelForm::briefField('forbidden_content')->columnSpanFull()->hintAction(self::generateAction('forbidden_content')),
                     self::question('preserved')->visible($guided)->rows(4)->columnSpanFull(),
                 ]),
             ],
@@ -100,9 +100,9 @@ class GuidedNovelForm
                 NovelForm::styleIntensity(),
                 NovelForm::styleLayers(),
                 NovelForm::styleBoosts(),
-                NovelForm::briefField('style')->label('文风补充（可选）'),
+                NovelForm::briefField('style')->label('文风补充（可选）')->hintAction(self::generateAction('style')),
                 NovelForm::styleSampleUpload(),
-                NovelForm::briefField('style_sample')->label('文风参考片段（可选）')->rows(5),
+                NovelForm::briefField('style_sample')->label('文风参考片段（可选）')->rows(5)->hintAction(self::generateAction('style_sample')),
             ],
             'production' => [
                 Grid::make(3)->schema(NovelForm::lengthFields()),
@@ -166,7 +166,15 @@ class GuidedNovelForm
         [, $label, $hint] = GuidedPremise::QUESTIONS[$key];
 
         return Textarea::make('guide.'.$key)->label($label)->rows(2)->maxLength(GuidedPremise::ANSWER_LIMIT)->placeholder($hint)
+            ->hintAction(self::generateAction($key))
             ->validationMessages(['max' => '这一项请写在2000字以内。']);
+    }
+
+    /** 按已填内容起草这一项，并写回输入框。 */
+    private static function generateAction(string $field): Action
+    {
+        return Action::make('generateField_'.$field)->label('AI 生成')->icon('heroicon-m-sparkles')
+            ->action(fn (GuidedCreateNovel $livewire) => $livewire->generateField($field));
     }
 
     /** 打开现有助手侧栏的「整理创意」。 */

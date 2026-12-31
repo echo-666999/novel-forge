@@ -25,7 +25,7 @@ final readonly class TextRequestOptions
      * @param  string|null  $builtinInstructions  根运行冻结的固定提示词，空值兼容历史程序文本。
      * @param  array<string, mixed>|null  $executionContext
      */
-    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false, public bool $styleSamples = false, public bool $premiseAssistant = false, public bool $protagonistAdvantage = false, public array $advantageEdges = [], public ?array $settingRevision = null) {}
+    private function __construct(public int $maxOutputTokens, public int $timeoutSeconds, public ?float $temperature, public bool $structuredSetting, public ?array $outlineRange = null, public ?string $chapterStep = null, public ?array $executionContext = null, public ?string $submissionPurpose = null, public ?array $submissionContext = null, public bool $settingDecision = false, public string $templateInstructions = '', public ?array $templateSnapshot = null, public ?string $builtinInstructions = null, public ?string $formalRevisionPurpose = null, public ?array $formalRevisionContext = null, public ?array $outlineRhythm = null, public bool $characterCards = false, public array $openingChecklist = [], public bool $storyFoundation = false, public bool $outlineForeshadows = false, public bool $outlineThreads = false, public bool $readerPoints = false, public ?array $masterOutline = null, public bool $volumePlan = false, public ?bool $withRoadmap = null, public bool $socialOrder = false, public bool $socialReference = false, public bool $unitRolling = false, public ?array $volumeDetail = null, public ?array $storySummary = null, public bool $unitReview = false, public ?array $volumeReview = null, public bool $productionAssistant = false, public bool $styleSamples = false, public bool $premiseAssistant = false, public bool $protagonistAdvantage = false, public array $advantageEdges = [], public ?array $settingRevision = null, public bool $guidedField = false) {}
 
     /** 冻结了社会秩序的书：设定与设定决策结构带社会秩序；确认设定里有社会秩序时，大纲指令附加职权与常理要求。 */
     public function withSocialOrder(bool $socialOrder, bool $reference = false): self
@@ -210,6 +210,12 @@ final readonly class TextRequestOptions
         return new self(2048, 90, 0.4, false, premiseAssistant: true);
     }
 
+    /** 引导建书里起草一个输入框：短文本，不进入设定、大纲或正文协议。 */
+    public static function guidedField(): self
+    {
+        return new self(1024, 60, 0.7, false, guidedField: true);
+    }
+
     /** 人物简卡草稿：一次短请求，返回文本，由人物卡服务自己校验。 */
     public static function cardDraft(): self
     {
@@ -359,6 +365,10 @@ final readonly class TextRequestOptions
 
         if ($this->premiseAssistant) {
             return [...$parameters, 'temperature' => $this->temperature, 'purpose' => 'premise-assistant'];
+        }
+
+        if ($this->guidedField) {
+            return [...$parameters, 'temperature' => $this->temperature, 'purpose' => 'guided-field'];
         }
 
         return $this->structuredSetting ? [...$parameters, 'temperature' => $this->temperature, 'schema_version' => 'b02-setting-v1', 'strict' => true] : $parameters;
